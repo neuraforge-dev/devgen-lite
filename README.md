@@ -115,12 +115,28 @@ See [.env.example](.env.example) for the supported environment variables:
 
 **MCP client configuration** (see [.agents/mcp_config.example.json](.agents/mcp_config.example.json)):
 
+Local build (current default):
+
 ```json
 {
   "mcpServers": {
     "devgen-lite": {
       "command": "node",
       "args": ["<absolute-path-to-this-repository>/dist/mcp/index.js"],
+      "env": {}
+    }
+  }
+}
+```
+
+One-command `npx` (available once published to npm; not yet published):
+
+```json
+{
+  "mcpServers": {
+    "devgen-lite": {
+      "command": "npx",
+      "args": ["-y", "devgen-lite"],
       "env": {}
     }
   }
@@ -271,7 +287,7 @@ The default device harness (`npm run test-mcp`) uses a reviewed no-touch request
 - **Where are failure/latency logs stored?** Under `DEVGEN_FRICTION_LOG_DIR`, or `.devgen/logs/friction.jsonl` relative to the launcher's working directory (which may be your IDE/client directory unless `DEVGEN_FRICTION_LOG_DIR` is set). Device serials are always pseudonymized (`device:<12-hex-sha256>`), request args retain only reviewed numeric/boolean metadata, and `targetPackage` plus `APP_CRASH` `details` are omitted by default. Persisting `targetPackage` and sanitized crash summaries requires `DEVGEN_FRICTION_LOG_PACKAGES=1`; persisting raw Logcat crash excerpts (up to 4,000 characters) requires **both** `DEVGEN_FRICTION_LOG_PACKAGES=1` and `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT=1`. See [SECURITY.md](SECURITY.md) for privacy warnings. Delete the directory to clear logs.
 - **Why does `npm ci` warn about `esbuild` install script?** `esbuild` is a dev-only dependency pulled in by `tsx`. Its platform binary is installed via `optionalDependencies`, so blocking the `postinstall` script does not affect builds or tests.
 - **Wireless ADB feels slow:** Wireless hierarchy dumps can take ~0.5 s each; raise `DEVGEN_SLOW_TOOL_MS` if routine calls trigger latency-spike entries in the friction journal.
-- **Does DevGen Lite work as a published npm package?** It is currently designed for local build usage via `dist/mcp/index.js`; npm registry publishing has not been configured or validated.
+- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** The package manifest (`bin`, `files`, shebang, and symlink-safe CLI entrypoint) is prepared for `npx`, and local tarball packaging is verified via `npm pack --dry-run` / local install testing. However, npm registry publishing has not been executed or validated yet; until published, use the local build (`dist/mcp/index.js`).
 
 ---
 

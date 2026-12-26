@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1218,6 +1218,112 @@ test('real stdio handshake and tool catalogue work without ADB or device tool ca
   assert.match(stdout, /No tools\/call requests were sent/);
   assert.ok(fs.existsSync(path.join(repository, 'dist', 'mcp', 'index.js')));
   assert.deepEqual(fs.readdirSync(root), [], 'Stateless bridge leaves zero filesystem footprint on startup');
+});
+
+test('symlinked CLI entrypoint starts stdio MCP server and exposes 7 tools (npx compatibility)', { timeout: 20000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-symlink-bin-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repository = fileURLToPath(new URL('../../', import.meta.url));
+  const realDir = path.join(repository, 'dist', 'mcp');
+  const realEntry = path.join(realDir, 'index.js');
+  assert.ok(fs.existsSync(realEntry), 'dist/mcp/index.js must be built before running symlink test.');
+
+  // On Windows use a directory junction (no admin/Developer Mode required); on POSIX use a file symlink.
+  let invokedEntry: string;
+  if (process.platform === 'win32') {
+    const linkedDir = path.join(root, 'bin-link');
+    fs.symlinkSync(realDir, linkedDir, 'junction');
+    invokedEntry = path.join(linkedDir, 'index.js');
+  } else {
+    invokedEntry = path.join(root, 'devgen-lite');
+    fs.symlinkSync(realEntry, invokedEntry, 'file');
+  }
+  assert.notEqual(
+    path.resolve(invokedEntry).toLowerCase(),
+    path.resolve(realEntry).toLowerCase(),
+    'Test must invoke the entrypoint via a non-identical symlink path.'
+  );
+
+  const child = spawn(process.execPath, [invokedEntry], {
+    cwd: root,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      ADB_PATH: path.join(root, 'nonexistent-adb'),
+    },
+  });
+  t.after(() => {
+    if (child.exitCode === null && !child.killed) child.kill();
+  });
+
+  const responses = new Map<number, { result?: { serverInfo?: { name?: string }; tools?: Array<{ name: string }> }; error?: unknown }>();
+  let stdoutBuf = '';
+  let stderrBuf = '';
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderrBuf += chunk.toString('utf8');
+  });
+
+  const responseWaiters = new Map<number, (msg: { result?: { serverInfo?: { name?: string }; tools?: Array<{ name: string }> }; error?: unknown }) => void>();
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdoutBuf += chunk.toString('utf8');
+    let newlineIdx: number;
+    while ((newlineIdx = stdoutBuf.indexOf('\n')) !== -1) {
+      const line = stdoutBuf.slice(0, newlineIdx).trim();
+      stdoutBuf = stdoutBuf.slice(newlineIdx + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line) as { id?: number; result?: { serverInfo?: { name?: string }; tools?: Array<{ name: string }> }; error?: unknown };
+      if (typeof msg.id === 'number') {
+        responses.set(msg.id, msg);
+        const waiter = responseWaiters.get(msg.id);
+        if (waiter) {
+          responseWaiters.delete(msg.id);
+          waiter(msg);
+        }
+      }
+    }
+  });
+
+  const waitForId = (id: number) =>
+    new Promise<{ result?: { serverInfo?: { name?: string }; tools?: Array<{ name: string }> }; error?: unknown }>((resolve, reject) => {
+      const existing = responses.get(id);
+      if (existing) {
+        resolve(existing);
+        return;
+      }
+      const timer = setTimeout(() => {
+        responseWaiters.delete(id);
+        reject(new Error(`Timed out waiting for JSON-RPC response id=${id}. stderr=${stderrBuf}`));
+      }, 10000);
+      responseWaiters.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+    });
+
+  child.stdin.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'initialize',
+    params: {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'symlink-test', version: '1.0.0' },
+    },
+  }) + '\n');
+  const initMsg = await waitForId(1);
+  assert.equal(initMsg.error, undefined);
+  assert.equal(initMsg.result?.serverInfo?.name, 'devgen-lite-mcp-server');
+
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
+  const listMsg = await waitForId(2);
+  assert.equal(listMsg.error, undefined);
+  assert.equal(listMsg.result?.tools?.length, 7, 'Symlinked MCP server must advertise exactly 7 tools.');
+
+  const exitPromise = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+  child.stdin.end();
+  const exitCode = await exitPromise;
+  assert.equal(exitCode, 0, `Expected clean exit on stdin EOF; stderr=${stderrBuf}`);
 });
 
 test('serializeForDevice enforces FIFO concurrency per serial and runs distinct serials in parallel', async () => {

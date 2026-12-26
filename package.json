@@ -5,7 +5,7 @@
   "type": "module",
   "main": "dist/mcp/index.js",
   "bin": {
-    "devgen-lite": "dist/mcp/index.js"
+    "devgen-lite": "./dist/mcp/index.js"
   },
   "files": [
     "dist",
