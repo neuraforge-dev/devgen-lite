@@ -750,9 +750,10 @@ export class UiNodeFinder {
       const horizon = this.getScrollHorizon(xml, preParsedNodes);
       if (horizon.hasScrollableContent && horizon.containers.length > 0) {
         const c = horizon.containers[0];
-        const dir = c.orientation === 'horizontal' ? 'right' : 'down';
+        const dir = c.orientation === 'horizontal' ? 'left' : 'up';
+        const reveals = c.orientation === 'horizontal' ? 'to the right' : 'below';
         const cls = c.className.split('.').pop() || 'ScrollView';
-        return ` [Diagnostic Hint: Screen has ${horizon.totalContainers} scrollable container(s) (e.g. ${cls} at [${c.bounds.left},${c.bounds.top}][${c.bounds.right},${c.bounds.bottom}]). Target element may be located off-screen. Try scrolling ${dir} with devgen_lite_dispatch_gesture { direction: '${dir}' }.]`;
+        return ` [Diagnostic Hint: Screen has ${horizon.totalContainers} scrollable container(s) (e.g. ${cls} at [${c.bounds.left},${c.bounds.top}][${c.bounds.right},${c.bounds.bottom}]). Target element may be located off-screen. Try swiping finger ${dir} (reveals content ${reveals}) with devgen_lite_dispatch_gesture { direction: '${dir}' }.]`;
       }
     } catch {
       // Diagnostic hints must never throw

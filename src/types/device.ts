@@ -49,6 +49,8 @@ export interface KeyboardDismissResult {
 /** Live soft-keyboard (IME) state, as measured on the device rather than assumed. */
 export interface KeyboardState {
   isKeyboardOpen: boolean;
+  /** Alias of `isKeyboardOpen` exposed for explicit, non-blocking keyboard visibility checks. */
+  keyboardVisible: boolean;
   /** Visible IME height in pixels; 0 when the keyboard is closed or its height was not reported */
   keyboardHeight: number;
   /** Derived IME boundary; null when display height or open-keyboard height is unavailable. Equals known display height when closed. */
