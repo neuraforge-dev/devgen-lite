@@ -5,8 +5,14 @@
  * IInputManager service under shell UID (2000), without external APK installation.
  */
 
+import crypto from 'node:crypto';
 import { AdbBridge } from '../device/adb-bridge.js';
-import { DexDeployer } from './dex-deployer.js';
+import {
+  DexDeployer,
+  type CleanRoomHelperArtifact,
+  validateCleanRoomHelperArtifact,
+} from './dex-deployer.js';
+import { CLEAN_ROOM_PINCH_DEX_BASE64 } from './clean-room-pinch-dex.js';
 import { Point } from '../types/gesture.js';
 
 /**
@@ -21,9 +27,68 @@ import { Point } from '../types/gesture.js';
 const DEVGEN_LITE_PINCH_DEX_BASE64 =
   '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AQAAABsABjxpbml0PgAUREVWR0VOX1BJTkNIX0VSUk9SOiAAD0RFVkdFTl9QSU5DSF9PSwAQRGV2R2VuUGluY2guamF2YQABRgACRkwAAUkAAUoAA0pKSgACSkwAAUwAAkxJAA9MSkpJSUxMSUlGRklJSUkAAkxMAANMTEwAFExhbmRyb2lkL29zL0lCaW5kZXI7ABhMYW5kcm9pZC9vcy9TeXN0ZW1DbG9jazsAGUxhbmRyb2lkL3ZpZXcvSW5wdXRFdmVudDsAKExhbmRyb2lkL3ZpZXcvTW90aW9uRXZlbnQkUG9pbnRlckNvb3JkczsALExhbmRyb2lkL3ZpZXcvTW90aW9uRXZlbnQkUG9pbnRlclByb3BlcnRpZXM7ABpMYW5kcm9pZC92aWV3L01vdGlvbkV2ZW50OwAUTGRldmdlbi9EZXZHZW5QaW5jaDsAFUxqYXZhL2lvL1ByaW50U3RyZWFtOwARTGphdmEvbGFuZy9DbGFzczsAEUxqYXZhL2xhbmcvRmxvYXQ7ABNMamF2YS9sYW5nL0ludGVnZXI7ABBMamF2YS9sYW5nL0xvbmc7ABBMamF2YS9sYW5nL01hdGg7ABJMamF2YS9sYW5nL09iamVjdDsAEkxqYXZhL2xhbmcvU3RyaW5nOwAZTGphdmEvbGFuZy9TdHJpbmdCdWlsZGVyOwASTGphdmEvbGFuZy9TeXN0ZW07ABVMamF2YS9sYW5nL1Rocm93YWJsZTsAGkxqYXZhL2xhbmcvcmVmbGVjdC9NZXRob2Q7AARUWVBFAGdVc2FnZTogRGV2R2VuUGluY2ggPHgxU3RhcnQ+IDx5MVN0YXJ0PiA8eDFFbmQ+IDx5MUVuZD4gPHgyU3RhcnQ+IDx5MlN0YXJ0PiA8eDJFbmQ+IDx5MkVuZD4gPGR1cmF0aW9uTXM+AAFWAAJWSQACVkoAAlZMAClbTGFuZHJvaWQvdmlldy9Nb3Rpb25FdmVudCRQb2ludGVyQ29vcmRzOwAtW0xhbmRyb2lkL3ZpZXcvTW90aW9uRXZlbnQkUG9pbnRlclByb3BlcnRpZXM7ABJbTGphdmEvbGFuZy9DbGFzczsAE1tMamF2YS9sYW5nL09iamVjdDsAE1tMamF2YS9sYW5nL1N0cmluZzsAKWFuZHJvaWQuaGFyZHdhcmUuaW5wdXQuSUlucHV0TWFuYWdlciRTdHViABlhbmRyb2lkLm9zLlNlcnZpY2VNYW5hZ2VyAAZhcHBlbmQAC2FzSW50ZXJmYWNlAANlcnIABGV4aXQAB2Zvck5hbWUACGdldENsYXNzAApnZXRNZXNzYWdlAAlnZXRNZXRob2QACmdldFNlcnZpY2UAAmlkABBpbmplY3RJbnB1dEV2ZW50AAVpbnB1dAAGaW52b2tlAARtYWluAANtYXgABm9idGFpbgADb3V0AApwYXJzZUZsb2F0AAlwYXJzZUxvbmcACHByZXNzdXJlAA9wcmludFN0YWNrVHJhY2UAB3ByaW50bG4AB3JlY3ljbGUABHNpemUABXNsZWVwAAh0b1N0cmluZwAIdG9vbFR5cGUADHVwdGltZU1pbGxpcwAHdmFsdWVPZgABeAABeQCbAX5+RDh7ImJhY2tlbmQiOiJkZXgiLCJjb21waWxhdGlvbi1tb2RlIjoiZGVidWciLCJoYXMtY2hlY2tzdW1zIjpmYWxzZSwibWluLWFwaSI6MSwic2hhLTEiOiJmYWNlZGY0MWJiZDI4YjU2M2QxZTllMDljNWY3MmQ3YzVjYTU5OGQ1IiwidmVyc2lvbiI6IjguMi4yLWRldiJ9AAAAAgAGgYAEnAgBCbQIAAAAAA4AAAAAAAAAAQAAAAAAAAABAAAATwAAAHAAAAACAAAAHAAAAKwBAAADAAAAEgAAABwCAAAEAAAACQAAAPQCAAAFAAAAGAAAADwDAAAGAAAAAQAAAPwDAAABIAAAAgAAABwEAAADIAAAAgAAAMAJAAABEAAACQAAADQKAAACIAAATwAAAJIKAAAAIAAAAQAAAO4PAAADEAAAAQAAAPwPAAAAEAAAAQAAAAAQAAA=';
 const REMOTE_PINCH_DEX_PATH = '/data/local/tmp/devgen-lite-pinch.dex';
-const deployer = new DexDeployer({ remotePath: REMOTE_PINCH_DEX_PATH, base64: DEVGEN_LITE_PINCH_DEX_BASE64 });
+const CLEAN_ROOM_PINCH_DEX_PREFIX = 'devgen-lite-pinch-cleanroom-';
+const LEGACY_PINCH_DEX_SHA256 = crypto
+  .createHash('sha256')
+  .update(Buffer.from(DEVGEN_LITE_PINCH_DEX_BASE64, 'base64'))
+  .digest('hex');
+
+/**
+ * Internal target selector for devgen.DevGenPinch.
+ * MUST remain 'legacyEmbedded' until the clean-room DEX passes CI reproducibility and
+ * physical-device validation and is explicitly promoted.
+ * Checked statically by `scripts/verify-dex.mjs`.
+ */
+const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';
+
+/**
+ * Immutable, module-private allowlist of trusted clean-room DevGenPinch SHA-256 digests.
+ * Empty while ACTIVE_PINCH_TARGET is 'legacyEmbedded'.
+ */
+const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);
+
+const legacyDeployer = new DexDeployer({ remotePath: REMOTE_PINCH_DEX_PATH, base64: DEVGEN_LITE_PINCH_DEX_BASE64 });
+const cleanRoomDeployers = new Map<string, DexDeployer>();
+
+function getInternalCleanRoomCandidate(): CleanRoomHelperArtifact | undefined {
+  if (ACTIVE_PINCH_TARGET !== 'cleanRoom' || CLEAN_ROOM_PINCH_DEX_BASE64.length === 0) {
+    return undefined;
+  }
+  const decoded = Buffer.from(CLEAN_ROOM_PINCH_DEX_BASE64, 'base64');
+  const expectedSha256 = crypto.createHash('sha256').update(decoded).digest('hex');
+  return { base64: CLEAN_ROOM_PINCH_DEX_BASE64, expectedSha256 };
+}
+
+function getOrCreateCleanRoomDeployer(validated: { remotePath: string; base64: string; expectedSha256: string }): DexDeployer {
+  let entry = cleanRoomDeployers.get(validated.expectedSha256);
+  if (!entry) {
+    entry = new DexDeployer({
+      remotePath: validated.remotePath,
+      base64: validated.base64,
+      requireSha256: true,
+    });
+    cleanRoomDeployers.set(validated.expectedSha256, entry);
+  }
+  return entry;
+}
 
 export class PinchHelper {
+  /** Returns true when clean-room DevGenPinch is explicitly activated. */
+  static isCleanRoomTargetActive(): boolean {
+    return ACTIVE_PINCH_TARGET === 'cleanRoom';
+  }
+
+  /** Validates a clean-room DevGenPinch artifact against the module-private allowlist. */
+  static validateCleanRoomArtifact(artifact?: CleanRoomHelperArtifact): void {
+    validateCleanRoomHelperArtifact({
+      helperName: 'DevGenPinch',
+      remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
+      legacySha256: LEGACY_PINCH_DEX_SHA256,
+      artifact: artifact ?? getInternalCleanRoomCandidate(),
+      allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST,
+    });
+  }
+
   /**
    * Executes a synchronized dual-pointer pinch gesture on the device using devgen-pinch.dex.
    * Assigns distinct MotionEvent pointer IDs (Pointer 0 for Finger 1, Pointer 1 for Finger 2).
@@ -37,28 +102,45 @@ export class PinchHelper {
     f2To: Point,
     durationMs: number
   ): Promise<boolean> {
-    await deployer.ensureDeployed(bridge, serial);
+    let activeDeployer = legacyDeployer;
+    let activeRemotePath = REMOTE_PINCH_DEX_PATH;
+    if (ACTIVE_PINCH_TARGET === 'cleanRoom') {
+      const validated = validateCleanRoomHelperArtifact({
+        helperName: 'DevGenPinch',
+        remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
+        legacySha256: LEGACY_PINCH_DEX_SHA256,
+        artifact: getInternalCleanRoomCandidate(),
+        allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST,
+      });
+      activeDeployer = getOrCreateCleanRoomDeployer(validated);
+      activeRemotePath = validated.remotePath;
+    }
 
-    const cmd = `CLASSPATH=${REMOTE_PINCH_DEX_PATH} app_process /data/local/tmp devgen.DevGenPinch ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${durationMs}`;
+    await activeDeployer.ensureDeployed(bridge, serial);
+
+    const cmd = `CLASSPATH=${activeRemotePath} app_process /data/local/tmp devgen.DevGenPinch ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${durationMs}`;
     try {
       const out = await bridge.executeShell(serial, cmd);
       if (DexDeployer.isMissingOrCorruptDexError(out)) {
-        deployer.clearDeploymentCache(serial);
+        activeDeployer.clearDeploymentCache(serial);
         return false;
       }
       return DexDeployer.hasExactOutputLine(out, 'DEVGEN_PINCH_OK');
     } catch (err) {
       if (err instanceof Error && DexDeployer.isMissingOrCorruptDexError(err.message)) {
-        deployer.clearDeploymentCache(serial);
+        activeDeployer.clearDeploymentCache(serial);
       }
       throw err;
     }
   }
 
   /**
-   * Clears deployment cache for a specific device or all devices.
+   * Clears deployment cache (legacy and clean-room) for a specific device or all devices.
    */
   static clearDeploymentCache(serial?: string): void {
-    deployer.clearDeploymentCache(serial);
+    legacyDeployer.clearDeploymentCache(serial);
+    for (const entry of cleanRoomDeployers.values()) {
+      entry.clearDeploymentCache(serial);
+    }
   }
 }

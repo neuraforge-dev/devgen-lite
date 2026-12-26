@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { verifyCleanRoomManifest } from '../android-helpers/build.mjs';
-import { verifyEmbeddedDexManifest, verifyProductionTargetConsistency } from './verify-dex.mjs';
+import { verifyEmbeddedDexManifest, verifyHelperTargetConsistency, verifyProductionTargetConsistency } from './verify-dex.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'android-helpers', 'dex-manifest.json');
@@ -517,5 +517,319 @@ test('verifyProductionTargetConsistency rejects drift between manifest activeTar
     );
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, selector, and requireSha256 invariants', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-verify-helper-'));
+  try {
+    const touchDir = path.join(tempRoot, 'src', 'touch');
+    fs.mkdirSync(touchDir, { recursive: true });
+    const wrapperFile = path.join(touchDir, 'pinch-helper.ts');
+    const cleanWrapperFile = path.join(touchDir, 'clean-room-pinch-dex.ts');
+    const legacySha = '1'.repeat(64);
+    const cleanSha = '2'.repeat(64);
+    const spec = {
+      name: 'DevGenPinch',
+      activeConst: 'ACTIVE_PINCH_TARGET',
+      allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
+      cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
+      cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
+    };
+    const makeManifest = (activeTarget = 'legacyEmbedded', cleanShaVal = cleanSha) => ({
+      helpers: {
+        DevGenPinch: {
+          tsWrapper: 'src/touch/pinch-helper.ts',
+          activeTarget,
+          legacyEmbedded: { sha256: legacySha },
+          cleanRoom: { sha256: cleanShaVal },
+        },
+      },
+    });
+    fs.writeFileSync(cleanWrapperFile, `export const CLEAN_ROOM_PINCH_DEX_BASE64 = '';\n`, 'utf8');
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);\n` +
+      `new DexDeployer({ remotePath: p, base64: b, requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec), {
+      activeTarget: 'legacyEmbedded',
+      allowlistEmpty: true,
+    });
+
+    // Reject non-empty allowlist while legacyEmbedded
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+      /non-empty/
+    );
+
+    // Reject missing requireSha256: true
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
+      `new DexDeployer({ remotePath: p, base64: b });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+      /requireSha256: true/
+    );
+
+    // Reject active target drift
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+      /target mismatch/
+    );
+
+    // Reject legacy digest in cleanRoom allowlist
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${legacySha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /legacyEmbedded SHA-256/
+    );
+
+    // Accept valid pinned cleanRoom fixture
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec), {
+      activeTarget: 'cleanRoom',
+      allowlistEmpty: false,
+      allowlistCount: 1,
+    });
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('DevGenPinch.java and DevGenInspect.java satisfy static hardening invariants', () => {
+  const pinchJava = fs.readFileSync(path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenPinch.java'), 'utf8');
+  assert.match(pinchJava, /DEVGEN_PINCH_ERR:INJECT_REJECTED/);
+  assert.match(pinchJava, /Boolean\.TRUE\.equals\(injected\)/);
+  assert.match(pinchJava, /throw new InjectionRejectedException\(\)/);
+  assert.match(pinchJava, /catch \(InjectionRejectedException rejected\)\s*\{\s*emit\(ERR_INJECT_REJECTED\);\s*return 6;/);
+  assert.doesNotMatch(pinchJava, /dalvik\.system\.VMRuntime|setHiddenApiExemptions/);
+  assert.match(pinchJava, /MotionEvent\.ACTION_CANCEL/);
+  assert.match(pinchJava, /if \(activePointerCount <= 0\)\s*\{\s*return;\s*\}/);
+  assert.match(pinchJava, /catch \(Throwable ignored\)/);
+  assert.match(pinchJava, /lastAcceptedCoords1/);
+  assert.match(pinchJava, /lastAcceptedCoords2/);
+  assert.match(pinchJava, /finally\s*\{\s*event\.recycle\(\);\s*\}/);
+
+  // Verify ordering: activePointerCount updates occur AFTER injectMotion returns for each lifecycle stage
+  const downCallIdx = pinchJava.indexOf('MotionEvent.ACTION_DOWN, 1, props1, coords1);');
+  const downCountIdx = pinchJava.indexOf('activePointerCount = 1;', downCallIdx);
+  const pDownCallIdx = pinchJava.indexOf('pointerDownAction, 2, props2, coords2);');
+  const pDownCountIdx = pinchJava.indexOf('activePointerCount = 2;', pDownCallIdx);
+  const pUpCallIdx = pinchJava.indexOf('pointerUpAction, 2, props2, coords2);');
+  const pUpCountIdx = pinchJava.indexOf('activePointerCount = 1;', pUpCallIdx);
+  const upCallIdx = pinchJava.indexOf('MotionEvent.ACTION_UP, 1, props1, coords1);');
+  const upCountIdx = pinchJava.indexOf('activePointerCount = 0;', upCallIdx);
+  assert.ok(downCallIdx > 0 && downCountIdx > downCallIdx);
+  assert.ok(pDownCallIdx > downCountIdx && pDownCountIdx > pDownCallIdx);
+  assert.ok(pUpCallIdx > pDownCountIdx && pUpCountIdx > pUpCallIdx);
+  assert.ok(upCallIdx > pUpCountIdx && upCountIdx > upCallIdx);
+
+  // Verify dispatchPinch catch block invokes attemptCancel, rethrows rejected, and never emits DEVGEN_PINCH_OK
+  const catchCancelMatch = /catch \(InjectionRejectedException rejected\) \{([\s\S]*?)\n\s{8}\}/.exec(pinchJava.slice(upCountIdx));
+  assert.ok(catchCancelMatch);
+  assert.match(catchCancelMatch[1], /attemptCancel\(/);
+  assert.match(catchCancelMatch[1], /throw rejected;/);
+  assert.doesNotMatch(catchCancelMatch[1], /TOKEN_OK|DEVGEN_PINCH_OK/);
+
+  const inspectJava = fs.readFileSync(path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenInspect.java'), 'utf8');
+  assert.doesNotMatch(inspectJava, /new String\[\]\s*\{\s*"L"\s*\}/);
+  assert.match(inspectJava, /"Landroid\/app\/UiAutomation;"/);
+  assert.match(inspectJava, /"Landroid\/app\/UiAutomationConnection;"/);
+  assert.match(inspectJava, /"Landroid\/app\/IUiAutomationConnection;"/);
+  assert.match(inspectJava, /Character\.isHighSurrogate/);
+  assert.match(inspectJava, /Character\.isLowSurrogate/);
+  assert.match(inspectJava, /Character\.toCodePoint/);
+  assert.match(inspectJava, /isValidXmlCodePoint/);
+});
+
+test('DevGenPinch lifecycle state-machine simulation covers cancellation on all rejection stages', () => {
+  const ACTION_DOWN = 'ACTION_DOWN';
+  const ACTION_POINTER_DOWN = 'ACTION_POINTER_DOWN';
+  const ACTION_MOVE = 'ACTION_MOVE';
+  const ACTION_POINTER_UP = 'ACTION_POINTER_UP';
+  const ACTION_UP = 'ACTION_UP';
+  const ACTION_CANCEL = 'ACTION_CANCEL';
+
+  const runScenario = ({ rejectAtCall, rejectCancel = false, cancelThrows = false, steps = 2 }) => {
+    const events = [];
+    let recycled = 0;
+    let obtained = 0;
+    let callNum = 0;
+    let emitted = '';
+    let exitCode = 0;
+
+    const coords1 = [{ x: 100, y: 200, pressure: 1, size: 1 }];
+    const coords2 = [
+      { x: 100, y: 200, pressure: 1, size: 1 },
+      { x: 300, y: 200, pressure: 1, size: 1 },
+    ];
+    const last1 = [{ ...coords1[0] }];
+    const last2 = [{ ...coords2[0] }, { ...coords2[1] }];
+    const props1 = [{ id: 0 }];
+    const props2 = [{ id: 0 }, { id: 1 }];
+    let activePointerCount = 0;
+
+    const injectMotion = (action, pointerCount, props, coords) => {
+      obtained++;
+      callNum++;
+      const snapshot = coords.map((c) => ({ ...c }));
+      events.push({ action, pointerCount, props: props.map((p) => p.id), coords: snapshot });
+      try {
+        if (action === ACTION_CANCEL) {
+          if (cancelThrows) throw new Error('cancel binder error');
+          if (rejectCancel) throw new Error('INJECT_REJECTED');
+          return;
+        }
+        if (callNum === rejectAtCall) throw new Error('INJECT_REJECTED');
+      } finally {
+        recycled++;
+      }
+    };
+
+    try {
+      injectMotion(ACTION_DOWN, 1, props1, coords1);
+      activePointerCount = 1;
+      Object.assign(last1[0], coords1[0]);
+
+      injectMotion(ACTION_POINTER_DOWN, 2, props2, coords2);
+      activePointerCount = 2;
+      Object.assign(last2[0], coords2[0]);
+      Object.assign(last2[1], coords2[1]);
+
+      for (let step = 1; step <= steps; step++) {
+        const t = step / steps;
+        coords2[0].x = 100 + (50 - 100) * t;
+        coords2[1].x = 300 + (350 - 300) * t;
+        injectMotion(ACTION_MOVE, 2, props2, coords2);
+        Object.assign(last2[0], coords2[0]);
+        Object.assign(last2[1], coords2[1]);
+      }
+
+      coords2[0].x = 50;
+      coords2[1].x = 350;
+      injectMotion(ACTION_POINTER_UP, 2, props2, coords2);
+      activePointerCount = 1;
+      last1[0].x = 50;
+
+      coords1[0].x = 50;
+      injectMotion(ACTION_UP, 1, props1, coords1);
+      activePointerCount = 0;
+      emitted = 'DEVGEN_PINCH_OK';
+      exitCode = 0;
+    } catch {
+      if (activePointerCount > 0) {
+        try {
+          if (activePointerCount === 1) {
+            injectMotion(ACTION_CANCEL, 1, props1, last1);
+          } else {
+            injectMotion(ACTION_CANCEL, 2, props2, last2);
+          }
+        } catch {
+          // Best-effort cleanup must not mask original rejection.
+        }
+      }
+      emitted = 'DEVGEN_PINCH_ERR:INJECT_REJECTED';
+      exitCode = 6;
+    }
+    return { events, emitted, exitCode, obtained, recycled };
+  };
+
+  // Success path unchanged: no ACTION_CANCEL, all events recycled
+  const ok = runScenario({ rejectAtCall: null });
+  assert.equal(ok.emitted, 'DEVGEN_PINCH_OK');
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.events.some((e) => e.action === ACTION_CANCEL), false);
+  assert.equal(ok.obtained, ok.recycled);
+
+  // 1. Initial ACTION_DOWN rejected: NO ACTION_CANCEL sent
+  const rDown = runScenario({ rejectAtCall: 1 });
+  assert.equal(rDown.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+  assert.equal(rDown.exitCode, 6);
+  assert.equal(rDown.events.length, 1);
+  assert.equal(rDown.events.some((e) => e.action === ACTION_CANCEL), false);
+  assert.equal(rDown.obtained, rDown.recycled);
+
+  // 2. ACTION_POINTER_DOWN rejected: ACTION_CANCEL with 1 pointer at start coords
+  const rPDown = runScenario({ rejectAtCall: 2 });
+  assert.equal(rPDown.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+  assert.equal(rPDown.exitCode, 6);
+  assert.equal(rPDown.events.at(-1).action, ACTION_CANCEL);
+  assert.equal(rPDown.events.at(-1).pointerCount, 1);
+  assert.deepEqual(rPDown.events.at(-1).props, [0]);
+  assert.equal(rPDown.events.at(-1).coords[0].x, 100);
+  assert.equal(rPDown.obtained, rPDown.recycled);
+
+  // 3. ACTION_MOVE step 2 rejected: ACTION_CANCEL with 2 pointers at step 1 accepted coords (not rejected step 2)
+  const rMove = runScenario({ rejectAtCall: 4 });
+  assert.equal(rMove.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+  assert.equal(rMove.exitCode, 6);
+  assert.equal(rMove.events.at(-1).action, ACTION_CANCEL);
+  assert.equal(rMove.events.at(-1).pointerCount, 2);
+  assert.deepEqual(rMove.events.at(-1).props, [0, 1]);
+  assert.equal(rMove.events.at(-1).coords[0].x, 75);
+  assert.equal(rMove.events.at(-1).coords[1].x, 325);
+  assert.equal(rMove.obtained, rMove.recycled);
+
+  // 4. ACTION_POINTER_UP rejected: ACTION_CANCEL with 2 pointers at last accepted MOVE coords
+  const rPUp = runScenario({ rejectAtCall: 5 });
+  assert.equal(rPUp.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+  assert.equal(rPUp.exitCode, 6);
+  assert.equal(rPUp.events.at(-1).action, ACTION_CANCEL);
+  assert.equal(rPUp.events.at(-1).pointerCount, 2);
+  assert.equal(rPUp.events.at(-1).coords[0].x, 50);
+  assert.equal(rPUp.events.at(-1).coords[1].x, 350);
+  assert.equal(rPUp.obtained, rPUp.recycled);
+
+  // 5. Final ACTION_UP rejected: ACTION_CANCEL with 1 pointer at end coords
+  const rUp = runScenario({ rejectAtCall: 6 });
+  assert.equal(rUp.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+  assert.equal(rUp.exitCode, 6);
+  assert.equal(rUp.events.at(-1).action, ACTION_CANCEL);
+  assert.equal(rUp.events.at(-1).pointerCount, 1);
+  assert.deepEqual(rUp.events.at(-1).props, [0]);
+  assert.equal(rUp.events.at(-1).coords[0].x, 50);
+  assert.equal(rUp.obtained, rUp.recycled);
+
+  // 6. ACTION_CANCEL itself rejected or throwing: still emits INJECT_REJECTED, exit 6, all events recycled
+  for (const opts of [{ rejectAtCall: 3, rejectCancel: true }, { rejectAtCall: 3, cancelThrows: true }]) {
+    const rCancel = runScenario(opts);
+    assert.equal(rCancel.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+    assert.equal(rCancel.exitCode, 6);
+    assert.equal(rCancel.events.at(-1).action, ACTION_CANCEL);
+    assert.equal(rCancel.events.at(-1).pointerCount, 2);
+    assert.equal(rCancel.obtained, rCancel.recycled);
   }
 });

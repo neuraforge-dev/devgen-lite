@@ -37,7 +37,12 @@ public final class DevGenPinch {
     private static final String TOKEN_OK = "DEVGEN_PINCH_OK";
     private static final String ERR_INVALID_ARGS = "DEVGEN_PINCH_ERR:INVALID_ARGS";
     private static final String ERR_SERVICE_UNAVAILABLE = "DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE";
+    private static final String ERR_INJECT_REJECTED = "DEVGEN_PINCH_ERR:INJECT_REJECTED";
     private static final String ERR_INVOKE_PREFIX = "DEVGEN_PINCH_ERR:INVOKE_FAILED:";
+
+    private static final class InjectionRejectedException extends Exception {
+        private static final long serialVersionUID = 1L;
+    }
 
     private DevGenPinch() {
     }
@@ -98,6 +103,9 @@ public final class DevGenPinch {
             dispatchPinch(inputManager, injectMethod, x1Start, y1Start, x1End, y1End, x2Start, y2Start, x2End, y2End, durationMs);
             emit(TOKEN_OK);
             return 0;
+        } catch (InjectionRejectedException rejected) {
+            emit(ERR_INJECT_REJECTED);
+            return 6;
         } catch (Throwable err) {
             emitFailure(err);
             return 5;
@@ -144,41 +152,120 @@ public final class DevGenPinch {
             createPointerCoords(x2Start, y2Start)
         };
 
+        MotionEvent.PointerCoords[] lastAcceptedCoords1 = new MotionEvent.PointerCoords[] {
+            createPointerCoords(x1Start, y1Start)
+        };
+        MotionEvent.PointerCoords[] lastAcceptedCoords2 = new MotionEvent.PointerCoords[] {
+            createPointerCoords(x1Start, y1Start),
+            createPointerCoords(x2Start, y2Start)
+        };
+        int activePointerCount = 0;
+
         long downTime = SystemClock.uptimeMillis();
 
-        // Pointer 0 down
-        injectMotion(inputManager, injectMethod, downTime, downTime, MotionEvent.ACTION_DOWN, 1, props1, coords1);
+        try {
+            // Pointer 0 down
+            injectMotion(inputManager, injectMethod, downTime, downTime, MotionEvent.ACTION_DOWN, 1, props1, coords1);
+            activePointerCount = 1;
+            copyCoords(coords1[0], lastAcceptedCoords1[0]);
 
-        // Pointer 1 down
-        long pointerDownAction = MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-        injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), (int) pointerDownAction, 2, props2, coords2);
+            // Pointer 1 down
+            long pointerDownAction = MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+            injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), (int) pointerDownAction, 2, props2, coords2);
+            activePointerCount = 2;
+            copyCoords(coords2[0], lastAcceptedCoords2[0]);
+            copyCoords(coords2[1], lastAcceptedCoords2[1]);
 
-        int steps = (int) Math.min(MAX_STEPS, Math.max(1L, durationMs / STEP_INTERVAL_MS));
-        long sleepPerStep = durationMs / steps;
-        for (int step = 1; step <= steps; step++) {
-            if (sleepPerStep > 0L) {
-                SystemClock.sleep(sleepPerStep);
+            int steps = (int) Math.min(MAX_STEPS, Math.max(1L, durationMs / STEP_INTERVAL_MS));
+            long sleepPerStep = durationMs / steps;
+            for (int step = 1; step <= steps; step++) {
+                if (sleepPerStep > 0L) {
+                    SystemClock.sleep(sleepPerStep);
+                }
+                float t = (float) step / (float) steps;
+                coords2[0].x = lerp(x1Start, x1End, t);
+                coords2[0].y = lerp(y1Start, y1End, t);
+                coords2[1].x = lerp(x2Start, x2End, t);
+                coords2[1].y = lerp(y2Start, y2End, t);
+                injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, 2, props2, coords2);
+                copyCoords(coords2[0], lastAcceptedCoords2[0]);
+                copyCoords(coords2[1], lastAcceptedCoords2[1]);
             }
-            float t = (float) step / (float) steps;
-            coords2[0].x = lerp(x1Start, x1End, t);
-            coords2[0].y = lerp(y1Start, y1End, t);
-            coords2[1].x = lerp(x2Start, x2End, t);
-            coords2[1].y = lerp(y2Start, y2End, t);
-            injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, 2, props2, coords2);
+
+            // Pointer 1 up
+            coords2[0].x = x1End;
+            coords2[0].y = y1End;
+            coords2[1].x = x2End;
+            coords2[1].y = y2End;
+            long pointerUpAction = MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+            injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), (int) pointerUpAction, 2, props2, coords2);
+            activePointerCount = 1;
+            lastAcceptedCoords1[0].x = x1End;
+            lastAcceptedCoords1[0].y = y1End;
+
+            // Pointer 0 up
+            coords1[0].x = x1End;
+            coords1[0].y = y1End;
+            injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, 1, props1, coords1);
+            activePointerCount = 0;
+        } catch (InjectionRejectedException rejected) {
+            attemptCancel(
+                    inputManager,
+                    injectMethod,
+                    downTime,
+                    activePointerCount,
+                    props1,
+                    lastAcceptedCoords1,
+                    props2,
+                    lastAcceptedCoords2);
+            throw rejected;
         }
+    }
 
-        // Pointer 1 up
-        coords2[0].x = x1End;
-        coords2[0].y = y1End;
-        coords2[1].x = x2End;
-        coords2[1].y = y2End;
-        long pointerUpAction = MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
-        injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), (int) pointerUpAction, 2, props2, coords2);
+    private static void attemptCancel(
+            Object inputManager,
+            Method injectMethod,
+            long downTime,
+            int activePointerCount,
+            MotionEvent.PointerProperties[] props1,
+            MotionEvent.PointerCoords[] coords1,
+            MotionEvent.PointerProperties[] props2,
+            MotionEvent.PointerCoords[] coords2) {
+        if (activePointerCount <= 0) {
+            return;
+        }
+        try {
+            if (activePointerCount == 1) {
+                injectMotion(
+                        inputManager,
+                        injectMethod,
+                        downTime,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_CANCEL,
+                        1,
+                        props1,
+                        coords1);
+            } else {
+                injectMotion(
+                        inputManager,
+                        injectMethod,
+                        downTime,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_CANCEL,
+                        2,
+                        props2,
+                        coords2);
+            }
+        } catch (Throwable ignored) {
+            // Best-effort cleanup must never mask the original InjectionRejectedException.
+        }
+    }
 
-        // Pointer 0 up
-        coords1[0].x = x1End;
-        coords1[0].y = y1End;
-        injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, 1, props1, coords1);
+    private static void copyCoords(MotionEvent.PointerCoords source, MotionEvent.PointerCoords target) {
+        target.x = source.x;
+        target.y = source.y;
+        target.pressure = source.pressure;
+        target.size = source.size;
     }
 
     private static void injectMotion(
@@ -206,7 +293,10 @@ public final class DevGenPinch {
                 InputDevice.SOURCE_TOUCHSCREEN,
                 0);
         try {
-            injectMethod.invoke(inputManager, event, Integer.valueOf(INJECT_MODE_WAIT_FOR_FINISH));
+            Object injected = injectMethod.invoke(inputManager, event, Integer.valueOf(INJECT_MODE_WAIT_FOR_FINISH));
+            if (!Boolean.TRUE.equals(injected)) {
+                throw new InjectionRejectedException();
+            }
         } finally {
             event.recycle();
         }

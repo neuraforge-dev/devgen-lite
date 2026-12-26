@@ -35,7 +35,7 @@ import {
 } from '../touch/clipboard-helper.js';
 import { PinchHelper } from '../touch/pinch-helper.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
-import { DexDeployer, DexDeploymentError } from '../touch/dex-deployer.js';
+import { DexDeployer, DexDeploymentError, validateCleanRoomHelperArtifact } from '../touch/dex-deployer.js';
 import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import type { ServerContext } from '../mcp/handlers/handler-context.js';
 import { formatRadarAlert } from '../mcp/handlers/handler-context.js';
@@ -6107,4 +6107,213 @@ test('PR #27 support boundary: clean-room enforces Android 14 (API 34) fail-clos
     ClipboardHelper.setClipboard = origLegacySet;
     ClipboardHelper.clearDeploymentCache();
   }
+});
+
+test('DevGenInspect & DevGenPinch clean-room infrastructure stays on legacyEmbedded and validates artifacts strictly', async () => {
+  assert.equal(InspectHelper.isCleanRoomTargetActive(), false);
+  assert.equal(PinchHelper.isCleanRoomTargetActive(), false);
+
+  // Empty allowlists fail closed
+  assert.throws(() => InspectHelper.validateCleanRoomArtifact(), /not provisioned/);
+  assert.throws(() => PinchHelper.validateCleanRoomArtifact(), /not provisioned/);
+
+  // Shared clean-room validator checks allowlist, legacy rejection, canonical Base64, magic, and digest
+  const fakeLegacyBuf = Buffer.from('dex\n035\0legacy-helper', 'ascii');
+  const fakeLegacySha = crypto.createHash('sha256').update(fakeLegacyBuf).digest('hex');
+  const fakeCleanBuf = Buffer.from('dex\n038\0clean-helper!!', 'ascii');
+  const fakeCleanB64 = fakeCleanBuf.toString('base64');
+  const fakeCleanSha = crypto.createHash('sha256').update(fakeCleanBuf).digest('hex');
+
+  const ok = validateCleanRoomHelperArtifact({
+    helperName: 'TestHelper',
+    remotePathPrefix: 'devgen-lite-test-cleanroom-',
+    legacySha256: fakeLegacySha,
+    artifact: { base64: fakeCleanB64, expectedSha256: fakeCleanSha },
+    allowlist: Object.freeze([fakeCleanSha]),
+  });
+  assert.equal(ok.remotePath, `/data/local/tmp/devgen-lite-test-cleanroom-${fakeCleanSha}.dex`);
+  assert.equal(ok.expectedSha256, fakeCleanSha);
+
+  // Rejects legacy digest
+  assert.throws(
+    () => validateCleanRoomHelperArtifact({
+      helperName: 'TestHelper',
+      remotePathPrefix: 'devgen-lite-test-cleanroom-',
+      legacySha256: fakeLegacySha,
+      artifact: { base64: fakeLegacyBuf.toString('base64'), expectedSha256: fakeLegacySha },
+      allowlist: Object.freeze([fakeLegacySha]),
+    }),
+    /Legacy embedded/
+  );
+  // Rejects invalid Base64
+  assert.throws(
+    () => validateCleanRoomHelperArtifact({
+      helperName: 'TestHelper',
+      remotePathPrefix: 'devgen-lite-test-cleanroom-',
+      legacySha256: fakeLegacySha,
+      artifact: { base64: 'not valid b64!!', expectedSha256: fakeCleanSha },
+      allowlist: Object.freeze([fakeCleanSha]),
+    }),
+    /Base64/
+  );
+  // Rejects bad DEX magic
+  const badMagicBuf = Buffer.from('notdex00\0body-bytes', 'ascii');
+  const badMagicSha = crypto.createHash('sha256').update(badMagicBuf).digest('hex');
+  assert.throws(
+    () => validateCleanRoomHelperArtifact({
+      helperName: 'TestHelper',
+      remotePathPrefix: 'devgen-lite-test-cleanroom-',
+      legacySha256: fakeLegacySha,
+      artifact: { base64: badMagicBuf.toString('base64'), expectedSha256: badMagicSha },
+      allowlist: Object.freeze([badMagicSha]),
+    }),
+    /magic/
+  );
+  // Rejects digest mismatch
+  assert.throws(
+    () => validateCleanRoomHelperArtifact({
+      helperName: 'TestHelper',
+      remotePathPrefix: 'devgen-lite-test-cleanroom-',
+      legacySha256: fakeLegacySha,
+      artifact: { base64: fakeCleanB64, expectedSha256: 'a'.repeat(64) },
+      allowlist: Object.freeze(['a'.repeat(64)]),
+    }),
+    /digest mismatch/
+  );
+});
+
+test('PinchHelper rejects INJECT_REJECTED, INVALID_ARGS, and mixed error lines without false-positive success', async () => {
+  PinchHelper.clearDeploymentCache();
+  const manifest = JSON.parse(fs.readFileSync(new URL('../../android-helpers/dex-manifest.json', import.meta.url), 'utf8')) as {
+    helpers: { DevGenPinch: { legacyEmbedded: { sha256: string } } };
+  };
+  const legacySha = manifest.helpers.DevGenPinch.legacyEmbedded.sha256;
+  const serial = 'pinch-reject-test';
+
+  const makeBridge = (helperOut: string) => ({
+    executeShell: async (_s: string, cmd: string) => {
+      if (cmd.startsWith('sha256sum ')) return `${legacySha}  /data/local/tmp/devgen-lite-pinch.dex\n`;
+      if (cmd.includes('devgen.DevGenPinch')) return helperOut;
+      return '';
+    },
+  }) as unknown as AdbBridge;
+
+  try {
+    assert.equal(
+      await PinchHelper.pinch(makeBridge('DEVGEN_PINCH_OK\n'), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
+      true
+    );
+    for (const bad of [
+      'DEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'DEVGEN_PINCH_ERR:INJECT_REJECTED\nDEVGEN_PINCH_OK',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS',
+      'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE',
+      'DEVGEN_PINCH_ERR:INVOKE_FAILED:SecurityException',
+    ]) {
+      assert.equal(
+        await PinchHelper.pinch(makeBridge(bad), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
+        false,
+        `PinchHelper must never report success for: ${JSON.stringify(bad)}`
+      );
+    }
+  } finally {
+    PinchHelper.clearDeploymentCache(serial);
+  }
+});
+
+test('InspectHelper fails fast on deterministic DEVGEN_INSPECT_ERR tokens, retries transient failures, and handles corrupt DEX', async () => {
+  InspectHelper.clearDeploymentCache();
+  const manifest = JSON.parse(fs.readFileSync(new URL('../../android-helpers/dex-manifest.json', import.meta.url), 'utf8')) as {
+    helpers: { DevGenInspect: { legacyEmbedded: { sha256: string } } };
+  };
+  const legacySha = manifest.helpers.DevGenInspect.legacyEmbedded.sha256;
+
+  try {
+    // 1. Deterministic errors must stop after 1 attempt (no wasted retries)
+    for (const errOut of [
+      'DEVGEN_INSPECT_ERR:ROOT_WINDOW_NULL',
+      'DEVGEN_INSPECT_ERR:NODE_LIMIT_EXCEEDED',
+      'DEVGEN_INSPECT_ERR:INVALID_ARGS',
+      'DEVGEN_INSPECT_ERR:INVOKE_FAILED:SecurityException',
+    ]) {
+      let attempts = 0;
+      const serial = `inspect-err-${errOut.slice(19, 28)}`;
+      const bridge = {
+        executeShell: async (_s: string, cmd: string) => {
+          if (cmd.startsWith('sha256sum ')) return `${legacySha}  /data/local/tmp/devgen-lite-inspect.dex\n`;
+          if (cmd.includes('devgen.DevGenInspect')) {
+            attempts++;
+            return errOut;
+          }
+          return '';
+        },
+      } as unknown as AdbBridge;
+      assert.equal(await InspectHelper.dumpHierarchy(bridge, serial), undefined);
+      assert.equal(attempts, 1, `Expected 1 attempt (no retry) for ${errOut}`);
+      InspectHelper.clearDeploymentCache(serial);
+    }
+
+    // 2. Transient empty / exception outputs must still retry up to 3 attempts
+    {
+      let attempts = 0;
+      const serial = 'inspect-transient';
+      const bridge = {
+        executeShell: async (_s: string, cmd: string) => {
+          if (cmd.startsWith('sha256sum ')) return `${legacySha}  /data/local/tmp/devgen-lite-inspect.dex\n`;
+          if (cmd.includes('devgen.DevGenInspect')) {
+            attempts++;
+            if (attempts === 1) throw new Error('transient binder hiccup');
+            if (attempts === 2) return '';
+            return '<hierarchy rotation="0"><node text="ok" bounds="[0,0][100,100]" /></hierarchy>';
+          }
+          return '';
+        },
+      } as unknown as AdbBridge;
+      const xml = await InspectHelper.dumpHierarchy(bridge, serial);
+      assert.equal(attempts, 3, 'Transient failures must retry until attempt 3 succeeds');
+      assert.match(xml ?? '', /<hierarchy/);
+      InspectHelper.clearDeploymentCache(serial);
+    }
+
+    // 3. Missing/corrupt DEX clears cache and stops after 1 attempt
+    {
+      let attempts = 0;
+      let shaCalls = 0;
+      const serial = 'inspect-corrupt';
+      const bridge = {
+        executeShell: async (_s: string, cmd: string) => {
+          if (cmd.startsWith('sha256sum ')) {
+            shaCalls++;
+            return `${legacySha}  /data/local/tmp/devgen-lite-inspect.dex\n`;
+          }
+          if (cmd.includes('devgen.DevGenInspect')) {
+            attempts++;
+            return 'java.lang.ClassNotFoundException: devgen.DevGenInspect';
+          }
+          return '';
+        },
+      } as unknown as AdbBridge;
+      assert.equal(await InspectHelper.dumpHierarchy(bridge, serial), undefined);
+      assert.equal(attempts, 1);
+      // Cache was cleared so a second call re-runs sha256sum
+      await InspectHelper.dumpHierarchy(bridge, serial);
+      assert.equal(shaCalls, 2);
+      InspectHelper.clearDeploymentCache(serial);
+    }
+  } finally {
+    InspectHelper.clearDeploymentCache();
+  }
+});
+
+test('UiNodeFinder parses Bengali, emoji, supplementary Unicode, and escaped XML entities cleanly', () => {
+  const xml = [
+    "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>",
+    '<hierarchy rotation="0">',
+    '  <node index="0" text="স্বাগতম 🚀 𠀀 &amp; &lt;ok&gt; &quot;hi&quot; &apos;yo&apos;" content-desc="বাংলা ✅" class="android.widget.TextView" package="com.example.i18n" clickable="true" enabled="true" bounds="[10,20][500,120]" />',
+    '</hierarchy>',
+  ].join('\n');
+  const nodes = UiNodeFinder.parseNodes(xml);
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].text, 'স্বাগতম 🚀 𠀀 & <ok> "hi" \'yo\'');
+  assert.equal(nodes[0].desc, 'বাংলা ✅');
 });
