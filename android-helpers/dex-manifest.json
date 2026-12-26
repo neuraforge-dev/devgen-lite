@@ -29,7 +29,7 @@
       }
     },
     "DevGenInspect": {
-      "source": null,
+      "source": "android-helpers/src/devgen/DevGenInspect.java",
       "tsWrapper": "src/touch/inspect-helper.ts",
       "base64Constant": "DEVGEN_LITE_INSPECT_DEX_BASE64",
       "activeTarget": "legacyEmbedded",
@@ -45,10 +45,13 @@
         "sourceAvailable": false,
         "reproducible": false,
         "usesHiddenApiExemptions": true
+      },
+      "cleanRoom": {
+        "status": "pending_ci_reproducibility_build"
       }
     },
     "DevGenPinch": {
-      "source": null,
+      "source": "android-helpers/src/devgen/DevGenPinch.java",
       "tsWrapper": "src/touch/pinch-helper.ts",
       "base64Constant": "DEVGEN_LITE_PINCH_DEX_BASE64",
       "activeTarget": "legacyEmbedded",
@@ -64,6 +67,9 @@
         "sourceAvailable": false,
         "reproducible": false,
         "usesHiddenApiExemptions": false
+      },
+      "cleanRoom": {
+        "status": "pending_ci_reproducibility_build"
       }
     }
   }

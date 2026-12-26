@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'android-helpers', 'dex-manifest.json');
-const JAVA_SOURCE = path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenClip.java');
+const HELPER_NAMES = ['DevGenClip', 'DevGenInspect', 'DevGenPinch'];
 
 function resolveSdkRoot() {
   const envSdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
@@ -40,7 +40,7 @@ function runD8(d8Path, args) {
   execFileSync(d8Path, args, { stdio: 'inherit' });
 }
 
-function compileOnce(manifest, outRoot) {
+function compileOnce(manifest, helperName, javaSource, outRoot) {
   const sdkRoot = resolveSdkRoot();
   const buildToolsDir = path.join(sdkRoot, 'build-tools', manifest.toolchain.buildTools);
   const androidJar = path.join(sdkRoot, 'platforms', manifest.toolchain.compileSdk, 'android.jar');
@@ -50,6 +50,7 @@ function compileOnce(manifest, outRoot) {
 
   if (!fs.existsSync(androidJar)) throw new Error(`Missing compileSdk jar: ${androidJar}`);
   if (!fs.existsSync(d8Path)) throw new Error(`Missing d8 binary: ${d8Path}`);
+  if (!fs.existsSync(javaSource)) throw new Error(`Missing Java source for ${helperName}: ${javaSource}`);
 
   const versionProbe = spawnSync(javac, ['-version'], { encoding: 'utf8' });
   const versionOut = `${versionProbe.stdout ?? ''}${versionProbe.stderr ?? ''}`.trim();
@@ -69,7 +70,7 @@ function compileOnce(manifest, outRoot) {
 
   execFileSync(
     javac,
-    [...manifest.toolchain.javacFlags, '-cp', androidJar, '-d', classesDir, JAVA_SOURCE],
+    [...manifest.toolchain.javacFlags, '-cp', androidJar, '-d', classesDir, javaSource],
     { stdio: 'inherit' }
   );
 
@@ -123,26 +124,20 @@ export function verifyCleanRoomManifest(build, expected) {
   return { checked: true };
 }
 
-function main() {
-  const args = new Set(process.argv.slice(2));
-  const checkReproducible = args.has('--check-reproducible');
-  const outputFlagIdx = process.argv.indexOf('--out');
-  let outCopyPath;
-  if (outputFlagIdx !== -1) {
-    const candidate = process.argv[outputFlagIdx + 1];
-    if (!candidate || candidate.startsWith('--')) {
-      throw new Error('Missing output file path after --out.');
-    }
-    outCopyPath = candidate;
+function buildHelper(manifest, helperName, { checkReproducible, outCopyPath }) {
+  const helper = manifest.helpers?.[helperName];
+  if (!helper || typeof helper.source !== 'string' || helper.source.length === 0) {
+    throw new Error(`Manifest helper "${helperName}" has no Java source path configured.`);
   }
-
-  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
-  const workA = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-clip-build-a-'));
-  const workB = checkReproducible ? fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-clip-build-b-')) : undefined;
+  const javaSource = path.join(ROOT, helper.source);
+  const prefix = `devgen-${helperName.toLowerCase()}-build-`;
+  const workA = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}a-`));
+  const workB = checkReproducible ? fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}b-`)) : undefined;
 
   try {
-    const buildA = compileOnce(manifest, workA);
+    const buildA = compileOnce(manifest, helperName, javaSource, workA);
     console.log(JSON.stringify({
+      helper: helperName,
       build: 'A',
       dexVersion: buildA.dexVersion,
       byteSize: buildA.byteSize,
@@ -150,24 +145,25 @@ function main() {
     }));
 
     if (checkReproducible && workB) {
-      const buildB = compileOnce(manifest, workB);
+      const buildB = compileOnce(manifest, helperName, javaSource, workB);
       console.log(JSON.stringify({
+        helper: helperName,
         build: 'B',
         dexVersion: buildB.dexVersion,
         byteSize: buildB.byteSize,
         sha256: buildB.sha256,
       }));
       if (buildA.sha256 !== buildB.sha256 || buildA.byteSize !== buildB.byteSize) {
-        throw new Error('Non-reproducible DEX build: Build A and Build B digests differ.');
+        throw new Error(`Non-reproducible DEX build for ${helperName}: Build A and Build B digests differ.`);
       }
-      console.log('Reproducibility check passed: Build A and Build B are byte-for-byte identical.');
+      console.log(`Reproducibility check passed for ${helperName}: Build A and Build B are byte-for-byte identical.`);
     }
 
-    const manifestCheck = verifyCleanRoomManifest(buildA, manifest.helpers.DevGenClip.cleanRoom);
+    const manifestCheck = verifyCleanRoomManifest(buildA, helper.cleanRoom);
     if (manifestCheck.checked) {
-      console.log('Manifest verification passed.');
+      console.log(`Manifest verification passed for ${helperName}.`);
     } else {
-      console.log(`Manifest verification skipped: ${manifestCheck.reason}.`);
+      console.log(`Manifest verification skipped for ${helperName}: ${manifestCheck.reason}.`);
     }
 
     if (outCopyPath) {
@@ -177,6 +173,44 @@ function main() {
   } finally {
     fs.rmSync(workA, { recursive: true, force: true });
     if (workB) fs.rmSync(workB, { recursive: true, force: true });
+  }
+}
+
+function main() {
+  const argv = process.argv.slice(2);
+  const checkReproducible = argv.includes('--check-reproducible');
+
+  const helperFlagIdx = argv.indexOf('--helper');
+  let requestedHelper = 'all';
+  if (helperFlagIdx !== -1) {
+    const candidate = argv[helperFlagIdx + 1];
+    if (!candidate || candidate.startsWith('--')) {
+      throw new Error('Missing helper name after --helper. Expected one of: DevGenClip, DevGenInspect, DevGenPinch, all.');
+    }
+    if (candidate !== 'all' && !HELPER_NAMES.includes(candidate)) {
+      throw new Error(`Unknown helper "${candidate}". Expected one of: ${HELPER_NAMES.join(', ')}, all.`);
+    }
+    requestedHelper = candidate;
+  }
+
+  const outputFlagIdx = argv.indexOf('--out');
+  let outCopyPath;
+  if (outputFlagIdx !== -1) {
+    const candidate = argv[outputFlagIdx + 1];
+    if (!candidate || candidate.startsWith('--')) {
+      throw new Error('Missing output file path after --out.');
+    }
+    outCopyPath = candidate;
+  }
+
+  const targets = requestedHelper === 'all' ? HELPER_NAMES : [requestedHelper];
+  if (outCopyPath && targets.length !== 1) {
+    throw new Error('--out can only be used when building a single helper (pass --helper <name>).');
+  }
+
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  for (const helperName of targets) {
+    buildHelper(manifest, helperName, { checkReproducible, outCopyPath });
   }
 }
 

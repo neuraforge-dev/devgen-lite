@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build-and-verify-devgen-clip:
+  build-and-verify-helpers:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -55,23 +55,42 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;35.0.0"
 
-      - name: Double-build DevGenClip and verify byte-for-byte reproducibility
-        run: node android-helpers/build.mjs --check-reproducible --out "$RUNNER_TEMP/devgen-clip.dex"
+      - name: Double-build all clean-room helpers and verify byte-for-byte reproducibility
+        run: |
+          node android-helpers/build.mjs --helper DevGenClip --check-reproducible --out "$RUNNER_TEMP/devgen-clip.dex"
+          node android-helpers/build.mjs --helper DevGenInspect --check-reproducible --out "$RUNNER_TEMP/devgen-inspect.dex"
+          node android-helpers/build.mjs --helper DevGenPinch --check-reproducible --out "$RUNNER_TEMP/devgen-pinch.dex"
 
       - name: Static bytecode policy scan (dexdump -d)
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           DEXDUMP="$SDK_ROOT/build-tools/35.0.0/dexdump"
-          DUMP_FILE="$RUNNER_TEMP/devgen-clip.dump"
-          "$DEXDUMP" -d "$RUNNER_TEMP/devgen-clip.dex" > "$DUMP_FILE"
-          head -n 5 "$DUMP_FILE"
-          if grep -Eq "Ljava/net/|Ljava/io/File|Ljava/lang/Runtime;\.exec|Ljava/lang/Process|Ldalvik/system/VMRuntime|printStackTrace|setHiddenApiExemptions|getPrimaryClipAsPackage|setPrimaryClipAsPackage|\"getPrimaryClip\"" "$DUMP_FILE"; then
+
+          "$DEXDUMP" -d "$RUNNER_TEMP/devgen-clip.dex" > "$RUNNER_TEMP/devgen-clip.dump"
+          head -n 5 "$RUNNER_TEMP/devgen-clip.dump"
+          if grep -Eq "Ljava/net/|Ljava/io/File|Ljava/lang/Runtime;\.exec|Ljava/lang/Process|Ldalvik/system/VMRuntime|printStackTrace|setHiddenApiExemptions|getPrimaryClipAsPackage|setPrimaryClipAsPackage|\"getPrimaryClip\"" "$RUNNER_TEMP/devgen-clip.dump"; then
             echo "ERROR: Prohibited API or behavior found in clean-room DevGenClip bytecode!" >&2
             exit 1
           fi
-          echo "Static bytecode policy scan passed."
+          echo "Static bytecode policy scan passed for DevGenClip."
 
-      - name: Generate DEX verification manifest and SHA-256 checksum
+          "$DEXDUMP" -d "$RUNNER_TEMP/devgen-inspect.dex" > "$RUNNER_TEMP/devgen-inspect.dump"
+          head -n 5 "$RUNNER_TEMP/devgen-inspect.dump"
+          if grep -Eq "Ljava/net/|Ljava/io/File|Ljava/lang/Runtime;\.exec|Ljava/lang/Process|printStackTrace|getPrimaryClip|setPrimaryClip" "$RUNNER_TEMP/devgen-inspect.dump"; then
+            echo "ERROR: Prohibited API or behavior found in clean-room DevGenInspect bytecode!" >&2
+            exit 1
+          fi
+          echo "Static bytecode policy scan passed for DevGenInspect."
+
+          "$DEXDUMP" -d "$RUNNER_TEMP/devgen-pinch.dex" > "$RUNNER_TEMP/devgen-pinch.dump"
+          head -n 5 "$RUNNER_TEMP/devgen-pinch.dump"
+          if grep -Eq "Ljava/net/|Ljava/io/File|Ljava/lang/Runtime;\.exec|Ljava/lang/Process|Ldalvik/system/VMRuntime|printStackTrace|setHiddenApiExemptions|getPrimaryClip|setPrimaryClip" "$RUNNER_TEMP/devgen-pinch.dump"; then
+            echo "ERROR: Prohibited API or behavior found in clean-room DevGenPinch bytecode!" >&2
+            exit 1
+          fi
+          echo "Static bytecode policy scan passed for DevGenPinch."
+
+      - name: Generate DEX verification manifests and SHA-256 checksums
         env:
           TARGET_COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -79,6 +98,8 @@ jobs:
           rm -rf "$STAGE_DIR"
           mkdir -p "$STAGE_DIR"
           cp "$RUNNER_TEMP/devgen-clip.dex" "$STAGE_DIR/devgen-clip.dex"
+          cp "$RUNNER_TEMP/devgen-inspect.dex" "$STAGE_DIR/devgen-inspect.dex"
+          cp "$RUNNER_TEMP/devgen-pinch.dex" "$STAGE_DIR/devgen-pinch.dex"
           CHECKED_OUT_SHA="$(git rev-parse HEAD)"
           JDK_VERSION="$("$JAVA_HOME/bin/javac" -version 2>&1)"
           node -e '
@@ -86,21 +107,40 @@ jobs:
             const fs = require("node:fs");
             const path = require("node:path");
             const stageDir = process.argv[1];
-            const dexPath = path.join(stageDir, "devgen-clip.dex");
-            const bytes = fs.readFileSync(dexPath);
-            const magic = bytes.subarray(0, 8).toString("ascii");
-            if (!/^dex\n\d{3}\0$/.test(magic)) {
-              throw new Error(`Invalid DEX magic header: ${JSON.stringify(magic)}`);
+            const checkedOutSha = process.argv[2];
+            const jdkVersion = process.argv[3];
+            const entries = [
+              { helper: "DevGenClip", file: "devgen-clip.dex", source: "android-helpers/src/devgen/DevGenClip.java" },
+              { helper: "DevGenInspect", file: "devgen-inspect.dex", source: "android-helpers/src/devgen/DevGenInspect.java" },
+              { helper: "DevGenPinch", file: "devgen-pinch.dex", source: "android-helpers/src/devgen/DevGenPinch.java" },
+            ];
+            const checksumLines = [];
+            const helpers = {};
+            for (const item of entries) {
+              const bytes = fs.readFileSync(path.join(stageDir, item.file));
+              const magic = bytes.subarray(0, 8).toString("ascii");
+              if (!/^dex\n\d{3}\0$/.test(magic)) {
+                throw new Error(`Invalid DEX magic header for ${item.helper}: ${JSON.stringify(magic)}`);
+              }
+              const dexVersion = magic.slice(4, 7);
+              const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+              checksumLines.push(`${sha256}  ${item.file}`);
+              helpers[item.helper] = {
+                helper: `devgen.${item.helper}`,
+                source: item.source,
+                file: item.file,
+                dexVersion,
+                byteSize: bytes.length,
+                sha256,
+                reproducible: true,
+                staticPolicyScan: "passed",
+              };
             }
-            const dexVersion = magic.slice(4, 7);
-            const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
-            fs.writeFileSync(path.join(stageDir, "devgen-clip.dex.sha256"), `${sha256}  devgen-clip.dex\n`, "utf8");
+            fs.writeFileSync(path.join(stageDir, "dex-checksums.sha256"), checksumLines.join("\n") + "\n", "utf8");
             const manifest = {
               schemaVersion: 1,
-              helper: "devgen.DevGenClip",
-              source: "android-helpers/src/devgen/DevGenClip.java",
               commitSha: process.env.TARGET_COMMIT_SHA,
-              checkedOutSha: process.argv[2],
+              checkedOutSha,
               ref: process.env.GITHUB_REF,
               event: process.env.GITHUB_EVENT_NAME,
               workflowRunId: process.env.GITHUB_RUN_ID,
@@ -108,26 +148,22 @@ jobs:
               workflowRunUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
               runnerOs: process.env.RUNNER_OS,
               jdkDistribution: "temurin",
-              jdkVersion: process.argv[3],
+              jdkVersion,
               compileSdk: "android-34",
               buildTools: "35.0.0",
-              dexVersion,
-              byteSize: bytes.length,
-              sha256,
-              reproducible: true,
-              staticPolicyScan: "passed",
+              helpers,
             };
             fs.writeFileSync(path.join(stageDir, "verification-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
             console.log(JSON.stringify(manifest, null, 2));
           ' "$STAGE_DIR" "$CHECKED_OUT_SHA" "$JDK_VERSION"
-          (cd "$STAGE_DIR" && sha256sum -c devgen-clip.dex.sha256)
+          (cd "$STAGE_DIR" && sha256sum -c dex-checksums.sha256)
           ls -la "$STAGE_DIR"
 
       - name: Upload reproducible DEX verification artifact
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: devgen-clip-repro-${{ github.event.pull_request.head.sha || github.sha }}
+          name: devgen-helpers-repro-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/dex-artifact/
           retention-days: 30
           if-no-files-found: error
