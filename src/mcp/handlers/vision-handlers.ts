@@ -214,7 +214,7 @@ export async function handleVisionTool(
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
             const requestedTarget = ctx.resolveTargetPackage(args.targetPackage);
             // Overlap independent device reads without changing hierarchy identity checks.
-            const keyboardState = ctx.bridge.getKeyboardState(serial)
+            const keyboardState = ctx.bridge.getKeyboardState(serial, undefined, true)
               .then(data => ({ status: 'AVAILABLE', data, reason: null }) satisfies InspectionMeasurement)
               .catch((e: Error) => ({ status: 'UNAVAILABLE', data: null, reason: e.message }) satisfies InspectionMeasurement);
             // A settled hierarchy read that a recent contact already paid for is reused instead of dumping the
@@ -320,14 +320,27 @@ export async function handleVisionTool(
             if (keyboard.status === 'UNAVAILABLE') {
               lines.push(`Measurement keyboard: UNAVAILABLE${keyboard.reason ? ` (${keyboard.reason})` : ''}`);
             }
-            const kb = keyboard.data as { isKeyboardOpen?: boolean; keyboardHeight?: number; occludedY?: number | null } | null;
-            if (kb?.isKeyboardOpen) {
-              lines.push(kb.occludedY === null
-                ? `⌨️ Active Keyboard: Soft keyboard is open; occlusion boundary is unavailable.`
-                : `⌨️ Active Keyboard: Reported boundary Y=${kb.occludedY} (${kb.keyboardHeight}px tall); individual element occlusion is not verified.`);
+            const kb = keyboard.data as { isKeyboardOpen?: boolean; keyboardVisible?: boolean; keyboardHeight?: number; occludedY?: number | null } | null;
+            const keyboardVisible = kb ? Boolean(kb.keyboardVisible ?? kb.isKeyboardOpen) : false;
+            if (keyboard.status === 'AVAILABLE' && kb) {
+              if (keyboardVisible) {
+                lines.push(kb.occludedY === null
+                  ? `⌨️ Active Keyboard: Open (keyboardVisible: true); occlusion boundary is unavailable.`
+                  : `⌨️ Active Keyboard: Open (keyboardVisible: true). Reported boundary Y=${kb.occludedY} (${kb.keyboardHeight}px tall); individual element occlusion is not verified.`);
+              } else {
+                lines.push(`⌨️ Keyboard: Closed (keyboardVisible: false).`);
+              }
             }
-            const activeKeyboard: InspectionMeasurement = keyboard.status === 'AVAILABLE' && kb && !kb.isKeyboardOpen
-              ? { status: 'AVAILABLE', data: { ...kb, occludedY: undefined }, reason: null }
+            const activeKeyboard: InspectionMeasurement = keyboard.status === 'AVAILABLE' && kb
+              ? {
+                  status: 'AVAILABLE',
+                  data: {
+                    ...kb,
+                    keyboardVisible,
+                    ...(!keyboardVisible ? { occludedY: undefined } : {}),
+                  },
+                  reason: null,
+                }
               : keyboard;
 
             if (args.includeIcons === true) {

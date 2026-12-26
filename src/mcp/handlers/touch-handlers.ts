@@ -306,8 +306,15 @@ export async function handleTouchTool(
                 announceAnomalyOnlyOnContactSuccess: false,
               });
 
+              const revealsContentMap = {
+                up: 'below',
+                down: 'above',
+                left: 'right',
+                right: 'left',
+              } as const;
+              const revealsContent = revealsContentMap[direction];
               const cardLines = [
-                `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()})`,
+                `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()} — finger ${direction}, reveals content ${revealsContent === 'below' || revealsContent === 'above' ? revealsContent : `to the ${revealsContent}`})`,
                 trajectoryLine,
                 `• Physics: Refresh-calibrated flick decay (Latency: ${result.durationMs}ms)`,
               ];
@@ -315,6 +322,7 @@ export async function handleTouchTool(
               const payload = {
                 action: 'flick',
                 direction,
+                revealsContent,
                 trajectory: targetObj,
                 durationMs: result.durationMs,
                 success: result.success,

@@ -1492,6 +1492,7 @@ export class AdbBridge {
         focusMatch && focusedPackage ? resolveActivityName(focusedPackage, focusMatch[2]) : undefined;
       return {
         isKeyboardOpen,
+        keyboardVisible: isKeyboardOpen,
         keyboardHeight,
         occludedY,
         imePackage: pkgMatch ? pkgMatch[1] : undefined,
@@ -1502,6 +1503,7 @@ export class AdbBridge {
       if (requireVisibilityEvidence) throw error;
       return {
         isKeyboardOpen: false,
+        keyboardVisible: false,
         keyboardHeight: 0,
         occludedY: screenHeight,
       };

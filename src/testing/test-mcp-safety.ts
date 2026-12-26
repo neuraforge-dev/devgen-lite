@@ -40,6 +40,7 @@ import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import type { ServerContext } from '../mcp/handlers/handler-context.js';
 import { formatRadarAlert } from '../mcp/handlers/handler-context.js';
 import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
+import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type { ScreenContext } from '../types/device.js';
@@ -107,6 +108,125 @@ for (const scenario of ['normal', 'unknown-time', 'invalid-time', 'future-time',
     assert.equal(new AjvJsonSchemaValidator().getValidator(INSPECTION_OUTPUT_SCHEMA)(invalid).valid, false);
   });
 }
+
+test('devgen_lite_inspect_screen exposes keyboardVisible with requireVisibilityEvidence=true', async () => {
+  const pkg = 'com.example.keyboard';
+  const context: ScreenContext = {
+    xml: `<hierarchy><node package="${pkg}" text="Input" class="android.widget.EditText" bounds="[0,0][500,100]"/></hierarchy>`,
+    treePackage: pkg,
+    foregroundPackage: pkg,
+    foregroundActivity: 'Main',
+    consistent: true,
+    hierarchyCapturedAt: Date.now(),
+  };
+
+  for (const mode of ['open', 'closed', 'unavailable'] as const) {
+    let observedRequireEvidence: boolean | undefined;
+    const ctx = {
+      bridge: {
+        resolveActiveSerial: async () => 'kb-device',
+        readScreenContext: async () => context,
+        getKeyboardState: async (_serial: string, _height?: number, requireVisibilityEvidence?: boolean) => {
+          observedRequireEvidence = requireVisibilityEvidence;
+          if (mode === 'unavailable') throw new Error('Keyboard visibility evidence is unavailable.');
+          const open = mode === 'open';
+          return {
+            isKeyboardOpen: open,
+            keyboardVisible: open,
+            keyboardHeight: open ? 600 : 0,
+            occludedY: open ? 1320 : 1920,
+          };
+        },
+      },
+      motionTracker: {},
+      resolveTargetPackage: () => pkg,
+      getSettledFreshness: () => undefined,
+      readInteractionSource: async () => undefined,
+      invalidateSettledFreshness: () => {},
+    } as unknown as Parameters<typeof handleVisionTool>[0];
+
+    const res = await handleVisionTool(ctx, 'devgen_lite_inspect_screen', {});
+    assert.equal(observedRequireEvidence, true, 'inspect_screen must require keyboard visibility evidence');
+    const structured = res!.structuredContent as {
+      measurements: { keyboard: { status: string; data: { isKeyboardOpen?: boolean; keyboardVisible?: boolean; occludedY?: number } | null } };
+    };
+    const text = (res!.content as Array<{ type: string; text?: string }>)[0].text!;
+    if (mode === 'unavailable') {
+      assert.equal(structured.measurements.keyboard.status, 'UNAVAILABLE');
+      assert.equal(structured.measurements.keyboard.data, null);
+      assert.match(text, /Measurement keyboard: UNAVAILABLE/);
+    } else if (mode === 'open') {
+      assert.equal(structured.measurements.keyboard.status, 'AVAILABLE');
+      assert.equal(structured.measurements.keyboard.data?.isKeyboardOpen, true);
+      assert.equal(structured.measurements.keyboard.data?.keyboardVisible, true);
+      assert.match(text, /Active Keyboard: Open \(keyboardVisible: true\)/);
+    } else {
+      assert.equal(structured.measurements.keyboard.status, 'AVAILABLE');
+      assert.equal(structured.measurements.keyboard.data?.isKeyboardOpen, false);
+      assert.equal(structured.measurements.keyboard.data?.keyboardVisible, false);
+      assert.equal(structured.measurements.keyboard.data?.occludedY, undefined);
+      assert.match(text, /Keyboard: Closed \(keyboardVisible: false\)/);
+    }
+  }
+});
+
+test('devgen_lite_dispatch_gesture scroll/flick responses report explicit revealsContent semantics', async () => {
+  const cases = [
+    { action: 'scroll_up', expectedDir: 'up', expectedReveals: 'below' },
+    { action: 'scroll_down', expectedDir: 'down', expectedReveals: 'above' },
+    { action: 'scroll_left', expectedDir: 'left', expectedReveals: 'right' },
+    { action: 'scroll_right', expectedDir: 'right', expectedReveals: 'left' },
+  ] as const;
+
+  for (const tc of cases) {
+    let observedDirection: string | undefined;
+    const ctx = {
+      bridge: {
+        resolveActiveSerial: async () => 'scroll-device',
+        readScreenContext: async () => ({
+          xml: '<hierarchy><node package="com.example.scroll" bounds="[0,0][1080,1920]"/></hierarchy>',
+          treePackage: 'com.example.scroll',
+          foregroundPackage: 'com.example.scroll',
+          foregroundActivity: 'Main',
+          consistent: true,
+        }),
+      },
+      touchEngine: {
+        flick: async (dir: string) => {
+          observedDirection = dir;
+          return {
+            success: true,
+            action: 'flick',
+            durationMs: 120,
+            target: { from: { x: 540, y: 960 }, to: { x: 540, y: 500 } },
+            details: `Flick ${dir}`,
+          };
+        },
+      },
+      resolveTargetPackage: () => 'com.example.scroll',
+      readInteractionSource: async () => undefined,
+      invalidateSettledFreshness: () => {},
+      checkInteractionHealth: async () => '',
+      observeContactOutcome: async () => ({ settleNote: '', driftAlert: '', anomaly: undefined, postContext: undefined }),
+    } as unknown as Parameters<typeof handleTouchTool>[0];
+
+    const res = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: tc.action });
+    assert.equal(observedDirection, tc.expectedDir);
+    const structured = res!.structuredContent as {
+      action: string;
+      direction: string;
+      revealsContent: string;
+      summary: string;
+    };
+    const text = (res!.content as Array<{ text: string }>)[0].text;
+    assert.equal(structured.action, 'flick');
+    assert.equal(structured.direction, tc.expectedDir);
+    assert.equal(structured.revealsContent, tc.expectedReveals);
+    const expectedPhrase = new RegExp(`finger ${tc.expectedDir}, reveals content (?:to the )?${tc.expectedReveals}`);
+    assert.match(structured.summary, expectedPhrase);
+    assert.match(text, expectedPhrase);
+  }
+});
 
 test('inspection evidence reports read provenance and settle evidence without guessing', () => {
   const pkg = 'com.example.provenance';

@@ -23,7 +23,20 @@ test('UiNodeFinder.getDiagnosticHint provides scrollable container hints for off
   const hint = UiNodeFinder.getDiagnosticHint(xmlWithScroll);
   assert.match(hint, /Diagnostic Hint: Screen has 1 scrollable container/);
   assert.match(hint, /ScrollView/);
-  assert.match(hint, /devgen_lite_dispatch_gesture { direction: 'down' }/);
+  assert.match(hint, /swiping finger up \(reveals content below\)/);
+  assert.match(hint, /devgen_lite_dispatch_gesture { direction: 'up' }/);
+
+  const xmlWithHorizontalScroll = `<hierarchy rotation="0">
+    <node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node class="android.widget.HorizontalScrollView" scrollable="true" bounds="[0,200][1080,600]">
+        <node class="android.widget.TextView" text="Card 1" bounds="[0,200][600,600]"/>
+      </node>
+    </node>
+  </hierarchy>`;
+  const horizontalHint = UiNodeFinder.getDiagnosticHint(xmlWithHorizontalScroll);
+  assert.match(horizontalHint, /HorizontalScrollView/);
+  assert.match(horizontalHint, /swiping finger left \(reveals content to the right\)/);
+  assert.match(horizontalHint, /devgen_lite_dispatch_gesture { direction: 'left' }/);
 
   const xmlWithoutScroll = `<hierarchy rotation="0"><node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]"/></hierarchy>`;
   assert.equal(UiNodeFinder.getDiagnosticHint(xmlWithoutScroll), '');
