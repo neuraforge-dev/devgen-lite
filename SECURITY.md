@@ -14,7 +14,7 @@ Security fixes target the latest `1.0.x` release and the latest commit on the `m
 
 **Do not report security vulnerabilities, exploit payloads, credentials, or device logs in public GitHub issues or pull requests.**
 
-GitHub **Private Vulnerability Reporting** is enabled on `ayanmajumdar144-stack/devgen-lite`:
+GitHub **Private Vulnerability Reporting** is enabled on `neuraforge-dev/devgen-lite`:
 
 1. Navigate to the repository's **Security** tab.
 2. Select **Advisories → Report a vulnerability**.

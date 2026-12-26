@@ -1,6 +1,6 @@
 # DevGen Lite — Android MCP Server
 
-[![CI](https://github.com/ayanmajumdar144-stack/devgen-lite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ayanmajumdar144-stack/devgen-lite/actions/workflows/ci.yml)
+[![CI](https://github.com/neuraforge-dev/devgen-lite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/neuraforge-dev/devgen-lite/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/node-%5E22.13.0%20%7C%7C%20%3E%3D24.0.0-339933?logo=node.js&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -78,7 +78,7 @@ flowchart LR
 ## Installation & Setup
 
 ```bash
-git clone https://github.com/ayanmajumdar144-stack/devgen-lite.git
+git clone https://github.com/neuraforge-dev/devgen-lite.git
 cd devgen-lite
 npm ci
 # Compile the stdio server entrypoint (dist/mcp/index.js):

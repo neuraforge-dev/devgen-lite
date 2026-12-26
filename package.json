@@ -53,12 +53,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ayanmajumdar144-stack/devgen-lite.git"
+    "url": "git+https://github.com/neuraforge-dev/devgen-lite.git"
   },
   "bugs": {
-    "url": "https://github.com/ayanmajumdar144-stack/devgen-lite/issues"
+    "url": "https://github.com/neuraforge-dev/devgen-lite/issues"
   },
-  "homepage": "https://github.com/ayanmajumdar144-stack/devgen-lite#readme",
+  "homepage": "https://github.com/neuraforge-dev/devgen-lite#readme",
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/pngjs": "^6.0.5",
