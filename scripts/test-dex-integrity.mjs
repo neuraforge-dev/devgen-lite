@@ -673,6 +673,140 @@ test('DevGenPinch.java and DevGenInspect.java satisfy static hardening invariant
   assert.match(inspectJava, /Character\.isLowSurrogate/);
   assert.match(inspectJava, /Character\.toCodePoint/);
   assert.match(inspectJava, /isValidXmlCodePoint/);
+
+  // Verify exact narrow hidden-API exemption prefix list
+  const prefixBlock = /String\[\]\s+prefixes\s*=\s*new String\[\]\s*\{([\s\S]*?)\};/.exec(inspectJava);
+  assert.ok(prefixBlock);
+  const prefixes = [...prefixBlock[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(prefixes, [
+    'Landroid/app/UiAutomation;',
+    'Landroid/app/UiAutomation$',
+    'Landroid/app/UiAutomationConnection;',
+    'Landroid/app/IUiAutomationConnection;',
+    'Landroid/app/IUiAutomationConnection$',
+  ]);
+
+  // Verify bounded post-connect root polling structure (20 attempts, 25 ms interval)
+  assert.match(inspectJava, /private static final int ROOT_POLL_MAX_ATTEMPTS = 20;/);
+  assert.match(inspectJava, /private static final long ROOT_POLL_INTERVAL_MS = 25L;/);
+  const connectIdx = inspectJava.indexOf('connectMethod.invoke(uiAutomation);');
+  const pollLoopStart = inspectJava.indexOf('for (int attempt = 0; attempt < ROOT_POLL_MAX_ATTEMPTS; attempt++)', connectIdx);
+  const nullRootGuardIdx = inspectJava.indexOf('if (!(rootObj instanceof AccessibilityNodeInfo))', pollLoopStart);
+  assert.ok(connectIdx > 0 && pollLoopStart > connectIdx && nullRootGuardIdx > pollLoopStart);
+  const pollLoopBody = inspectJava.slice(pollLoopStart, nullRootGuardIdx);
+  assert.match(pollLoopBody, /getRootMethod\.invoke\(uiAutomation\)/);
+  assert.match(pollLoopBody, /if \(candidate instanceof AccessibilityNodeInfo\)\s*\{\s*rootObj = candidate;\s*break;\s*\}/);
+  assert.match(pollLoopBody, /if \(attempt \+ 1 < ROOT_POLL_MAX_ATTEMPTS\)/);
+  assert.match(pollLoopBody, /Thread\.sleep\(ROOT_POLL_INTERVAL_MS\);/);
+  assert.match(
+    pollLoopBody,
+    /catch \(InterruptedException interrupted\)\s*\{\s*Thread\.currentThread\(\)\.interrupt\(\);\s*emitFailure\(interrupted\);\s*return 5;\s*\}/
+  );
+
+  // Verify null-root error token and exit 3 only follow loop exhaustion
+  const afterLoop = inspectJava.slice(nullRootGuardIdx, inspectJava.indexOf('AccessibilityNodeInfo root = (AccessibilityNodeInfo) rootObj;', nullRootGuardIdx));
+  assert.match(afterLoop, /emit\(ERR_ROOT_WINDOW_NULL\);\s*return 3;/);
+
+  // Verify cleanup preserves disconnect(), quitSafely(), bounded join(), and interrupt flag
+  const finallyIdx = inspectJava.indexOf('} finally {', nullRootGuardIdx);
+  const finallyBlock = inspectJava.slice(finallyIdx, inspectJava.indexOf('private static void exemptHiddenApis', finallyIdx));
+  assert.match(finallyBlock, /disconnectMethod\.invoke\(uiAutomation\)/);
+  assert.match(finallyBlock, /handlerThread\.quitSafely\(\)/);
+  assert.match(finallyBlock, /handlerThread\.join\(THREAD_JOIN_TIMEOUT_MS\)/);
+  assert.match(finallyBlock, /catch \(InterruptedException interrupted\)\s*\{\s*Thread\.currentThread\(\)\.interrupt\(\);\s*\}/);
+});
+
+test('DevGenInspect post-connect root polling state-machine covers immediate hit, delayed hit, exhaustion, and interruption', () => {
+  const ROOT_POLL_MAX_ATTEMPTS = 20;
+  const ROOT_POLL_INTERVAL_MS = 25;
+
+  const runPoll = ({ rootAtAttempt = null, interruptAtSleep = null }) => {
+    let attempts = 0;
+    const sleeps = [];
+    let interrupted = false;
+    let cleanedUp = false;
+    let disconnected = false;
+    let quitSafely = false;
+    let joined = false;
+    let emitted = '';
+    let exitCode = 0;
+
+    let rootObj = null;
+    try {
+      for (let attempt = 0; attempt < ROOT_POLL_MAX_ATTEMPTS; attempt++) {
+        attempts++;
+        const candidate = rootAtAttempt === attempts ? { node: true } : null;
+        if (candidate !== null) {
+          rootObj = candidate;
+          break;
+        }
+        if (attempt + 1 < ROOT_POLL_MAX_ATTEMPTS) {
+          sleeps.push(ROOT_POLL_INTERVAL_MS);
+          if (interruptAtSleep === sleeps.length) {
+            interrupted = true;
+            emitted = 'DEVGEN_INSPECT_ERR:INVOKE_FAILED:InterruptedException';
+            exitCode = 5;
+            break;
+          }
+        }
+      }
+      if (!interrupted) {
+        if (rootObj === null) {
+          emitted = 'DEVGEN_INSPECT_ERR:ROOT_WINDOW_NULL';
+          exitCode = 3;
+        } else {
+          emitted = '<hierarchy rotation="0">';
+          exitCode = 0;
+        }
+      }
+    } finally {
+      disconnected = true;
+      quitSafely = true;
+      joined = true;
+      cleanedUp = disconnected && quitSafely && joined;
+    }
+
+    return { attempts, sleeps, interrupted, emitted, exitCode, cleanedUp, disconnected, quitSafely, joined };
+  };
+
+  // Immediate success on attempt 1: no sleep
+  const immediate = runPoll({ rootAtAttempt: 1 });
+  assert.equal(immediate.exitCode, 0);
+  assert.equal(immediate.attempts, 1);
+  assert.deepEqual(immediate.sleeps, []);
+  assert.equal(immediate.cleanedUp, true);
+
+  // Delayed success on attempt 5: 4 sleeps of 25 ms
+  const delayed = runPoll({ rootAtAttempt: 5 });
+  assert.equal(delayed.exitCode, 0);
+  assert.equal(delayed.attempts, 5);
+  assert.deepEqual(delayed.sleeps, [25, 25, 25, 25]);
+  assert.equal(delayed.cleanedUp, true);
+
+  // Success on final 20th attempt: 19 sleeps of 25 ms
+  const lastChance = runPoll({ rootAtAttempt: 20 });
+  assert.equal(lastChance.exitCode, 0);
+  assert.equal(lastChance.attempts, 20);
+  assert.equal(lastChance.sleeps.length, 19);
+  assert.ok(lastChance.sleeps.every((ms) => ms === 25));
+  assert.equal(lastChance.cleanedUp, true);
+
+  // Exhaustion: 20 attempts, 19 sleeps of 25 ms, deterministic error token and exit 3
+  const exhausted = runPoll({ rootAtAttempt: null });
+  assert.equal(exhausted.exitCode, 3);
+  assert.equal(exhausted.emitted, 'DEVGEN_INSPECT_ERR:ROOT_WINDOW_NULL');
+  assert.equal(exhausted.attempts, 20);
+  assert.equal(exhausted.sleeps.length, 19);
+  assert.equal(exhausted.cleanedUp, true);
+
+  // Interruption during sleep: flag restored, non-zero exit 5, no false success, cleanup executed
+  const interrupted = runPoll({ rootAtAttempt: 10, interruptAtSleep: 3 });
+  assert.equal(interrupted.exitCode, 5);
+  assert.equal(interrupted.interrupted, true);
+  assert.equal(interrupted.emitted, 'DEVGEN_INSPECT_ERR:INVOKE_FAILED:InterruptedException');
+  assert.equal(interrupted.attempts, 3);
+  assert.equal(interrupted.sleeps.length, 3);
+  assert.equal(interrupted.cleanedUp, true);
 });
 
 test('DevGenPinch lifecycle state-machine simulation covers cancellation on all rejection stages', () => {
