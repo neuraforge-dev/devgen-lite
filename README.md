@@ -1,10 +1,10 @@
-# DevGen Lite
+# DevGen Lite — Android MCP Server
 
 [![CI](https://github.com/ayanmajumdar144-stack/devgen-lite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ayanmajumdar144-stack/devgen-lite/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/node-%5E22.13.0%20%7C%7C%20%3E%3D24.0.0-339933?logo=node.js&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**DevGen Lite** is a local, stateless Android sensory-motor [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server over stdio. It gives MCP-compatible AI coding agents direct access to live Android UI hierarchies, screen captures, requested gesture dispatch, pixel-based motion profiling, and `dumpsys` app telemetry — without baking in subjective UX verdicts, report generators, or hidden state.
+**DevGen Lite** is a local, stateless Android UI automation and sensory-motor [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server over `stdio`. It gives MCP-compatible AI coding agents direct ADB access to live Android UI hierarchies, screen captures, requested gesture dispatch, pixel-based motion profiling, and `dumpsys` app telemetry — without baking in subjective UX verdicts, report generators, or hidden state.
 
 > **Pure complementarity:** DevGen Lite *perceives physical facts and dispatches requested contacts*. Your AI client interprets observations, decides scope, manages approvals, and evaluates outcomes.
 
@@ -65,14 +65,31 @@ flowchart LR
 
 ---
 
+## Verified Compatibility & Validation Scope
+
+| Layer | Status / Evidence |
+| --- | --- |
+| **CI (device-independent)** | Validated on `ubuntu-latest` with Node.js `22.x` and `24.x` (`npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check:privacy`, `npm run check`, `npm run test-mcp -- --protocol-only`). |
+| **Physical device validation** | Xiaomi Pad 6 (`23043RP34I`), Android 14 / API 34, HyperOS `OS2.0` (clean-room `DevGenClip` path over ADB `shell_v2`). |
+| **Unsupported / not yet validated** | Clean-room non-ASCII clipboard input enforces Android 14 (API 34) and ADB `shell_v2` fail-closed (`UNSUPPORTED_API_LEVEL` / `SHELL_V2_UNAVAILABLE`). Other Android API levels, OEM ROMs, emulators, published-package installs, and cross-client compatibility are not yet validated. |
+
+---
+
 ## Installation & Setup
 
 ```bash
 git clone https://github.com/ayanmajumdar144-stack/devgen-lite.git
 cd devgen-lite
 npm ci
+# Compile the stdio server entrypoint (dist/mcp/index.js):
+npm run build
+# Confirm an authorized Android device or emulator is attached:
+adb devices
+# Optional: run the full quality gate and device-independent test suite (also rebuilds dist/):
 npm run check
 ```
+
+Point your MCP client at the compiled `dist/mcp/index.js` using [`.agents/mcp_config.example.json`](.agents/mcp_config.example.json).
 
 Run the server directly from the compiled output (`dist/mcp/index.js`):
 
@@ -93,6 +110,8 @@ See [.env.example](.env.example) for the supported environment variables:
 | `ADB_PATH` | No | `adb` on `PATH` | Custom path to the `adb` executable. |
 | `DEVGEN_FRICTION_LOG_DIR` | No | `.devgen/logs` under launcher cwd | Directory (not a file path) for the local JSONL friction journal. |
 | `DEVGEN_SLOW_TOOL_MS` | No | `5000` | Latency threshold (ms) above which a tool call is recorded as a spike. |
+| `DEVGEN_FRICTION_LOG_PACKAGES` | No | Disabled | Set to `1` or `true` to persist `targetPackage` names and `APP_CRASH` diagnostic details in `friction.jsonl`. May persist application identifiers and crash details to disk; device serials remain pseudonymized (`device:<12-hex-sha256>`). |
+| `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT` | No | Disabled | Set to `1` or `true` to include raw Logcat crash excerpts (up to 4,000 chars) in local MCP crash alerts. Do **not** enable with remote/cloud MCP clients, as raw logcat can contain user text, tokens, or file paths. |
 
 **MCP client configuration** (see [.agents/mcp_config.example.json](.agents/mcp_config.example.json)):
 
@@ -141,6 +160,23 @@ The runtime `tools/list` catalogue is authoritative. There are **7 tools**; `dev
     "fresh": true
   }
 }
+```
+
+*Illustrative example text response (not a captured live device run; matches `formatInspectionEvidence()` output format):*
+
+```text
+📱 **Active App:** `com.example.app/MainActivity`
+
+> 🛡️ Observation boundary: HOST_READ_COMPLETED is host hierarchy-read completion, not device render time. Defect, compliance and intended user outcome: NOT_VERIFIED.
+
+🔘 **Clickable Elements (1):**
+- "Continue" @ (540, 1820) [btn_continue] [120,1760,960,1880]
+
+📝 **Editable Inputs (1):**
+- [input_email] @ (540, 620) [input_email] [120,560,960,680]
+
+📄 **Visible Text (2):**
+"Sign in", "Continue"
 ```
 
 **2. Capture a full-screen screenshot capped at 1280 px on the long edge:**
@@ -202,7 +238,8 @@ The runtime `tools/list` catalogue is authoritative. There are **7 tools**; `dev
 
 | Command | Purpose |
 | --- | --- |
-| `npm run check` | Runs `check:arch`, `tsc --noEmit`, `eslint src`, clean `build`, and device-independent unit suites (`test:context`, `test:visual`, `test:protocol:unit`). |
+| `npm run check` | Runs `check:arch`, `verify:dex`, `test:dex`, `tsc --noEmit`, `eslint src`, clean `build`, and device-independent unit suites (`test:context`, `test:visual`, `test:protocol:unit`). |
+| `npm run check:privacy` | Scans for common credential patterns, private connection strings, internal IDE paths, and non-placeholder local home paths without printing matched values. |
 | `npm run test:all` | Runs `check:arch`, `test:context`, `test:visual`, and `test:protocol` (rebuilds first, then runs protocol unit tests). |
 | `npm run check:arch` | Enforces architectural invariants, tool surface/schema parity, and documentation contracts. |
 | `npm run test-mcp -- --protocol-only` | Smoke-tests the compiled stdio server handshake and 7-tool catalogue without device calls. |
@@ -216,7 +253,7 @@ The default device harness (`npm run test-mcp`) uses a reviewed no-touch request
 - **Task boundaries:** White-box/black-box visibility is independent of reference/target role and editing authority. Source availability grants neither interaction nor editing permission. Evidence comparison is not clone certification. Contracts guide the agent; they are not a global tool lock or external editor permission enforcement.
 - **Structural inspection:** Structural responses avoid image payloads but still consume text tokens and device-read latency. Hierarchy coverage is incomplete and does not verify visual appearance or intended outcomes.
 - **Visual & motion captures:** Motion reels contain three timestamped frames, not continuous video; stage labels (`start`, `mid`, `settled`) do not prove settlement, frame rate, or smoothness. Captures without explicit resolution cap the long edge at 1440 px; pass `scale` (including `scale: 1`) or `maxDimension` to state resolution explicitly.
-- **Touch & input:** Contacts have no heuristic keyboard interlock — inspect available geometry and dismiss the keyboard explicitly. Scroll/flick directions (`scroll_up`, `scroll_down`, `scroll_left`, `scroll_right`, `direction`) specify **finger movement**, not viewport scroll direction: `scroll_down` swipes the finger downward (dragging content down to reveal items above/toward the top), while `scroll_up` swipes the finger upward (dragging content up to reveal items below/toward the bottom). Android `input text` treats `%s` as a space; non-ASCII text falls back to clipboard injection via `devgen.DevGenClip`.
+- **Touch & input:** Contacts have no heuristic keyboard interlock — inspect available geometry and dismiss the keyboard explicitly. Scroll/flick directions (`scroll_up`, `scroll_down`, `scroll_left`, `scroll_right`, `direction`) specify **finger movement**, not viewport scroll direction: `scroll_down` swipes the finger downward (dragging content down to reveal items above/toward the top), while `scroll_up` swipes the finger upward (dragging content up to reveal items below/toward the bottom). Android `input text` treats `%s` as a space; non-ASCII text routes to clean-room `devgen.DevGenClip`, which strictly enforces **Android 14 (API 34) and ADB `shell_v2` fail-closed** — unsupported API levels return `UNSUPPORTED_API_LEVEL` and devices lacking `shell_v2` return `SHELL_V2_UNAVAILABLE`, with no silent fallback to legacy `DEX 035`.
 - **Action verification & atomicity:** Interaction responses report `Action Dispatch` (`DISPATCHED` or `NOT_CONFIRMED`), `Post-action Observation` (`UNAVAILABLE`, `UNCONFIRMED`, or `READ`), and `Intended User Outcome: NOT_VERIFIED`. Missing indicators and modal-absence-only checks remain unverified. Execution is not transactional; partial effects can remain on failure.
 - **Discovery & statelessness:** Eligible-label exhaustion does not prove full app coverage. Exploration can activate state-changing controls; no semantic safety screening is performed. Traversal stack and attempted labels are call-local: automatic frontier resume is not supported. New explorations start fresh.
 - **Motion evidence:** Profiles match pixel-change traces against presets and do not recover original animation parameters or physical displacement. `liveEvidence` explains inspection eligibility or rejection. `evidenceBoundary` exposes motion limits and live observation boundaries. Correspondence, build freshness, and visual/behavioral parity remain unverified.

@@ -22,13 +22,16 @@ npm run check
 Before opening a pull request, run:
 
 ```bash
+npm run check:privacy
 npm run check
 npm run test-mcp -- --protocol-only
 ```
 
 What these enforce:
 
+- `npm run check:privacy` — Scans repository files for common credential patterns, private connection strings, internal IDE paths, and non-placeholder local home paths without printing matched values.
 - `npm run check:arch` — Runs `scripts/check-architecture.mjs` and `scripts/test-architecture.mjs`, verifying the 7-tool surface, AST schema/handler parity, documentation invariants, and prohibition of heuristic/reporting/GUI modules.
+- `npm run verify:dex` & `npm run test:dex` — Included in `npm run check`; verify embedded DEX payloads against `android-helpers/dex-manifest.json`, clean-room allowlist exactness, API 34 check ordering, and fail-closed `shell_v2` enforcement.
 - `tsc --noEmit` & `eslint src` — TypeScript strict checks and type-aware ESLint rules (including promise safety).
 - `npm run build` — Clean compilation into `dist/`.
 - `test:context`, `test:visual`, `test:protocol:unit` — Device-independent unit tests covering operational contracts, execution semantics, visual integrity, motion physics, redaction, FIFO queuing, and MCP safety.

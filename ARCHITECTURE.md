@@ -106,13 +106,15 @@ Evidence comparison evaluates live observations without a parity grade. Explicit
 | Stage | Command / Script | Scope |
 | --- | --- | --- |
 | Architecture gate | `npm run check:arch` (`scripts/check-architecture.mjs`, `scripts/test-architecture.mjs`) | AST verification of 7-tool catalogue, prohibited module/tool checks, `args` static access & schema parity, doc invariants, and mutation-fixture tests (43 tests). |
+| DEX integrity & policy | `npm run verify:dex && npm run test:dex` (`scripts/verify-dex.mjs`, `scripts/test-dex-integrity.mjs`) | Verifies embedded DEX payloads against `android-helpers/dex-manifest.json`, clean-room allowlist exactness, API 34 check ordering, and fail-closed `shell_v2` enforcement. |
 | Type checking | `tsc --noEmit` | Strict ES2022/NodeNext checks (`noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). |
 | Lint | `eslint src` | Type-aware `typescript-eslint` rules including `no-explicit-any`, `no-floating-promises`, `await-thenable`, and `no-misused-promises`. |
 | Build | `npm run build` | Cleans `dist/` (`scripts/clean-dist.mjs`) and compiles TypeScript with declarations. |
 | Unit suites | `test:context`, `test:visual`, `test:protocol:unit` | Device-independent `node:test` suites run via `tsx` covering operational contracts, execution semantics, visual/motion integrity, redaction, FIFO queuing, and `DexDeployer` SHA-256 / strict single-line / clean-room isolation checks. |
+| Privacy scan | `npm run check:privacy` (`scripts/check-privacy.mjs`) | Zero-dependency scan for credential patterns, private connection strings, internal IDE paths, and non-placeholder local home paths (run in CI prior to `npm run check`). |
 | Protocol smoke | `npm run test-mcp -- --protocol-only` | Launches compiled `dist/mcp/index.js` over stdio and checks MCP handshake + exact 7-tool catalogue without device calls. |
 
-`npm run check` runs the full pipeline above (excluding protocol-only launch). `npm run test:all` runs `check:arch`, `test:context`, `test:visual`, and `test:protocol`. GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check`, and `npm run test-mcp -- --protocol-only` on Node.js `22.x` and `24.x`.
+`npm run check` runs `check:arch`, `verify:dex`, `test:dex`, `tsc --noEmit`, `eslint src`, `build`, `test:context`, `test:visual`, and `test:protocol:unit`. `npm run test:all` runs `check:arch`, `test:context`, `test:visual`, and `test:protocol`. GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check:privacy`, `npm run check`, and `npm run test-mcp -- --protocol-only` on Node.js `22.x` and `24.x`.
 
 Live-device behavior, timing/fidelity, security, package installation, and client compatibility require separate evidence. Passing checks is not release certification. See [AGENTS.md](AGENTS.md) for approval and collaboration rules.
 
