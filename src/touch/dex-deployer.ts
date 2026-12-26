@@ -4,6 +4,135 @@ import { FrictionLogger } from '../mcp/friction-logger.js';
 
 /** Strict allowlist for on-device helper DEX paths to prevent unexpected shell interpolation. */
 const SAFE_DEX_REMOTE_PATH_REGEX = /^\/data\/local\/tmp\/[a-zA-Z0-9._-]+\.dex$/;
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
+const CANONICAL_BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const DEX_MAGIC_REGEX = /^dex\n\d{3}\0$/;
+
+/** Strict decoded clean-room DEX size cap shared by optional helper payloads (32 KiB). */
+export const MAX_CLEAN_ROOM_HELPER_DEX_BYTES = 32_768;
+export const MAX_CLEAN_ROOM_HELPER_DEX_BASE64_BYTES = Math.ceil(MAX_CLEAN_ROOM_HELPER_DEX_BYTES / 3) * 4;
+
+export interface CleanRoomHelperArtifact {
+  readonly base64: string;
+  readonly expectedSha256: string;
+}
+
+export interface ValidatedCleanRoomHelperArtifact {
+  readonly base64: string;
+  readonly expectedSha256: string;
+  readonly remotePath: string;
+}
+
+export type CleanRoomValidationReason = 'CLEAN_ROOM_DEX_UNAVAILABLE' | 'DEX_INTEGRITY_FAILED';
+
+/**
+ * Validates a clean-room helper DEX candidate against a module-private frozen SHA-256 allowlist,
+ * canonical Base64 encoding, size bounds, DEX magic header, and legacy-digest rejection.
+ */
+export function validateCleanRoomHelperArtifact(params: {
+  helperName: string;
+  remotePathPrefix: string;
+  legacySha256: string;
+  artifact: CleanRoomHelperArtifact | undefined;
+  allowlist: readonly string[];
+}): ValidatedCleanRoomHelperArtifact {
+  const { helperName, remotePathPrefix, legacySha256, artifact, allowlist } = params;
+  if (!artifact || allowlist.length === 0) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'CLEAN_ROOM_DEX_UNAVAILABLE',
+      `Clean-room ${helperName} DEX is not provisioned in the trusted allowlist.`
+    );
+  }
+  if (typeof artifact.base64 !== 'string' || typeof artifact.expectedSha256 !== 'string') {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'invalid_artifact_spec',
+      `Clean-room ${helperName} DEX artifact specification is invalid.`
+    );
+  }
+  if (!SHA256_HEX_REGEX.test(artifact.expectedSha256)) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'invalid_expected_sha256',
+      `Clean-room ${helperName} DEX expected SHA-256 must be 64 lowercase hex characters.`
+    );
+  }
+  if (artifact.expectedSha256 === legacySha256) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'legacy_digest_rejected',
+      `Legacy embedded ${helperName} DEX cannot be used on the clean-room path.`
+    );
+  }
+  if (!allowlist.includes(artifact.expectedSha256)) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'digest_not_allowlisted',
+      `Clean-room ${helperName} DEX digest is not in the trusted allowlist.`
+    );
+  }
+  if (artifact.base64.length === 0 || artifact.base64.length > MAX_CLEAN_ROOM_HELPER_DEX_BASE64_BYTES) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'base64_size_exceeded',
+      `Clean-room ${helperName} DEX Base64 payload exceeds allowed bounds.`
+    );
+  }
+  if (!CANONICAL_BASE64_REGEX.test(artifact.base64)) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'invalid_base64',
+      `Clean-room ${helperName} DEX artifact Base64 is invalid or non-canonical.`
+    );
+  }
+  const decoded = Buffer.from(artifact.base64, 'base64');
+  if (decoded.toString('base64') !== artifact.base64) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'non_canonical_base64_padding',
+      `Clean-room ${helperName} DEX artifact Base64 contains non-canonical padding bits.`
+    );
+  }
+  if (decoded.length > MAX_CLEAN_ROOM_HELPER_DEX_BYTES) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'decoded_size_exceeded',
+      `Clean-room ${helperName} DEX artifact exceeds maximum size (${MAX_CLEAN_ROOM_HELPER_DEX_BYTES} bytes).`
+    );
+  }
+  if (decoded.length < 8 || !DEX_MAGIC_REGEX.test(decoded.subarray(0, 8).toString('ascii'))) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'invalid_dex_magic',
+      `Clean-room ${helperName} DEX artifact header magic is invalid.`
+    );
+  }
+  const actualSha256 = crypto.createHash('sha256').update(decoded).digest('hex');
+  if (actualSha256 === legacySha256) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'legacy_digest_rejected',
+      `Legacy embedded ${helperName} DEX cannot be used on the clean-room path.`
+    );
+  }
+  if (!allowlist.includes(actualSha256) || actualSha256 !== artifact.expectedSha256) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'digest_mismatch',
+      `Clean-room ${helperName} DEX artifact digest mismatch.`
+    );
+  }
+  const remotePath = `/data/local/tmp/${remotePathPrefix}${actualSha256}.dex`;
+  if (!SAFE_DEX_REMOTE_PATH_REGEX.test(remotePath)) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'invalid_remote_path',
+      `Clean-room ${helperName} DEX remote path is invalid.`
+    );
+  }
+  return { base64: artifact.base64, expectedSha256: actualSha256, remotePath };
+}
 
 /** Strict regex matching Android Toybox/GNU `sha256sum <path>` output lines. */
 const SHA256SUM_LINE_REGEX = /^([0-9a-fA-F]{64})\s+(\S+)$/;

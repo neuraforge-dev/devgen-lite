@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { verifyCleanRoomManifest } from '../android-helpers/build.mjs';
-import { verifyEmbeddedDexManifest, verifyProductionTargetConsistency } from './verify-dex.mjs';
+import { verifyEmbeddedDexManifest, verifyHelperTargetConsistency, verifyProductionTargetConsistency } from './verify-dex.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'android-helpers', 'dex-manifest.json');
@@ -518,4 +518,132 @@ test('verifyProductionTargetConsistency rejects drift between manifest activeTar
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, selector, and requireSha256 invariants', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-verify-helper-'));
+  try {
+    const touchDir = path.join(tempRoot, 'src', 'touch');
+    fs.mkdirSync(touchDir, { recursive: true });
+    const wrapperFile = path.join(touchDir, 'pinch-helper.ts');
+    const cleanWrapperFile = path.join(touchDir, 'clean-room-pinch-dex.ts');
+    const legacySha = '1'.repeat(64);
+    const cleanSha = '2'.repeat(64);
+    const spec = {
+      name: 'DevGenPinch',
+      activeConst: 'ACTIVE_PINCH_TARGET',
+      allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
+      cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
+      cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
+    };
+    const makeManifest = (activeTarget = 'legacyEmbedded', cleanShaVal = cleanSha) => ({
+      helpers: {
+        DevGenPinch: {
+          tsWrapper: 'src/touch/pinch-helper.ts',
+          activeTarget,
+          legacyEmbedded: { sha256: legacySha },
+          cleanRoom: { sha256: cleanShaVal },
+        },
+      },
+    });
+    fs.writeFileSync(cleanWrapperFile, `export const CLEAN_ROOM_PINCH_DEX_BASE64 = '';\n`, 'utf8');
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);\n` +
+      `new DexDeployer({ remotePath: p, base64: b, requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec), {
+      activeTarget: 'legacyEmbedded',
+      allowlistEmpty: true,
+    });
+
+    // Reject non-empty allowlist while legacyEmbedded
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+      /non-empty/
+    );
+
+    // Reject missing requireSha256: true
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
+      `new DexDeployer({ remotePath: p, base64: b });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+      /requireSha256: true/
+    );
+
+    // Reject active target drift
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+      /target mismatch/
+    );
+
+    // Reject legacy digest in cleanRoom allowlist
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${legacySha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /legacyEmbedded SHA-256/
+    );
+
+    // Accept valid pinned cleanRoom fixture
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec), {
+      activeTarget: 'cleanRoom',
+      allowlistEmpty: false,
+      allowlistCount: 1,
+    });
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('DevGenPinch.java and DevGenInspect.java satisfy static hardening invariants', () => {
+  const pinchJava = fs.readFileSync(path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenPinch.java'), 'utf8');
+  assert.match(pinchJava, /DEVGEN_PINCH_ERR:INJECT_REJECTED/);
+  assert.match(pinchJava, /Boolean\.TRUE\.equals\(injected\)/);
+  assert.match(pinchJava, /throw new InjectionRejectedException\(\)/);
+  assert.match(pinchJava, /catch \(InjectionRejectedException rejected\)\s*\{\s*emit\(ERR_INJECT_REJECTED\);\s*return 6;/);
+  assert.doesNotMatch(pinchJava, /dalvik\.system\.VMRuntime|setHiddenApiExemptions/);
+
+  const inspectJava = fs.readFileSync(path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenInspect.java'), 'utf8');
+  assert.doesNotMatch(inspectJava, /new String\[\]\s*\{\s*"L"\s*\}/);
+  assert.match(inspectJava, /"Landroid\/app\/UiAutomation;"/);
+  assert.match(inspectJava, /"Landroid\/app\/UiAutomationConnection;"/);
+  assert.match(inspectJava, /"Landroid\/app\/IUiAutomationConnection;"/);
+  assert.match(inspectJava, /Character\.isHighSurrogate/);
+  assert.match(inspectJava, /Character\.isLowSurrogate/);
+  assert.match(inspectJava, /Character\.toCodePoint/);
+  assert.match(inspectJava, /isValidXmlCodePoint/);
 });

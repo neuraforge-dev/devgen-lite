@@ -22,8 +22,8 @@ import java.lang.reflect.Method;
  *
  * Privacy and safety invariants:
  * - Zero network, filesystem, or subprocess operations.
- * - Uses VMRuntime.setHiddenApiExemptions solely to access UiAutomation / UiAutomationConnection
- *   constructors under app_process shell UID (2000).
+ * - Uses narrowly scoped VMRuntime.setHiddenApiExemptions prefixes solely to access UiAutomation /
+ *   UiAutomationConnection / IUiAutomationConnection under app_process shell UID (2000).
  * - Never emits raw exception messages or Java stack traces.
  */
 public final class DevGenInspect {
@@ -142,7 +142,14 @@ public final class DevGenInspect {
         Method getRuntime = vmRuntimeClass.getDeclaredMethod("getRuntime");
         Object runtime = getRuntime.invoke(null);
         Method setExemptions = vmRuntimeClass.getDeclaredMethod("setHiddenApiExemptions", String[].class);
-        setExemptions.invoke(runtime, new Object[] { new String[] { "L" } });
+        String[] prefixes = new String[] {
+            "Landroid/app/UiAutomation;",
+            "Landroid/app/UiAutomation$",
+            "Landroid/app/UiAutomationConnection;",
+            "Landroid/app/IUiAutomationConnection;",
+            "Landroid/app/IUiAutomationConnection$",
+        };
+        setExemptions.invoke(runtime, new Object[] { prefixes });
     }
 
     private static void dumpNode(
@@ -227,7 +234,8 @@ public final class DevGenInspect {
     }
 
     private static void escapeXml(StringBuilder out, String value) {
-        for (int i = 0; i < value.length(); i++) {
+        int length = value.length();
+        for (int i = 0; i < length; i++) {
             char c = value.charAt(i);
             switch (c) {
                 case '&':
@@ -246,7 +254,21 @@ public final class DevGenInspect {
                     out.append("&apos;");
                     break;
                 default:
-                    if (isValidXmlChar(c)) {
+                    if (Character.isHighSurrogate(c)) {
+                        if (i + 1 < length) {
+                            char low = value.charAt(i + 1);
+                            if (Character.isLowSurrogate(low)) {
+                                int codePoint = Character.toCodePoint(c, low);
+                                if (isValidXmlCodePoint(codePoint)) {
+                                    out.append(c);
+                                    out.append(low);
+                                }
+                                i++;
+                            }
+                        }
+                    } else if (Character.isLowSurrogate(c)) {
+                        // Omit unpaired low surrogate to keep XML well-formed.
+                    } else if (isValidXmlCodePoint(c)) {
                         out.append(c);
                     }
                     break;
@@ -254,8 +276,13 @@ public final class DevGenInspect {
         }
     }
 
-    private static boolean isValidXmlChar(char c) {
-        return c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0xD7FF) || c >= 0xE000;
+    private static boolean isValidXmlCodePoint(int codePoint) {
+        return codePoint == 0x9
+                || codePoint == 0xA
+                || codePoint == 0xD
+                || (codePoint >= 0x20 && codePoint <= 0xD7FF)
+                || (codePoint >= 0xE000 && codePoint <= 0xFFFD)
+                || (codePoint >= 0x10000 && codePoint <= 0x10FFFF);
     }
 
     private static void emitFailure(Throwable err) {

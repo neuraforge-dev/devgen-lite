@@ -37,7 +37,12 @@ public final class DevGenPinch {
     private static final String TOKEN_OK = "DEVGEN_PINCH_OK";
     private static final String ERR_INVALID_ARGS = "DEVGEN_PINCH_ERR:INVALID_ARGS";
     private static final String ERR_SERVICE_UNAVAILABLE = "DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE";
+    private static final String ERR_INJECT_REJECTED = "DEVGEN_PINCH_ERR:INJECT_REJECTED";
     private static final String ERR_INVOKE_PREFIX = "DEVGEN_PINCH_ERR:INVOKE_FAILED:";
+
+    private static final class InjectionRejectedException extends Exception {
+        private static final long serialVersionUID = 1L;
+    }
 
     private DevGenPinch() {
     }
@@ -98,6 +103,9 @@ public final class DevGenPinch {
             dispatchPinch(inputManager, injectMethod, x1Start, y1Start, x1End, y1End, x2Start, y2Start, x2End, y2End, durationMs);
             emit(TOKEN_OK);
             return 0;
+        } catch (InjectionRejectedException rejected) {
+            emit(ERR_INJECT_REJECTED);
+            return 6;
         } catch (Throwable err) {
             emitFailure(err);
             return 5;
@@ -206,7 +214,10 @@ public final class DevGenPinch {
                 InputDevice.SOURCE_TOUCHSCREEN,
                 0);
         try {
-            injectMethod.invoke(inputManager, event, Integer.valueOf(INJECT_MODE_WAIT_FOR_FINISH));
+            Object injected = injectMethod.invoke(inputManager, event, Integer.valueOf(INJECT_MODE_WAIT_FOR_FINISH));
+            if (!Boolean.TRUE.equals(injected)) {
+                throw new InjectionRejectedException();
+            }
         } finally {
             event.recycle();
         }

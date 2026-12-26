@@ -47,10 +47,10 @@
         "usesHiddenApiExemptions": true
       },
       "cleanRoom": {
-        "status": "ci_reproducible_pending_device_validation",
-        "dexVersion": "038",
-        "byteSize": 7552,
-        "sha256": "aab70e54eeea3fdf6c9c6622fcc676aeac3e9b7d4e0ff0535bf24707bd31c28b"
+        "status": "pending_ci_reproducibility_build",
+        "dexVersion": null,
+        "byteSize": null,
+        "sha256": null
       }
     },
     "DevGenPinch": {
@@ -72,10 +72,10 @@
         "usesHiddenApiExemptions": false
       },
       "cleanRoom": {
-        "status": "ci_reproducible_pending_device_validation",
-        "dexVersion": "038",
-        "byteSize": 5844,
-        "sha256": "09ee8335302a5703b940fea7384cf543ec98e6b930c16006bd082ee8992c9bc8"
+        "status": "pending_ci_reproducibility_build",
+        "dexVersion": null,
+        "byteSize": null,
+        "sha256": null
       }
     }
   }

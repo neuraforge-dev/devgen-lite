@@ -6,14 +6,28 @@ on:
     paths:
       - 'android-helpers/**'
       - 'scripts/verify-dex.mjs'
+      - 'scripts/test-dex-integrity.mjs'
+      - 'src/touch/dex-deployer.ts'
       - 'src/touch/clipboard-helper.ts'
+      - 'src/touch/inspect-helper.ts'
+      - 'src/touch/pinch-helper.ts'
+      - 'src/touch/clean-room-clip-dex.ts'
+      - 'src/touch/clean-room-inspect-dex.ts'
+      - 'src/touch/clean-room-pinch-dex.ts'
       - '.github/workflows/dex-reproducibility.yml'
   push:
     branches: [main]
     paths:
       - 'android-helpers/**'
       - 'scripts/verify-dex.mjs'
+      - 'scripts/test-dex-integrity.mjs'
+      - 'src/touch/dex-deployer.ts'
       - 'src/touch/clipboard-helper.ts'
+      - 'src/touch/inspect-helper.ts'
+      - 'src/touch/pinch-helper.ts'
+      - 'src/touch/clean-room-clip-dex.ts'
+      - 'src/touch/clean-room-inspect-dex.ts'
+      - 'src/touch/clean-room-pinch-dex.ts'
       - '.github/workflows/dex-reproducibility.yml'
   workflow_dispatch:
 

@@ -326,9 +326,106 @@ export function verifyEmbeddedDexManifest(options = {}) {
     console.log(
       `Production target consistency verified: activeTarget=${consistency.activeTarget} (allowlistEmpty=${consistency.allowlistEmpty})`
     );
+    for (const helperSpec of [
+      {
+        name: 'DevGenInspect',
+        activeConst: 'ACTIVE_INSPECT_TARGET',
+        allowlistConst: 'TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST',
+        cleanRoomWrapper: 'src/touch/clean-room-inspect-dex.ts',
+        cleanRoomConst: 'CLEAN_ROOM_INSPECT_DEX_BASE64',
+      },
+      {
+        name: 'DevGenPinch',
+        activeConst: 'ACTIVE_PINCH_TARGET',
+        allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
+        cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
+        cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
+      },
+    ]) {
+      const helperConsistency = verifyHelperTargetConsistency(rootDir, manifest, helperSpec);
+      console.log(
+        `Helper target consistency verified: ${helperSpec.name} activeTarget=${helperConsistency.activeTarget} (allowlistEmpty=${helperConsistency.allowlistEmpty})`
+      );
+    }
   }
 
   return results;
+}
+
+/**
+ * Verifies manifest-to-wrapper consistency for DevGenInspect and DevGenPinch:
+ * - Active target constant matches manifest `activeTarget`.
+ * - Frozen allowlist is empty while `legacyEmbedded`, or pinned to the exact single cleanRoom SHA-256
+ *   (and never matches the legacyEmbedded digest) when `cleanRoom`.
+ * - Clean-room deployer enforces `requireSha256: true`.
+ */
+export function verifyHelperTargetConsistency(rootDir, manifest, spec) {
+  const helper = manifest.helpers?.[spec.name];
+  if (!helper) {
+    throw new Error(`dex-manifest.json is missing helpers.${spec.name}.`);
+  }
+  const wrapperPath = path.join(rootDir, helper.tsWrapper);
+  if (!fs.existsSync(wrapperPath)) {
+    throw new Error(`Missing helper wrapper for ${spec.name}: ${helper.tsWrapper}`);
+  }
+  const source = fs.readFileSync(wrapperPath, 'utf8');
+  const activeRegex = new RegExp(`const\\s+${spec.activeConst}(?:\\s*:[^=]+)?\\s*=\\s*'([^']+)'`);
+  const allowlistRegex = new RegExp(
+    `const\\s+${spec.allowlistConst}(?:\\s*:[^=]+)?\\s*=\\s*Object\\.freeze\\(\\s*\\[([^\\]]*)\\]\\s*\\)`
+  );
+  const activeMatch = activeRegex.exec(source);
+  if (!activeMatch) {
+    throw new Error(`Could not locate ${spec.activeConst} in ${helper.tsWrapper}.`);
+  }
+  if (activeMatch[1] !== helper.activeTarget) {
+    throw new Error(
+      `Helper target mismatch for ${spec.name}: ${spec.activeConst} is "${activeMatch[1]}" but manifest activeTarget is "${helper.activeTarget}".`
+    );
+  }
+  const allowlistMatch = allowlistRegex.exec(source);
+  if (!allowlistMatch) {
+    throw new Error(`Could not locate frozen ${spec.allowlistConst} in ${helper.tsWrapper}.`);
+  }
+  const allowlistEntries = parseFrozenAllowlist(allowlistMatch[1]);
+  if (!/requireSha256:\s*true/.test(source)) {
+    throw new Error(`Helper ${spec.name} must enforce requireSha256: true on clean-room deployments.`);
+  }
+  if (spec.cleanRoomWrapper) {
+    const cleanWrapperPath = path.join(rootDir, spec.cleanRoomWrapper);
+    if (!fs.existsSync(cleanWrapperPath)) {
+      throw new Error(`Missing clean-room wrapper file for ${spec.name}: ${spec.cleanRoomWrapper}`);
+    }
+    const cleanSource = fs.readFileSync(cleanWrapperPath, 'utf8');
+    if (!new RegExp(`export\\s+const\\s+${spec.cleanRoomConst}\\s*=`).test(cleanSource)) {
+      throw new Error(`Could not locate ${spec.cleanRoomConst} in ${spec.cleanRoomWrapper}.`);
+    }
+  }
+  if (helper.activeTarget === 'legacyEmbedded') {
+    if (allowlistEntries.length !== 0) {
+      throw new Error(
+        `Helper target mismatch for ${spec.name}: activeTarget is "legacyEmbedded" but ${spec.allowlistConst} is non-empty.`
+      );
+    }
+    return { activeTarget: 'legacyEmbedded', allowlistEmpty: true };
+  }
+  if (helper.activeTarget === 'cleanRoom') {
+    const expectedCleanSha = helper.cleanRoom?.sha256;
+    if (!expectedCleanSha || !/^[0-9a-f]{64}$/.test(expectedCleanSha)) {
+      throw new Error(`Manifest cleanRoom.sha256 is missing or invalid for active ${spec.name} cleanRoom target.`);
+    }
+    if (helper.legacyEmbedded?.sha256 && allowlistEntries.includes(helper.legacyEmbedded.sha256)) {
+      throw new Error(
+        `Helper target mismatch for ${spec.name}: ${spec.allowlistConst} must never contain the legacyEmbedded SHA-256.`
+      );
+    }
+    if (allowlistEntries.length !== 1 || allowlistEntries[0] !== expectedCleanSha) {
+      throw new Error(
+        `Helper target mismatch for ${spec.name}: ${spec.allowlistConst} must contain exactly [${expectedCleanSha}], got [${allowlistEntries.join(', ')}].`
+      );
+    }
+    return { activeTarget: 'cleanRoom', allowlistEmpty: false, allowlistCount: allowlistEntries.length };
+  }
+  throw new Error(`Unsupported manifest activeTarget for ${spec.name}: ${JSON.stringify(helper.activeTarget)}`);
 }
 
 const isMainModule =
