@@ -30,6 +30,8 @@ public final class DevGenInspect {
     private static final int MAX_DEPTH = 128;
     private static final int MAX_NODES = 10_000;
     private static final long THREAD_JOIN_TIMEOUT_MS = 1_000L;
+    private static final int ROOT_POLL_MAX_ATTEMPTS = 20;
+    private static final long ROOT_POLL_INTERVAL_MS = 25L;
 
     private static final String ERR_INVALID_ARGS = "DEVGEN_INSPECT_ERR:INVALID_ARGS";
     private static final String ERR_ROOT_WINDOW_NULL = "DEVGEN_INSPECT_ERR:ROOT_WINDOW_NULL";
@@ -91,7 +93,23 @@ public final class DevGenInspect {
 
             connectMethod.invoke(uiAutomation);
 
-            Object rootObj = getRootMethod.invoke(uiAutomation);
+            Object rootObj = null;
+            for (int attempt = 0; attempt < ROOT_POLL_MAX_ATTEMPTS; attempt++) {
+                Object candidate = getRootMethod.invoke(uiAutomation);
+                if (candidate instanceof AccessibilityNodeInfo) {
+                    rootObj = candidate;
+                    break;
+                }
+                if (attempt + 1 < ROOT_POLL_MAX_ATTEMPTS) {
+                    try {
+                        Thread.sleep(ROOT_POLL_INTERVAL_MS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        emitFailure(interrupted);
+                        return 5;
+                    }
+                }
+            }
             if (!(rootObj instanceof AccessibilityNodeInfo)) {
                 emit(ERR_ROOT_WINDOW_NULL);
                 return 3;
@@ -130,6 +148,8 @@ public final class DevGenInspect {
                 try {
                     handlerThread.quitSafely();
                     handlerThread.join(THREAD_JOIN_TIMEOUT_MS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 } catch (Throwable ignored) {
                     // Best-effort cleanup only.
                 }
