@@ -33,7 +33,8 @@
     "test:all": "npm run check:arch && npm run test:context && npm run test:visual && npm run test:protocol",
     "check:arch": "node scripts/check-architecture.mjs && npm run test:architecture",
     "check:privacy": "node scripts/check-privacy.mjs",
-    "verify:dex": "node scripts/verify-dex.mjs"
+    "verify:dex": "node scripts/verify-dex.mjs",
+    "build:dex": "node android-helpers/build.mjs --check-reproducible"
   },
   "keywords": [
     "mcp",
