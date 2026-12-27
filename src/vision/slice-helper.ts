@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b';
+const SLICE_DEX_SHA256 = '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 20_000_000;
 const MAX_RECORDING_LONG_EDGE = 2880;
@@ -194,6 +194,7 @@ interface RawSliceOutput {
   effectiveCrop?: MotionReelCrop;
   syncFallbackCount: number;
   duplicateFrameCount: number;
+  droppedDuplicateCount?: number;
   sheets?: RawSliceSheet[];
   frames: ContactSheetFrameMetadata[];
   code?: string;
@@ -241,6 +242,12 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
   }
   if (!Number.isInteger(obj.duplicateFrameCount) || (obj.duplicateFrameCount as number) < 0) {
     throw new Error('DevGenSlice output has invalid non-negative integer field "duplicateFrameCount".');
+  }
+  if (
+    obj.droppedDuplicateCount !== undefined &&
+    (!Number.isInteger(obj.droppedDuplicateCount) || (obj.droppedDuplicateCount as number) < 0)
+  ) {
+    throw new Error('DevGenSlice output has invalid non-negative integer field "droppedDuplicateCount".');
   }
   if (!Array.isArray(obj.frames)) {
     throw new Error('DevGenSlice output is missing valid "frames" array.');
@@ -413,7 +420,7 @@ export class SliceHelper {
       options.intervalMs !== undefined && Number.isFinite(options.intervalMs)
         ? Math.max(MIN_INTERVAL_MS, Math.min(Math.round(options.intervalMs), MAX_INTERVAL_MS))
         : undefined;
-    const autoTrim = startMs !== undefined || endMs !== undefined ? false : (options.autoTrim ?? true);
+    const autoTrim = options.autoTrim ?? true;
     const autoCrop = options.autoCrop ?? false;
 
     const mp4Path = `/data/local/tmp/devgen_clip_${clipId}.mp4`;
@@ -673,6 +680,7 @@ export class SliceHelper {
         tileHeight: meta.tileHeight,
         syncFallbackCount: meta.syncFallbackCount,
         duplicateFrameCount: meta.duplicateFrameCount,
+        ...(meta.droppedDuplicateCount !== undefined ? { droppedDuplicateCount: meta.droppedDuplicateCount } : {}),
         byteLength: totalByteLength,
         totalDurationMs: Date.now() - start,
         base64: firstSheet.base64,

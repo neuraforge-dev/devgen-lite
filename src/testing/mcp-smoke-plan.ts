@@ -7,7 +7,7 @@ export interface SmokeRequest {
 export const OBSERVATION_SMOKE_REQUESTS: readonly SmokeRequest[] = [
   { name: 'devgen_lite_inspect_screen', arguments: {} },
   { name: 'devgen_lite_capture_screen', arguments: {} },
-  { name: 'devgen_lite_capture_motion_reel', arguments: { durationMs: 300, downscaleFactor: 2 } },
+  { name: 'devgen_lite_capture_motion_reel', arguments: { durationMs: 1000 } },
   { name: 'devgen_lite_wait_for_change', arguments: { maxWaitMs: 800 } },
   { name: 'devgen_lite_get_app_telemetry', arguments: {} },
 ];

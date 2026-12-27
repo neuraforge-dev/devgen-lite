@@ -197,6 +197,12 @@ export interface MotionTriggerResult {
 }
 
 export interface MotionReelResult {
+  /** Capture path used (screencap burst fallback) */
+  mode?: 'burst';
+  /** True when the primary screenrecord pipeline failed and internal burst fallback ran */
+  fallbackUsed?: boolean;
+  /** Short factual reason for falling back to screencap burst */
+  fallbackReason?: string;
   /** Number of burst frames captured (after clamping) */
   frameCount: number;
   /** Number of non-duplicate Base64 images emitted */
@@ -248,9 +254,9 @@ export interface MotionReelOptions {
   downscaleFactor?: number;
   /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 720, clamped to 120..1080) */
   tileMaxDim?: number;
-  /** Optional sampling interval in ms for 'high_fps' mode (clamped 33..500); dynamically scales frame count up to 24 */
+  /** Optional sampling interval in ms (clamped 16..500); capped to 1 sheet (<=9 tiles) unless frameCount > 9 */
   intervalMs?: number;
-  /** Optional auto-trim of static lead-in/lead-out frames for 'high_fps' mode (default: true) */
+  /** Optional auto-trim of static lead-in/lead-out and settled tail frames (default: true) */
   autoTrim?: boolean;
   /** Optional auto-crop to the moving region for 'high_fps' mode when no explicit crop is provided (default: false) */
   autoCrop?: boolean;
@@ -351,6 +357,8 @@ export interface HighFpsMotionReelResult {
   syncFallbackCount: number;
   /** Count of tiles pixel-identical to their previous tile */
   duplicateFrameCount: number;
+  /** Count of pre-render candidate frames dropped by settled-duplicate filtering */
+  droppedDuplicateCount?: number;
   /** Total PNG payload size in bytes across all emitted sheets */
   byteLength: number;
   /** Total host wall-clock duration of the high_fps capture pipeline in ms */
