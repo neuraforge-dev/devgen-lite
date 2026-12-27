@@ -470,6 +470,83 @@ export class AdbBridge {
     return this.exec(['-s', serial, 'shell', command], timeoutMs, sensitive, signal);
   }
 
+  /**
+   * Spawns a non-blocking ADB shell process with timeout and explicit termination support.
+   * Used by synchronized operations such as executing a gesture while `screenrecord` runs.
+   */
+  startShell(
+    serial: string,
+    command: string,
+    timeoutMs: number = 30000
+  ): { promise: Promise<string>; terminate: () => void } {
+    if (!serial) throw new Error('Target device serial is required to execute ADB shell command.');
+    const fullArgs = ['-s', serial, 'shell', command];
+    const proc = spawn(this.adbPath, fullArgs, { windowsHide: true });
+    let isSettled = false;
+    let rejectPromise: ((err: Error) => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+
+    const cleanupProc = () => {
+      try {
+        proc.stdout.destroy();
+        proc.stderr.destroy();
+        proc.removeAllListeners();
+        proc.on('error', () => {});
+        proc.kill();
+        proc.unref();
+      } catch {
+        // Ignore teardown errors
+      }
+    };
+
+    const promise = new Promise<string>((resolve, reject) => {
+      rejectPromise = reject;
+      timer = setTimeout(() => {
+        if (!isSettled) {
+          isSettled = true;
+          cleanupProc();
+          reject(new Error(`ADB shell command timed out after ${timeoutMs}ms [${command}]`));
+        }
+      }, timeoutMs);
+
+      proc.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+      proc.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+      proc.on('error', (err) => {
+        if (!isSettled) {
+          isSettled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          cleanupProc();
+          reject(new Error(`Failed to spawn ADB shell [${command}]: ${err.message}`));
+        }
+      });
+      proc.on('close', (code) => {
+        if (isSettled) return;
+        isSettled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        proc.removeAllListeners();
+        if (code === 0) {
+          resolve(stripDaemonBanner(Buffer.concat(stdoutChunks).toString('utf8')));
+        } else {
+          const stderrMsg = stripDaemonBanner(Buffer.concat(stderrChunks).toString('utf8')).trim();
+          reject(new Error(`ADB shell exited with code ${code}${stderrMsg ? `: ${stderrMsg}` : ''}`));
+        }
+      });
+    });
+
+    return {
+      promise,
+      terminate: () => {
+        if (isSettled) return;
+        isSettled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        cleanupProc();
+        rejectPromise?.(new Error(`ADB shell command terminated [${command}]`));
+      },
+    };
+  }
+
   private clearDeviceCaches(): void {
     this.cachedActiveSerial = undefined;
     this.cachedHierarchy.clear();

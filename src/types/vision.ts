@@ -170,6 +170,20 @@ export interface MotionKeyframe {
   isDuplicateOfPrevious: boolean;
 }
 
+export type MotionTriggerAction =
+  | { type: 'tap'; x: number; y: number }
+  | { type: 'swipe'; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
+  | { type: 'key'; keycode: string | number };
+
+export interface MotionTriggerResult {
+  /** Validated trigger action that was dispatched */
+  action: MotionTriggerAction;
+  /** Host ms offset from frame #0 timestamp (burst) or screenrecord start (high_fps) */
+  offsetMs: number;
+  /** Execution duration of the trigger shell command in ms */
+  latencyMs: number;
+}
+
 export interface MotionReelResult {
   /** Number of burst frames captured (after clamping) */
   frameCount: number;
@@ -187,6 +201,8 @@ export interface MotionReelResult {
   effectiveFps: number;
   /** Applied maxDimension cap in px (undefined when explicit downscaleFactor governs scaling) */
   appliedMaxDimension?: number;
+  /** Synchronized trigger timing evidence when triggerAction was supplied */
+  triggerResult?: MotionTriggerResult;
 }
 
 export type MotionReelMode = 'burst' | 'high_fps';
@@ -222,6 +238,10 @@ export interface MotionReelOptions {
   tileMaxDim?: number;
   /** Optional crop region in physical screen pixels for 'high_fps' mode (scaled to recording dimensions before slicing) */
   crop?: MotionReelCrop;
+  /** Optional synchronized input trigger fired after frame #0 (burst) or while screenrecord is active (high_fps) */
+  triggerAction?: MotionTriggerAction;
+  /** Optional delay in ms before firing triggerAction (burst: default 0 clamped 0..1000; high_fps: default 300 clamped 100..1000) */
+  triggerDelayMs?: number;
 }
 
 export interface ContactSheetFrameMetadata {
@@ -267,6 +287,8 @@ export interface HighFpsMotionReelResult {
   base64: string;
   /** Per-tile grid metadata returned by DevGenSlice */
   frames: ContactSheetFrameMetadata[];
+  /** Synchronized trigger timing evidence when triggerAction was supplied */
+  triggerResult?: MotionTriggerResult;
 }
 
 export interface UnlabeledIcon {

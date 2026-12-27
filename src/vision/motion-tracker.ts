@@ -5,12 +5,13 @@ import { ScreenCaptureService } from './screen-capture.js';
 import { decodePng, type PngSource } from './png-codec.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
-import { SliceHelper } from './slice-helper.js';
+import { SliceHelper, executeMotionTrigger } from './slice-helper.js';
 import type {
   TouchFeedbackResult,
   CroppedFrame,
   HighFpsMotionReelResult,
   MotionReelOptions,
+  MotionTriggerResult,
   MotionReelResult,
   MotionKeyframe,
   UnlabeledIcon,
@@ -261,6 +262,7 @@ export class MotionTracker {
     let prevWidth = 0;
     let prevHeight = 0;
     let prevByteLength = 0;
+    let triggerResult: MotionTriggerResult | undefined;
 
     for (let i = 0; i < frameCount; i++) {
       const stage = resolveReelStage(i, frameCount);
@@ -324,6 +326,17 @@ export class MotionTracker {
       }
       prevTimestampMs = timestampMs;
 
+      if (i === 0 && options.triggerAction) {
+        const triggerDelayMs =
+          options.triggerDelayMs !== undefined && Number.isFinite(options.triggerDelayMs)
+            ? Math.max(0, Math.min(Math.round(options.triggerDelayMs), 1000))
+            : 0;
+        if (triggerDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, triggerDelayMs));
+        }
+        triggerResult = await executeMotionTrigger(this.bridge, serial, options.triggerAction, firstTimestampMs);
+      }
+
       if (i < frameCount - 1) {
         const elapsed = Date.now() - captureStart;
         const waitMs = Math.max(0, targetIntervalMs - elapsed);
@@ -348,6 +361,7 @@ export class MotionTracker {
       avgLatencyMs: Math.round(totalLatency / frameCount),
       effectiveFps,
       appliedMaxDimension,
+      ...(triggerResult ? { triggerResult } : {}),
     };
   }
 
@@ -362,6 +376,8 @@ export class MotionTracker {
       frameCount: options.frameCount,
       tileMaxDim: options.tileMaxDim,
       crop: options.crop,
+      triggerAction: options.triggerAction,
+      triggerDelayMs: options.triggerDelayMs,
     });
   }
 

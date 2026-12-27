@@ -6,6 +6,8 @@ import type {
   ContactSheetFrameMetadata,
   HighFpsMotionReelResult,
   MotionReelCrop,
+  MotionTriggerAction,
+  MotionTriggerResult,
 } from '../types/vision.js';
 
 const SLICE_DEX_SHA256 = '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f';
@@ -22,6 +24,10 @@ const MAX_HIGH_FPS_FRAME_COUNT = 12;
 const DEFAULT_TILE_MAX_DIM = 360;
 const MIN_TILE_MAX_DIM = 120;
 const MAX_TILE_MAX_DIM = 720;
+const DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS = 300;
+const MIN_HIGH_FPS_TRIGGER_DELAY_MS = 100;
+const MAX_TRIGGER_DELAY_MS = 1000;
+const SAFE_KEYCODE_REGEX = /^[A-Z0-9_]+$/;
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
@@ -158,12 +164,70 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
   return obj as RawSliceOutput;
 }
 
+export function formatTriggerActionSummary(result: MotionTriggerResult): string {
+  const { action, offsetMs, latencyMs } = result;
+  if (action.type === 'tap') {
+    return `Trigger: tap(${action.x}, ${action.y}) at +${offsetMs}ms (${latencyMs}ms)`;
+  }
+  if (action.type === 'swipe') {
+    const dur = action.durationMs !== undefined ? `, ${action.durationMs}ms` : '';
+    return `Trigger: swipe(${action.x1}, ${action.y1} -> ${action.x2}, ${action.y2}${dur}) at +${offsetMs}ms (${latencyMs}ms)`;
+  }
+  return `Trigger: key(${action.keycode}) at +${offsetMs}ms (${latencyMs}ms)`;
+}
+
+/**
+ * Executes a sanitized `input tap` / `input swipe` / `input keyevent` command via `AdbBridge`,
+ * measuring its host offset relative to `originTimestampMs` and command latency.
+ */
+export async function executeMotionTrigger(
+  bridge: AdbBridge,
+  serial: string,
+  action: MotionTriggerAction,
+  originTimestampMs: number
+): Promise<MotionTriggerResult> {
+  const triggerStart = Date.now();
+  const offsetMs = Math.max(0, triggerStart - originTimestampMs);
+  let cmd: string;
+  if (action.type === 'tap') {
+    cmd = `input tap ${Math.round(action.x)} ${Math.round(action.y)}`;
+  } else if (action.type === 'swipe') {
+    const durationMs =
+      action.durationMs !== undefined && Number.isFinite(action.durationMs)
+        ? Math.max(50, Math.min(Math.round(action.durationMs), 2000))
+        : 300;
+    cmd = `input swipe ${Math.round(action.x1)} ${Math.round(action.y1)} ${Math.round(action.x2)} ${Math.round(action.y2)} ${durationMs}`;
+  } else if (action.type === 'key') {
+    if (typeof action.keycode === 'number') {
+      if (!Number.isInteger(action.keycode) || action.keycode < 0) {
+        throw new Error(`Invalid numeric keycode: ${action.keycode}. Expected a non-negative integer.`);
+      }
+      cmd = `input keyevent ${action.keycode}`;
+    } else if (typeof action.keycode === 'string' && SAFE_KEYCODE_REGEX.test(action.keycode)) {
+      cmd = `input keyevent ${action.keycode}`;
+    } else {
+      throw new Error(`Invalid keycode "${String(action.keycode)}". Expected non-negative integer or safe /^[A-Z0-9_]+$/ name.`);
+    }
+  } else {
+    throw new Error(`Invalid triggerAction type "${String((action as { type?: unknown }).type)}".`);
+  }
+
+  await bridge.executeShell(serial, cmd, 10_000);
+  return {
+    action,
+    offsetMs,
+    latencyMs: Date.now() - triggerStart,
+  };
+}
+
 export interface SliceCaptureOptions {
   serial?: string;
   durationMs?: number;
   frameCount?: number;
   tileMaxDim?: number;
   crop?: MotionReelCrop;
+  triggerAction?: MotionTriggerAction;
+  triggerDelayMs?: number;
 }
 
 /**
@@ -211,14 +275,32 @@ export class SliceHelper {
     const runId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const mp4Path = `/data/local/tmp/devgen_reel_${runId}.mp4`;
     const pngPath = `/data/local/tmp/devgen_reel_${runId}.png`;
+    let recordHandle: { promise: Promise<string>; terminate: () => void } | undefined;
+    let triggerResult: MotionTriggerResult | undefined;
 
     try {
       const recordCmd = `screenrecord --time-limit ${timeLimitSec} --size ${recordingSize.width}x${recordingSize.height} --bit-rate ${SLICE_BIT_RATE} ${mp4Path}`;
+      const recordStart = Date.now();
+      recordHandle = bridge.startShell(serial, recordCmd, (timeLimitSec + 15) * 1000);
+      // Prevent unhandled rejection if screenrecord fails while triggerAction is waiting/running.
+      recordHandle.promise.catch(() => {});
+
+      if (options.triggerAction) {
+        const triggerDelayMs =
+          options.triggerDelayMs !== undefined && Number.isFinite(options.triggerDelayMs)
+            ? Math.max(MIN_HIGH_FPS_TRIGGER_DELAY_MS, Math.min(Math.round(options.triggerDelayMs), MAX_TRIGGER_DELAY_MS))
+            : DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS;
+        await new Promise((r) => setTimeout(r, triggerDelayMs));
+        triggerResult = await executeMotionTrigger(bridge, serial, options.triggerAction, recordStart);
+      }
+
       try {
-        await bridge.executeShell(serial, recordCmd, (timeLimitSec + 15) * 1000);
+        await recordHandle.promise;
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+      } finally {
+        recordHandle = undefined;
       }
 
       const cropArg = scaledCrop
@@ -263,8 +345,12 @@ export class SliceHelper {
         totalDurationMs: Date.now() - start,
         base64: pngBuffer.toString('base64'),
         frames,
+        ...(triggerResult ? { triggerResult } : {}),
       };
     } finally {
+      if (recordHandle) {
+        recordHandle.terminate();
+      }
       await bridge.executeShell(serial, `rm -f ${mp4Path} ${pngPath}`, 4000).catch(() => '');
     }
   }
