@@ -51,6 +51,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Node.js for AST policy verification
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.x'
+          cache: 'npm'
+
+      - name: Install dev dependencies for verify-dex.mjs AST checks
+        run: npm ci --ignore-scripts
+
       - name: Verify embedded DEX manifest integrity
         run: node scripts/verify-dex.mjs
 

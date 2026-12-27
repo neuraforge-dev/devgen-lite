@@ -89,6 +89,8 @@
         "staticPolicyScan": "passed",
         "workflowRunId": "52075156483",
         "commitSha": "2dc030bb724d68ca91db9c56ed17b3b02d4b988a",
+        "postMergeWorkflowRunId": "52077047045",
+        "postMergeCommitSha": "fe908e52c50f19e79ebff837cb040b342c9b547d",
         "jdkVersion": "javac 17.0.21.1"
       }
     }

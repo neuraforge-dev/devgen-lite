@@ -977,7 +977,7 @@ for (const scenario of ['changed', 'unchanged', 'stale', 'future', 'foreign', 'i
   });
 }
 
-for (const scenario of ['helper-success', 'helper-no-marker', 'helper-error'] as const) {
+for (const scenario of ['helper-success', 'helper-pre-dispatch', 'helper-no-marker', 'helper-error'] as const) {
   test(`pinch exposes its actual dispatch mode (${scenario})`, async () => {
     const serial = `pinch-mode-${scenario}`;
     const commands: string[] = [];
@@ -992,12 +992,26 @@ for (const scenario of ['helper-success', 'helper-no-marker', 'helper-error'] as
         }
         if (command.includes('app_process')) {
           if (scenario === 'helper-error') throw new Error('Helper unavailable');
+          if (scenario === 'helper-pre-dispatch') return 'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE\n';
           return scenario === 'helper-success' ? 'DEVGEN_PINCH_OK' : '';
         }
         return '';
       },
     } as unknown as AdbBridge;
     const engine = new TouchEngine(bridge);
+    if (scenario === 'helper-no-marker') {
+      await assert.rejects(
+        engine.pinch('out'),
+        (err: unknown) => err instanceof PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED'
+      );
+      assert.equal(commands.some(command => command.includes('& wait')), false);
+      return;
+    }
+    if (scenario === 'helper-error') {
+      await assert.rejects(engine.pinch('out'), /Helper unavailable/);
+      assert.equal(commands.some(command => command.includes('& wait')), false);
+      return;
+    }
     const result = await engine.pinch('out');
     const mode = scenario === 'helper-success' ? 'dual_pointer_helper' : 'parallel_swipe_fallback';
     assert.equal(result.dispatchMode, mode);
@@ -1039,6 +1053,9 @@ for (const gesture of ['tap', 'hold', 'swipe', 'curve', 'flick', 'pinch'] as con
         commands.push(command);
         if (command.startsWith('sha256sum /data/local/tmp/devgen-lite-pinch.dex')) {
           return `${legacyPinchSha}  /data/local/tmp/devgen-lite-pinch.dex\n`;
+        }
+        if (command.includes('devgen.DevGenPinch')) {
+          return 'DEVGEN_PINCH_OK\n';
         }
         return '';
       },
@@ -2737,19 +2754,29 @@ test('Phase 1: exact success tokens, 64 KiB UTF-8 clipboard limit, and typed non
       await PinchHelper.pinch(bridge, serial, { x: 100, y: 100 }, { x: 50, y: 50 }, { x: 200, y: 200 }, { x: 250, y: 250 }, 300),
       true
     );
+    // Ambiguous / non-exact / error-mixed outputs fail closed with PINCH_EXECUTION_FAILED (no duplicate fallback)
     for (const badOut of ['NOT_DEVGEN_PINCH_OK', 'DEVGEN_PINCH_OK_EXTRA', 'DEVGEN_PINCH_ERROR: failed\nDEVGEN_PINCH_OK']) {
       helperOut = badOut;
-      assert.equal(
-        await PinchHelper.pinch(bridge, serial, { x: 100, y: 100 }, { x: 50, y: 50 }, { x: 200, y: 200 }, { x: 250, y: 250 }, 300),
-        false,
+      await assert.rejects(
+        PinchHelper.pinch(bridge, serial, { x: 100, y: 100 }, { x: 50, y: 50 }, { x: 200, y: 200 }, { x: 250, y: 250 }, 300),
+        (err: unknown) => err instanceof PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED',
         badOut
       );
     }
 
-    // PinchHelper error-marker rejection triggers TouchEngine.pinch parallel_swipe_fallback
+    // PinchHelper post-dispatch/ambiguous error-marker rejection must NOT trigger parallel_swipe_fallback
     commands.length = 0;
     helperOut = 'DEVGEN_PINCH_ERROR: rejected\nDEVGEN_PINCH_OK';
     const engine = new TouchEngine(bridge);
+    await assert.rejects(
+      engine.pinch('out', {}, serial),
+      (err: unknown) => err instanceof PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED'
+    );
+    assert.equal(commands.some((cmd) => cmd.includes('& wait')), false);
+
+    // Confirmed pre-dispatch rejection (INVALID_ARGS / SERVICE_UNAVAILABLE) triggers safe parallel_swipe_fallback
+    commands.length = 0;
+    helperOut = 'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE\n';
     const pinchRes = await engine.pinch('out', {}, serial);
     assert.equal(pinchRes.dispatchMode, 'parallel_swipe_fallback');
     assert.equal(commands.some((cmd) => cmd.includes('& wait')), true);
@@ -6235,7 +6262,7 @@ test('DevGenInspect is promoted cleanRoom while DevGenPinch stays on legacyEmbed
   );
 });
 
-test('PinchHelper rejects INJECT_REJECTED, INVALID_ARGS, and mixed error lines without false-positive success', async () => {
+test('PinchHelper separates pre-dispatch fallbacks from post-dispatch/uncertain failures without duplicate gestures', async () => {
   PinchHelper.clearDeploymentCache();
   const manifest = JSON.parse(fs.readFileSync(new URL('../../android-helpers/dex-manifest.json', import.meta.url), 'utf8')) as {
     helpers: { DevGenPinch: { legacyEmbedded: { sha256: string } } };
@@ -6252,21 +6279,66 @@ test('PinchHelper rejects INJECT_REJECTED, INVALID_ARGS, and mixed error lines w
   }) as unknown as AdbBridge;
 
   try {
-    assert.equal(
-      await PinchHelper.pinch(makeBridge('DEVGEN_PINCH_OK\n'), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
-      true
-    );
-    for (const bad of [
-      'DEVGEN_PINCH_ERR:INJECT_REJECTED',
-      'DEVGEN_PINCH_ERR:INJECT_REJECTED\nDEVGEN_PINCH_OK',
-      'DEVGEN_PINCH_ERR:INVALID_ARGS',
-      'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE',
-      'DEVGEN_PINCH_ERR:INVOKE_FAILED:SecurityException',
+    // Exact standalone success token returns true (including with benign non-error notice)
+    for (const okOut of ['DEVGEN_PINCH_OK', '  DEVGEN_PINCH_OK  \r\n', 'WARNING: linker notice\nDEVGEN_PINCH_OK\n']) {
+      assert.equal(
+        await PinchHelper.pinch(makeBridge(okOut), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
+        true,
+        `Expected success for: ${JSON.stringify(okOut)}`
+      );
+    }
+
+    // Guaranteed pre-dispatch rejections return false (safe for legacy parallel-swipe fallback)
+    for (const preDispatch of [
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\n',
+      'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE\n',
+      'Usage: DevGenPinch <x1> <y1> <x2> <y2>\n',
+      'WARNING: linker notice\nDEVGEN_PINCH_ERR:INVALID_ARGS\n',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\n\tat dalvik.system.BaseDexClassLoader.findClass(BaseDexClassLoader.java:196)\n',
     ]) {
       assert.equal(
-        await PinchHelper.pinch(makeBridge(bad), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
+        await PinchHelper.pinch(makeBridge(preDispatch), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
         false,
-        `PinchHelper must never report success for: ${JSON.stringify(bad)}`
+        `Expected safe pre-dispatch false for: ${JSON.stringify(preDispatch)}`
+      );
+    }
+
+    // Post-dispatch, error-only, crash, mixed-marker, or ambiguous outputs throw PINCH_EXECUTION_FAILED (never trigger duplicate gesture)
+    for (const uncertain of [
+      '',
+      'DEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'DEVGEN_PINCH_ERR:INJECT_REJECTED\nDEVGEN_PINCH_OK',
+      'DEVGEN_PINCH_ERR:INVOKE_FAILED:SecurityException',
+      'DEVGEN_PINCH_ERR:UNKNOWN',
+      'DEVGEN_PINCH_ERROR',
+      'DEVGEN_PINCH_ERROR: unexpected failure',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:INVALID_ARGS',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:UNKNOWN',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERROR',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERROR: failed',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_ERR:UNKNOWN',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_ERROR: failed',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_OK',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_OK_EXTRA',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_ERR:CUSTOM',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_ERROR',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_OK',
+      'PREFIX DEVGEN_PINCH_OK',
+      'DEVGEN_PINCH_OK SUFFIX',
+      'DEVGEN_PINCH_OK_EXTRA',
+      'NOT_DEVGEN_PINCH_OK',
+      'Killed',
+      'Segmentation fault',
+      'Aborted (core dumped)',
+      'truncated output without marker',
+    ]) {
+      await assert.rejects(
+        PinchHelper.pinch(makeBridge(uncertain), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
+        (err: unknown) => err instanceof PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED',
+        `PinchHelper must throw PINCH_EXECUTION_FAILED for: ${JSON.stringify(uncertain)}`
       );
     }
   } finally {
@@ -6274,7 +6346,7 @@ test('PinchHelper rejects INJECT_REJECTED, INVALID_ARGS, and mixed error lines w
   }
 });
 
-test('PinchHelper gates clean-room execution strictly to API 34, validates integrity, preserves legacy fallback, and propagates critical errors in TouchEngine', async () => {
+test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity checks, and error propagation via isolated source-patched module', async (t) => {
   PinchHelper.clearDeploymentCache();
   const manifest = JSON.parse(fs.readFileSync(new URL('../../android-helpers/dex-manifest.json', import.meta.url), 'utf8')) as {
     helpers: { DevGenPinch: { legacyEmbedded: { sha256: string }; cleanRoom: { sha256: string } } };
@@ -6282,19 +6354,95 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
   const legacySha = manifest.helpers.DevGenPinch.legacyEmbedded.sha256;
   const cleanSha = manifest.helpers.DevGenPinch.cleanRoom.sha256;
   const cleanRemotePath = `/data/local/tmp/devgen-lite-pinch-cleanroom-${cleanSha}.dex`;
-  const config = {
-    activeTarget: 'cleanRoom' as const,
-    allowlist: Object.freeze([cleanSha]),
-    cleanRoomArtifact: { base64: CLEAN_ROOM_PINCH_DEX_BASE64, expectedSha256: cleanSha },
-  };
   const p1 = { x: 100, y: 200 };
   const p2 = { x: 50, y: 200 };
   const p3 = { x: 300, y: 200 };
   const p4 = { x: 350, y: 200 };
 
+  // 1. Production module exposes NO caller-supplied config/allowlist execution override
+  assert.equal('pinchWithConfig' in PinchHelper, false);
+  assert.equal('getPreparedCleanRoomConfig' in PinchHelper, false);
+  assert.equal(PinchHelper.isCleanRoomTargetActive(), false);
+  assert.throws(() => PinchHelper.validateCleanRoomArtifact(), /not provisioned/);
+  assert.doesNotThrow(() => PinchHelper.validatePreparedCleanRoomArtifact());
+
+  // Source-patched loader matching ClipboardHelper's test pattern (zero test backdoors in shipped code)
+  const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const pinchSourcePath = path.join(srcRoot, 'touch', 'pinch-helper.ts');
+  const runtimeConstantsUrl = pathToFileURL(path.join(srcRoot, 'device', 'runtime-constants.ts')).href;
+  const dexDeployerUrl = pathToFileURL(path.join(srcRoot, 'touch', 'dex-deployer.ts')).href;
+  const cleanRoomDexUrl = pathToFileURL(path.join(srcRoot, 'touch', 'clean-room-pinch-dex.ts')).href;
+  const gestureTypesUrl = pathToFileURL(path.join(srcRoot, 'types', 'gesture.ts')).href;
+  const ACTIVE_DECL_REGEX = /const ACTIVE_PINCH_TARGET: 'legacyEmbedded' \| 'cleanRoom' = 'legacyEmbedded';/;
+  const ALLOWLIST_DECL_REGEX = /const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string\[\] = Object\.freeze\(\[\]\);/;
+  type PinchModule = typeof import('../touch/pinch-helper.js');
+
+  const loadPinchModuleForTest = async (
+    target: 'legacyEmbedded' | 'cleanRoom',
+    trustedDigests: readonly string[],
+    overrideCleanDexExpr?: string
+  ): Promise<PinchModule> => {
+    const raw = fs.readFileSync(pinchSourcePath, 'utf8');
+    assert.equal(ACTIVE_DECL_REGEX.test(raw), true);
+    assert.equal(ALLOWLIST_DECL_REGEX.test(raw), true);
+    let patched = raw
+      .replace(ACTIVE_DECL_REGEX, `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = '${target}';`)
+      .replace(ALLOWLIST_DECL_REGEX, `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze(${JSON.stringify(trustedDigests)});`)
+      .replace("'../device/runtime-constants.js'", JSON.stringify(runtimeConstantsUrl))
+      .replace("'./dex-deployer.js'", JSON.stringify(dexDeployerUrl))
+      .replace("'../types/gesture.js'", JSON.stringify(gestureTypesUrl));
+    if (overrideCleanDexExpr !== undefined) {
+      patched = patched.replace(
+        "import { CLEAN_ROOM_PINCH_DEX_BASE64 } from './clean-room-pinch-dex.js';",
+        `const CLEAN_ROOM_PINCH_DEX_BASE64 = ${overrideCleanDexExpr};`
+      );
+    } else {
+      patched = patched.replace("'./clean-room-pinch-dex.js'", JSON.stringify(cleanRoomDexUrl));
+    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-pinch-test-'));
+    t.after(() => {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+    const tempFile = path.join(tempDir, 'pinch-helper.ts');
+    fs.writeFileSync(tempFile, patched, 'utf8');
+    return (await import(pathToFileURL(tempFile).href)) as PinchModule;
+  };
+
   try {
-    // 1. Production target remains legacyEmbedded (clean-room packaged but inactive)
-    assert.equal(PinchHelper.isCleanRoomTargetActive(), false);
+    // 1b. Normal production PinchHelper.pinch() routes strictly to legacyEmbedded without SDK probe
+    {
+      const serial = 'pinch-prod-legacy';
+      let sdkProbed = false;
+      const cmds: string[] = [];
+      const bridge = {
+        getSdkVersion: async () => { sdkProbed = true; return 34; },
+        executeShell: async (_s: string, cmd: string) => {
+          cmds.push(cmd);
+          if (cmd.startsWith('sha256sum /data/local/tmp/devgen-lite-pinch.dex')) {
+            return `${legacySha}  /data/local/tmp/devgen-lite-pinch.dex\n`;
+          }
+          if (cmd.includes('devgen.DevGenPinch')) return 'DEVGEN_PINCH_OK\n';
+          return '';
+        },
+      } as unknown as AdbBridge;
+      assert.equal(await PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250), true);
+      assert.equal(sdkProbed, false, 'Inactive production PinchHelper.pinch() must not probe clean-room SDK');
+      assert.equal(cmds.some((c) => c.includes('cleanroom-')), false);
+      assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-pinch.dex')), true);
+      PinchHelper.clearDeploymentCache(serial);
+    }
+
+    const cleanMod = await loadPinchModuleForTest('cleanRoom', [cleanSha]);
+    const isCleanDexError = (err: unknown, reason: string): boolean =>
+      err instanceof Error &&
+      err.name === 'DexDeploymentError' &&
+      (err as { code?: string }).code === 'DEX_INTEGRITY_FAILED' &&
+      (err as { reason?: string }).reason === reason;
+    t.after(() => {
+      cleanMod.PinchHelper.clearDeploymentCache();
+    });
+    assert.equal(cleanMod.PinchHelper.isCleanRoomTargetActive(), true);
+    assert.doesNotThrow(() => cleanMod.PinchHelper.validateCleanRoomArtifact());
 
     // 2. API 34 selects clean-room DEX with immutable hash-derived remote path and requireSha256
     {
@@ -6309,13 +6457,15 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
           return '';
         },
       } as unknown as AdbBridge;
-      assert.equal(await PinchHelper.pinchWithConfig(bridge, serial, p1, p2, p3, p4, 250, config), true);
+      assert.equal(await cleanMod.PinchHelper.isCleanRoomSdkSupported(bridge, serial), true);
+      await assert.doesNotReject(() => cleanMod.PinchHelper.assertCleanRoomSdkSupported(bridge, serial));
+      assert.equal(await cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250), true);
       assert.equal(cmds.some((c) => c.includes(cleanRemotePath)), true);
       assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-pinch.dex')), false);
-      PinchHelper.clearDeploymentCache(serial);
+      cleanMod.PinchHelper.clearDeploymentCache(serial);
     }
 
-    // 3. Hash mismatch on device throws DexDeploymentError (never silently succeeds or falls back)
+    // 3. Hash mismatch, missing sha256sum, and multi-line sha256sum output throw DexDeploymentError (no wc -c fallback)
     {
       const serial = 'pinch-sha-mismatch';
       const badSha = '0'.repeat(64);
@@ -6327,20 +6477,71 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
         },
       } as unknown as AdbBridge;
       await assert.rejects(
-        PinchHelper.pinchWithConfig(bridge, serial, p1, p2, p3, p4, 250, config),
-        (err: unknown) => err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED'
+        cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250),
+        (err: unknown) => isCleanDexError(err, 'sha256_mismatch')
       );
-      PinchHelper.clearDeploymentCache(serial);
+      cleanMod.PinchHelper.clearDeploymentCache(serial);
+    }
+    {
+      const serial = 'pinch-sha-unavailable';
+      const cmds: string[] = [];
+      const bridge = {
+        getSdkVersion: async () => 34,
+        executeShell: async (_s: string, cmd: string) => {
+          cmds.push(cmd);
+          return '';
+        },
+      } as unknown as AdbBridge;
+      await assert.rejects(
+        cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250),
+        (err: unknown) => isCleanDexError(err, 'sha256_unavailable')
+      );
+      assert.equal(cmds.some((c) => c.includes('wc -c')), false, 'clean-room deploy must never fall back to wc -c');
+      assert.equal(cmds.some((c) => c.includes('base64 -d')), false, 'clean-room deploy must abort before uploading when sha256sum is unavailable');
+      cleanMod.PinchHelper.clearDeploymentCache(serial);
+    }
+    {
+      const serial = 'pinch-sha-multiline';
+      const bridge = {
+        getSdkVersion: async () => 34,
+        executeShell: async (_s: string, cmd: string) => {
+          if (cmd.startsWith(`sha256sum ${cleanRemotePath}`)) {
+            return `WARNING: notice\n${cleanSha}  ${cleanRemotePath}\n`;
+          }
+          if (cmd.startsWith('command -v sha256sum')) return '/system/bin/sha256sum\n';
+          return '';
+        },
+      } as unknown as AdbBridge;
+      await assert.rejects(
+        cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250),
+        (err: unknown) => isCleanDexError(err, 'sha256_missing_or_malformed')
+      );
+      cleanMod.PinchHelper.clearDeploymentCache(serial);
     }
 
-    // 4. Unsupported/unknown SDK fails closed: strict mode throws PinchHelperError; default mode routes to legacyEmbedded
-    for (const [label, sdkFn] of [
-      ['33', async () => 33],
-      ['35', async () => 35],
-      ['undefined', async () => undefined],
-      ['throw', async () => { throw new Error('getprop failed'); }],
+    // 4. Unsupported/unknown/malformed SDK fails closed: strict mode throws PinchHelperError; default mode routes to legacyEmbedded
+    for (const [label, sdkFn, expectedSdk] of [
+      ['33', async () => 33, 33],
+      ['35', async () => 35, 35],
+      ['undefined', async () => undefined, undefined],
+      ['NaN', async () => Number.NaN, undefined],
+      ['34.5', async () => 34.5, undefined],
+      ['-1', async () => -1, undefined],
+      ['string-34', async () => '34' as unknown as number, undefined],
+      ['throw', async () => { throw new Error('getprop failed'); }, undefined],
     ] as const) {
-      // Strict compatibility gate throws structured error before any deploy or shell call
+      {
+        const helperBridge = { getSdkVersion: sdkFn } as unknown as AdbBridge;
+        assert.equal(await cleanMod.PinchHelper.isCleanRoomSdkSupported(helperBridge, `pinch-probe-${label}`), false);
+        await assert.rejects(
+          () => cleanMod.PinchHelper.assertCleanRoomSdkSupported(helperBridge, `pinch-assert-${label}`),
+          (err: unknown) =>
+            err instanceof cleanMod.PinchHelperError &&
+            err.code === 'UNSUPPORTED_API_LEVEL' &&
+            err.sdkVersion === expectedSdk
+        );
+      }
+
       {
         const serial = `pinch-strict-${label}`;
         let shellCalled = false;
@@ -6349,10 +6550,11 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
           executeShell: async () => { shellCalled = true; return ''; },
         } as unknown as AdbBridge;
         await assert.rejects(
-          PinchHelper.pinchWithConfig(bridge, serial, p1, p2, p3, p4, 250, config, { strictCleanRoom: true }),
+          cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250, { strictCleanRoom: true }),
           (err: unknown) =>
-            err instanceof PinchHelperError &&
+            err instanceof cleanMod.PinchHelperError &&
             err.code === 'UNSUPPORTED_API_LEVEL' &&
+            err.sdkVersion === expectedSdk &&
             Array.isArray(err.supportedSdkLevels) &&
             err.supportedSdkLevels.length === 1 &&
             err.supportedSdkLevels[0] === 34
@@ -6360,7 +6562,6 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
         assert.equal(shellCalled, false, `Clean-room DEX must not touch shell in strict mode for SDK=${label}`);
       }
 
-      // Default mode routes safely to legacyEmbedded without deploying clean-room DEX
       {
         const serial = `pinch-fallback-${label}`;
         const cmds: string[] = [];
@@ -6375,27 +6576,39 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
             return '';
           },
         } as unknown as AdbBridge;
-        assert.equal(await PinchHelper.pinchWithConfig(bridge, serial, p1, p2, p3, p4, 250, config), true);
+        assert.equal(await cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250), true);
         assert.equal(cmds.some((c) => c.includes('cleanroom-')), false, `Clean-room DEX must never deploy for SDK=${label}`);
         assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-pinch.dex')), true);
-        PinchHelper.clearDeploymentCache(serial);
+        cleanMod.PinchHelper.clearDeploymentCache(serial);
       }
     }
 
-    // 5. Missing or malformed clean-room payload rejected before deployment on API 34
-    for (const badConfig of [
-      { activeTarget: 'cleanRoom' as const, allowlist: Object.freeze([cleanSha]), cleanRoomArtifact: undefined },
-      { activeTarget: 'cleanRoom' as const, allowlist: Object.freeze([cleanSha]), cleanRoomArtifact: { base64: 'not-valid-b64!!', expectedSha256: cleanSha } },
-      { activeTarget: 'cleanRoom' as const, allowlist: Object.freeze([]), cleanRoomArtifact: { base64: CLEAN_ROOM_PINCH_DEX_BASE64, expectedSha256: cleanSha } },
-    ]) {
+    // 5. Missing, empty-allowlist, untrusted, legacy, invalid-base64, and bad-magic clean-room builds fail before deploy
+    const legacyB64Match = /const DEVGEN_LITE_PINCH_DEX_BASE64 =\r?\n\s*'([^']+)';/.exec(
+      fs.readFileSync(pinchSourcePath, 'utf8')
+    );
+    assert.ok(legacyB64Match, 'expected DEVGEN_LITE_PINCH_DEX_BASE64 in pinch-helper.ts');
+    const legacyPinchB64 = legacyB64Match[1];
+    const badMagicB64 = Buffer.from('notdex00\0body-bytes', 'ascii').toString('base64');
+    const badMagicSha = crypto.createHash('sha256').update(Buffer.from(badMagicB64, 'base64')).digest('hex');
+    for (const [label, digests, dexExpr, expectedReason] of [
+      ['missing artifact', [cleanSha], "''", 'CLEAN_ROOM_DEX_UNAVAILABLE'],
+      ['empty allowlist', [], undefined, 'CLEAN_ROOM_DEX_UNAVAILABLE'],
+      ['untrusted digest', ['f'.repeat(64)], undefined, 'digest_not_allowlisted'],
+      ['legacy digest rejected', [legacySha], JSON.stringify(legacyPinchB64), 'legacy_digest_rejected'],
+      ['invalid base64', [cleanSha], "'not-valid-b64!!'", 'digest_not_allowlisted'],
+      ['bad dex magic', [badMagicSha], JSON.stringify(badMagicB64), 'invalid_dex_magic'],
+    ] as const) {
+      const badMod = await loadPinchModuleForTest('cleanRoom', digests, dexExpr);
       let shellCalled = false;
       const bridge = {
         getSdkVersion: async () => 34,
         executeShell: async () => { shellCalled = true; return ''; },
       } as unknown as AdbBridge;
       await assert.rejects(
-        PinchHelper.pinchWithConfig(bridge, 'pinch-bad-payload', p1, p2, p3, p4, 250, badConfig),
-        (err: unknown) => err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED'
+        badMod.PinchHelper.pinch(bridge, `pinch-bad-${label}`, p1, p2, p3, p4, 250),
+        (err: unknown) => isCleanDexError(err, expectedReason),
+        `expected ${label} to reject with ${expectedReason}`
       );
       assert.equal(shellCalled, false);
     }
@@ -6412,13 +6625,14 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
         executeShell: async () => { shellCalled = true; return ''; },
       } as unknown as AdbBridge;
       await assert.rejects(
-        PinchHelper.pinchWithConfig(bridge, 'pinch-sdk-abort', p1, p2, p3, p4, 250, config, { signal: controller.signal }),
+        cleanMod.PinchHelper.pinch(bridge, 'pinch-sdk-abort', p1, p2, p3, p4, 250, { signal: controller.signal }),
         (err: unknown) => isAbortError(err)
       );
       assert.equal(shellCalled, false);
     }
 
-    // 7. TouchEngine.pinch propagates DexDeploymentError and AbortError while preserving parallel_swipe_fallback for ordinary failures
+    // 7. TouchEngine.pinch propagates all thrown errors (never emits duplicate parallel swipe)
+    //    and falls back ONLY on confirmed pre-dispatch false return.
     const origPinch = PinchHelper.pinch;
     try {
       const makeEngine = (cmds: string[]) => new TouchEngine({
@@ -6428,38 +6642,53 @@ test('PinchHelper gates clean-room execution strictly to API 34, validates integ
         executeShell: async (_s: string, cmd: string) => { cmds.push(cmd); return ''; },
       } as unknown as AdbBridge);
 
-      // DexDeploymentError propagates without parallel swipe fallback
+      // DexDeploymentError propagates
       {
         const cmds: string[] = [];
-        PinchHelper.pinch = async () => {
-          throw new DexDeploymentError('DEX_INTEGRITY_FAILED', 'sha256_mismatch', 'DEX mismatch');
-        };
+        PinchHelper.pinch = async () => { throw new DexDeploymentError('DEX_INTEGRITY_FAILED', 'sha256_mismatch', 'DEX mismatch'); };
         await assert.rejects(
           makeEngine(cmds).pinch('out', { serial: 'engine-pinch-err' }),
           (err: unknown) => err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED'
         );
         assert.equal(cmds.length, 0);
       }
-      // AbortError propagates without parallel swipe fallback
+      // PinchHelperError (API compatibility or post-dispatch failure) propagates
+      for (const code of ['UNSUPPORTED_API_LEVEL', 'PINCH_EXECUTION_FAILED'] as const) {
+        const cmds: string[] = [];
+        PinchHelper.pinch = async () => { throw new PinchHelperError(code, `pinch ${code}`, code === 'UNSUPPORTED_API_LEVEL' ? 33 : undefined); };
+        await assert.rejects(
+          makeEngine(cmds).pinch('out', { serial: 'engine-pinch-err' }),
+          (err: unknown) => err instanceof PinchHelperError && err.code === code
+        );
+        assert.equal(cmds.length, 0);
+      }
+      // AbortError propagates
       {
         const cmds: string[] = [];
-        PinchHelper.pinch = async () => {
-          throw createAbortError('pinch aborted');
-        };
+        PinchHelper.pinch = async () => { throw createAbortError('pinch aborted'); };
         await assert.rejects(
           makeEngine(cmds).pinch('out', { serial: 'engine-pinch-err' }),
           (err: unknown) => isAbortError(err)
         );
         assert.equal(cmds.length, 0);
       }
-      // Ordinary runtime error preserves parallel_swipe_fallback
+      // Transport / uncertain runtime error propagates (never emits duplicate parallel swipe)
       {
         const cmds: string[] = [];
-        PinchHelper.pinch = async () => {
-          throw new Error('transient binder failure');
-        };
+        PinchHelper.pinch = async () => { throw new Error('ADB transport lost mid-gesture'); };
+        await assert.rejects(
+          makeEngine(cmds).pinch('out', { serial: 'engine-pinch-err' }),
+          /ADB transport lost mid-gesture/
+        );
+        assert.equal(cmds.length, 0);
+      }
+      // Confirmed pre-dispatch rejection (false) preserves safe parallel_swipe_fallback
+      {
+        const cmds: string[] = [];
+        PinchHelper.pinch = async () => false;
         const res = await makeEngine(cmds).pinch('out', { serial: 'engine-pinch-err' });
         assert.equal(res.success, true);
+        assert.equal(res.dispatchMode, 'parallel_swipe_fallback');
         assert.equal(cmds.some((c) => c.includes('input swipe')), true);
       }
     } finally {

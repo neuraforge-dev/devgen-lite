@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'android-helpers', 'dex-manifest.json');
@@ -333,19 +334,31 @@ export function verifyEmbeddedDexManifest(options = {}) {
     for (const helperSpec of [
       {
         name: 'DevGenInspect',
+        className: 'InspectHelper',
+        executionMethod: 'dumpHierarchyWithConfig',
+        sdkProbeMethod: 'isCleanRoomSdkSupported',
         activeConst: 'ACTIVE_INSPECT_TARGET',
         allowlistConst: 'TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST',
         cleanRoomWrapper: 'src/touch/clean-room-inspect-dex.ts',
         cleanRoomConst: 'CLEAN_ROOM_INSPECT_DEX_BASE64',
         requireSdkCheckBeforeDeploy: true,
+        requireCleanRoomAllowlistBinding: false,
+        forbidCallerConfigOverride: false,
       },
       {
         name: 'DevGenPinch',
+        className: 'PinchHelper',
+        executionMethod: 'pinch',
+        sdkProbeMethod: 'probeCleanRoomSdk',
         activeConst: 'ACTIVE_PINCH_TARGET',
         allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
+        preparedAllowlistConst: 'PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST',
         cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
         cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
         requireSdkCheckBeforeDeploy: true,
+        requireCleanRoomAllowlistBinding: true,
+        forbidCallerConfigOverride: true,
+        requirePinchErrorPropagation: true,
       },
     ]) {
       const helperConsistency = verifyHelperTargetConsistency(rootDir, manifest, helperSpec);
@@ -358,12 +371,331 @@ export function verifyEmbeddedDexManifest(options = {}) {
   return results;
 }
 
+function parseTsSource(filePath, content) {
+  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  if (sourceFile.parseDiagnostics.length > 0) {
+    throw new Error(`Invalid TypeScript syntax in ${filePath}.`);
+  }
+  return sourceFile;
+}
+
+function collectAstDescendants(root, predicate) {
+  const matches = [];
+  function visit(node) {
+    if (predicate(node)) matches.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(root);
+  return matches;
+}
+
+function isExportedStatement(stmt) {
+  return (
+    Array.isArray(stmt.modifiers) &&
+    stmt.modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+  );
+}
+
+function findTopLevelVariable(sourceFile, name) {
+  const matches = [];
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(decl.name) && decl.name.text === name) {
+        matches.push({ decl, exported: isExportedStatement(stmt) });
+      }
+    }
+  }
+  return matches;
+}
+
+function readStringLiteralNode(node, label) {
+  if (!node || !ts.isStringLiteral(node)) {
+    throw new Error(`Invalid ${label}: expected a string literal.`);
+  }
+  return node.text;
+}
+
+function readFrozenAllowlistAst(decl, label) {
+  const init = decl.initializer;
+  if (
+    !init ||
+    !ts.isCallExpression(init) ||
+    !ts.isPropertyAccessExpression(init.expression) ||
+    !ts.isIdentifier(init.expression.expression) ||
+    init.expression.expression.text !== 'Object' ||
+    init.expression.name.text !== 'freeze' ||
+    init.arguments.length !== 1 ||
+    !ts.isArrayLiteralExpression(init.arguments[0])
+  ) {
+    throw new Error(`Could not locate frozen ${label} initialized via Object.freeze([...]).`);
+  }
+  const entries = [];
+  for (const elem of init.arguments[0].elements) {
+    if (elem.kind === ts.SyntaxKind.OmittedExpression) {
+      throw new Error(`Invalid ${label} syntax: malformed empty entry.`);
+    }
+    if (!ts.isStringLiteral(elem) || !/^[0-9a-f]{64}$/.test(elem.text)) {
+      throw new Error(
+        `Invalid ${label} entry: expected exact 64-char lowercase hex SHA-256 string literals only.`
+      );
+    }
+    entries.push(elem.text);
+  }
+  return entries;
+}
+
+function findClassMethod(sourceFile, className, methodName) {
+  const classes = sourceFile.statements.filter(
+    (s) => ts.isClassDeclaration(s) && s.name?.text === className
+  );
+  if (classes.length !== 1) return undefined;
+  const methods = classes[0].members.filter(
+    (m) => ts.isMethodDeclaration(m) && m.name && ts.isIdentifier(m.name) && m.name.text === methodName
+  );
+  return methods.length === 1 ? methods[0] : undefined;
+}
+
+function findTopLevelFunction(sourceFile, fnName) {
+  const matches = sourceFile.statements.filter(
+    (s) => ts.isFunctionDeclaration(s) && s.name?.text === fnName
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function unwrapCallTargetName(callExpr) {
+  if (ts.isIdentifier(callExpr.expression)) return callExpr.expression.text;
+  if (ts.isPropertyAccessExpression(callExpr.expression)) return callExpr.expression.name.text;
+  return undefined;
+}
+
+function assertCleanRoomDeployerRequiresSha256Ast(sourceFile, helperName) {
+  const fn = findTopLevelFunction(sourceFile, 'getOrCreateCleanRoomDeployer');
+  if (!fn || !fn.body) {
+    throw new Error(
+      `Helper ${helperName} must define getOrCreateCleanRoomDeployer() constructing its clean-room DexDeployer with requireSha256: true.`
+    );
+  }
+  const newDeployers = collectAstDescendants(
+    fn.body,
+    (node) =>
+      ts.isNewExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'DexDeployer'
+  );
+  if (newDeployers.length !== 1) {
+    throw new Error(
+      `Helper ${helperName} getOrCreateCleanRoomDeployer() must construct exactly one new DexDeployer({...}).`
+    );
+  }
+  const args = newDeployers[0].arguments ?? [];
+  if (args.length !== 1 || !ts.isObjectLiteralExpression(args[0])) {
+    throw new Error(
+      `Helper ${helperName} clean-room DexDeployer must receive an object literal config.`
+    );
+  }
+  const configObj = args[0];
+  const findProp = (name) =>
+    configObj.properties.filter(
+      (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === name
+    );
+  const shaProps = findProp('requireSha256');
+  if (shaProps.length !== 1 || shaProps[0].initializer.kind !== ts.SyntaxKind.TrueKeyword) {
+    throw new Error(
+      `Helper ${helperName} must set literal requireSha256: true on the clean-room DexDeployer inside getOrCreateCleanRoomDeployer().`
+    );
+  }
+  if (findProp('remotePath').length !== 1 || findProp('base64').length !== 1) {
+    throw new Error(
+      `Helper ${helperName} clean-room DexDeployer must explicitly specify remotePath and base64.`
+    );
+  }
+}
+
+function assertSdkCheckBeforeCleanRoomDeployAst(sourceFile, spec) {
+  const probeMethod = findClassMethod(sourceFile, spec.className, spec.sdkProbeMethod);
+  if (!probeMethod || !probeMethod.body) {
+    throw new Error(
+      `Support-boundary policy violation: could not locate ${spec.className}.${spec.sdkProbeMethod}().`
+    );
+  }
+  const sdkVersionCalls = collectAstDescendants(
+    probeMethod.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'getSdkVersion'
+  );
+  const supportedIncludesCalls = collectAstDescendants(
+    probeMethod.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'includes' &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'CLEAN_ROOM_SUPPORTED_SDK_LEVELS'
+  );
+  if (sdkVersionCalls.length < 1 || supportedIncludesCalls.length < 1) {
+    throw new Error(
+      `Support-boundary policy violation: ${spec.className}.${spec.sdkProbeMethod}() must call getSdkVersion() and check CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(...).`
+    );
+  }
+
+  const execMethod = findClassMethod(sourceFile, spec.className, spec.executionMethod);
+  if (!execMethod || !execMethod.body) {
+    throw new Error(
+      `Support-boundary policy violation: could not locate ${spec.className}.${spec.executionMethod}().`
+    );
+  }
+  const cleanRoomIfs = collectAstDescendants(execMethod.body, (node) => {
+    if (!ts.isIfStatement(node)) return false;
+    const expr = node.expression;
+    if (!ts.isBinaryExpression(expr) || expr.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken) {
+      return false;
+    }
+    const rightIsCleanRoom = ts.isStringLiteral(expr.right) && expr.right.text === 'cleanRoom';
+    if (!rightIsCleanRoom) return false;
+    if (ts.isIdentifier(expr.left)) return expr.left.text === spec.activeConst;
+    return (
+      ts.isPropertyAccessExpression(expr.left) && expr.left.name.text === 'activeTarget'
+    );
+  });
+  if (cleanRoomIfs.length !== 1) {
+    throw new Error(
+      `Support-boundary policy violation: ${spec.className}.${spec.executionMethod}() must contain exactly one cleanRoom guard branch.`
+    );
+  }
+  const cleanIf = cleanRoomIfs[0];
+  const probeCalls = collectAstDescendants(
+    cleanIf.thenStatement,
+    (node) => ts.isCallExpression(node) && unwrapCallTargetName(node) === spec.sdkProbeMethod
+  );
+  const validateCalls = collectAstDescendants(
+    cleanIf.thenStatement,
+    (node) =>
+      ts.isCallExpression(node) && unwrapCallTargetName(node) === 'validateCleanRoomHelperArtifact'
+  );
+  const createDeployerCalls = collectAstDescendants(
+    cleanIf.thenStatement,
+    (node) =>
+      ts.isCallExpression(node) && unwrapCallTargetName(node) === 'getOrCreateCleanRoomDeployer'
+  );
+  if (probeCalls.length !== 1 || validateCalls.length !== 1 || createDeployerCalls.length !== 1) {
+    throw new Error(
+      `Support-boundary policy violation: ${spec.className}.${spec.executionMethod}() cleanRoom branch must call ${spec.sdkProbeMethod}(), validateCleanRoomHelperArtifact(), and getOrCreateCleanRoomDeployer().`
+    );
+  }
+  if (!(probeCalls[0].end <= validateCalls[0].pos && validateCalls[0].end <= createDeployerCalls[0].pos)) {
+    throw new Error(
+      `Support-boundary policy violation: ${spec.name} must enforce ${spec.sdkProbeMethod}() strictly before validateCleanRoomHelperArtifact() and getOrCreateCleanRoomDeployer().`
+    );
+  }
+  if (spec.requireCleanRoomAllowlistBinding) {
+    const arg = validateCalls[0].arguments[0];
+    if (!arg || !ts.isObjectLiteralExpression(arg)) {
+      throw new Error(
+        `Trust-boundary policy violation: ${spec.name} validateCleanRoomHelperArtifact() must receive an object literal.`
+      );
+    }
+    const allowlistProp = arg.properties.find(
+      (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === 'allowlist'
+    );
+    if (
+      !allowlistProp ||
+      !ts.isIdentifier(allowlistProp.initializer) ||
+      allowlistProp.initializer.text !== spec.allowlistConst
+    ) {
+      throw new Error(
+        `Trust-boundary policy violation: ${spec.name} must bind validateCleanRoomHelperArtifact allowlist strictly to module-private ${spec.allowlistConst}.`
+      );
+    }
+    const artifactProp = arg.properties.find(
+      (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === 'artifact'
+    );
+    if (
+      !artifactProp ||
+      !ts.isCallExpression(artifactProp.initializer) ||
+      unwrapCallTargetName(artifactProp.initializer) !== 'getInternalCleanRoomCandidate'
+    ) {
+      throw new Error(
+        `Trust-boundary policy violation: ${spec.name} must source its clean-room artifact strictly from getInternalCleanRoomCandidate().`
+      );
+    }
+  }
+  const ensureDeployedCalls = collectAstDescendants(
+    execMethod.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'activeDeployer' &&
+      node.expression.name.text === 'ensureDeployed'
+  );
+  if (ensureDeployedCalls.length !== 1 || ensureDeployedCalls[0].pos < cleanIf.end) {
+    throw new Error(
+      `Support-boundary policy violation: ${spec.name} must call activeDeployer.ensureDeployed() strictly after the cleanRoom SDK compatibility branch.`
+    );
+  }
+}
+
+function assertPinchErrorPropagationAst(engineSourceFile) {
+  const pinchMethod = findClassMethod(engineSourceFile, 'TouchEngine', 'pinch');
+  if (!pinchMethod || !pinchMethod.body) {
+    throw new Error('Fail-closed policy violation: could not locate TouchEngine.pinch().');
+  }
+  const pinchCalls = collectAstDescendants(
+    pinchMethod.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'PinchHelper' &&
+      node.expression.name.text === 'pinch'
+  );
+  if (pinchCalls.length !== 1) {
+    throw new Error('Fail-closed policy violation: TouchEngine.pinch() must invoke PinchHelper.pinch() exactly once.');
+  }
+  // Ensure no surrounding try/catch in TouchEngine.pinch() swallows errors into parallel-swipe fallback.
+  let current = pinchCalls[0].parent;
+  while (current && current !== pinchMethod) {
+    if (ts.isTryStatement(current) && current.catchClause) {
+      const catchBlock = current.catchClause.block;
+      const hasFallbackShell = collectAstDescendants(
+        catchBlock,
+        (n) =>
+          ts.isCallExpression(n) &&
+          ts.isPropertyAccessExpression(n.expression) &&
+          n.expression.name.text === 'executeShell'
+      );
+      const assignsFlag = collectAstDescendants(
+        catchBlock,
+        (n) =>
+          ts.isBinaryExpression(n) &&
+          n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isIdentifier(n.left) &&
+          n.left.text === 'dispatchedViaDualPointer'
+      );
+      const lastStmt = catchBlock.statements[catchBlock.statements.length - 1];
+      const unconditionallyRethrows = lastStmt !== undefined && ts.isThrowStatement(lastStmt);
+      if (hasFallbackShell.length > 0 || assignsFlag.length > 0 || !unconditionallyRethrows) {
+        throw new Error(
+          'Fail-closed policy violation: TouchEngine.pinch() must not catch and swallow PinchHelper.pinch() errors into parallel_swipe_fallback.'
+        );
+      }
+    }
+    current = current.parent;
+  }
+}
+
 /**
- * Verifies manifest-to-wrapper consistency for DevGenInspect and DevGenPinch:
+ * Verifies manifest-to-wrapper consistency for DevGenInspect and DevGenPinch using the TypeScript AST:
  * - Active target constant matches manifest `activeTarget`.
- * - Frozen allowlist is empty while `legacyEmbedded`, or pinned to the exact single cleanRoom SHA-256
- *   (and never matches the legacyEmbedded digest) when `cleanRoom`.
- * - Clean-room deployer enforces `requireSha256: true`.
+ * - Module-private frozen allowlist is empty while `legacyEmbedded`, or pinned to the exact single
+ *   cleanRoom SHA-256 (and never matches the legacyEmbedded digest) when `cleanRoom`.
+ * - Clean-room `DexDeployer` inside `getOrCreateCleanRoomDeployer()` enforces literal `requireSha256: true`.
+ * - SDK compatibility check strictly precedes clean-room validation, deployer creation, and deployment.
+ * - For `DevGenPinch`, enforces no caller-supplied config override, private prepared allowlist parity,
+ *   and zero error swallowing in `TouchEngine.pinch()`.
  */
 export function verifyHelperTargetConsistency(rootDir, manifest, spec) {
   const helper = manifest.helpers?.[spec.name];
@@ -375,52 +707,103 @@ export function verifyHelperTargetConsistency(rootDir, manifest, spec) {
     throw new Error(`Missing helper wrapper for ${spec.name}: ${helper.tsWrapper}`);
   }
   const source = fs.readFileSync(wrapperPath, 'utf8');
-  const activeRegex = new RegExp(`const\\s+${spec.activeConst}(?:\\s*:[^=]+)?\\s*=\\s*'([^']+)'`);
-  const allowlistRegex = new RegExp(
-    `const\\s+${spec.allowlistConst}(?:\\s*:[^=]+)?\\s*=\\s*Object\\.freeze\\(\\s*\\[([^\\]]*)\\]\\s*\\)`
-  );
-  const activeMatch = activeRegex.exec(source);
-  if (!activeMatch) {
-    throw new Error(`Could not locate ${spec.activeConst} in ${helper.tsWrapper}.`);
+  const sourceFile = parseTsSource(helper.tsWrapper, source);
+
+  const activeVars = findTopLevelVariable(sourceFile, spec.activeConst);
+  if (activeVars.length !== 1) {
+    throw new Error(`Could not locate top-level ${spec.activeConst} in ${helper.tsWrapper}.`);
   }
-  if (activeMatch[1] !== helper.activeTarget) {
+  const activeValue = readStringLiteralNode(activeVars[0].decl.initializer, spec.activeConst);
+  if (activeValue !== helper.activeTarget) {
     throw new Error(
-      `Helper target mismatch for ${spec.name}: ${spec.activeConst} is "${activeMatch[1]}" but manifest activeTarget is "${helper.activeTarget}".`
+      `Helper target mismatch for ${spec.name}: ${spec.activeConst} is "${activeValue}" but manifest activeTarget is "${helper.activeTarget}".`
     );
   }
-  const allowlistMatch = allowlistRegex.exec(source);
-  if (!allowlistMatch) {
-    throw new Error(`Could not locate frozen ${spec.allowlistConst} in ${helper.tsWrapper}.`);
+
+  const allowlistVars = findTopLevelVariable(sourceFile, spec.allowlistConst);
+  if (allowlistVars.length !== 1) {
+    throw new Error(`Could not locate frozen top-level ${spec.allowlistConst} in ${helper.tsWrapper}.`);
   }
-  const allowlistEntries = parseFrozenAllowlist(allowlistMatch[1]);
-  if (!/requireSha256:\s*true/.test(source)) {
-    throw new Error(`Helper ${spec.name} must enforce requireSha256: true on clean-room deployments.`);
+  if (allowlistVars[0].exported) {
+    throw new Error(`Trust-boundary policy violation: ${spec.allowlistConst} must remain module-private (not exported).`);
   }
-  if (spec.requireSdkCheckBeforeDeploy) {
-    const sdkListIdx = source.indexOf('CLEAN_ROOM_SUPPORTED_SDK_LEVELS');
-    const sdkProbeIdx = source.indexOf('getSdkVersion(');
-    const deployIdx = source.indexOf('activeDeployer.ensureDeployed(');
-    if (sdkListIdx < 0 || sdkProbeIdx < 0 || deployIdx < 0 || sdkProbeIdx > deployIdx) {
-      throw new Error(
-        `Support-boundary policy violation: ${spec.name} must enforce CLEAN_ROOM_SUPPORTED_SDK_LEVELS via getSdkVersion strictly before activeDeployer.ensureDeployed.`
-      );
+  const allowlistEntries = readFrozenAllowlistAst(allowlistVars[0].decl, spec.allowlistConst);
+
+  assertCleanRoomDeployerRequiresSha256Ast(sourceFile, spec.name);
+
+  if (spec.forbidCallerConfigOverride) {
+    const className = spec.className ?? 'PinchHelper';
+    for (const forbidden of ['pinchWithConfig', 'getPreparedCleanRoomConfig']) {
+      if (findClassMethod(sourceFile, className, forbidden)) {
+        throw new Error(
+          `Trust-boundary policy violation: ${className}.${forbidden}() must not be exposed on the production module.`
+        );
+      }
     }
   }
+
+  if (spec.requireSdkCheckBeforeDeploy) {
+    assertSdkCheckBeforeCleanRoomDeployAst(sourceFile, {
+      ...spec,
+      className: spec.className ?? (spec.name === 'DevGenPinch' ? 'PinchHelper' : 'InspectHelper'),
+      executionMethod: spec.executionMethod ?? (spec.name === 'DevGenPinch' ? 'pinch' : 'dumpHierarchyWithConfig'),
+      sdkProbeMethod: spec.sdkProbeMethod ?? (spec.name === 'DevGenPinch' ? 'probeCleanRoomSdk' : 'isCleanRoomSdkSupported'),
+    });
+  }
+
   if (spec.cleanRoomWrapper) {
     const cleanWrapperPath = path.join(rootDir, spec.cleanRoomWrapper);
     if (!fs.existsSync(cleanWrapperPath)) {
       throw new Error(`Missing clean-room wrapper file for ${spec.name}: ${spec.cleanRoomWrapper}`);
     }
     const cleanSource = fs.readFileSync(cleanWrapperPath, 'utf8');
-    if (!new RegExp(`export\\s+const\\s+${spec.cleanRoomConst}\\s*=`).test(cleanSource)) {
-      throw new Error(`Could not locate ${spec.cleanRoomConst} in ${spec.cleanRoomWrapper}.`);
+    const cleanFile = parseTsSource(spec.cleanRoomWrapper, cleanSource);
+    const cleanVars = findTopLevelVariable(cleanFile, spec.cleanRoomConst);
+    if (cleanVars.length !== 1 || !cleanVars[0].exported) {
+      throw new Error(`Could not locate exported ${spec.cleanRoomConst} in ${spec.cleanRoomWrapper}.`);
     }
   }
+
+  if (spec.requirePinchErrorPropagation) {
+    const enginePath = path.join(rootDir, 'src', 'touch', 'touch-engine.ts');
+    if (!fs.existsSync(enginePath)) {
+      throw new Error(`Missing src/touch/touch-engine.ts for ${spec.name} error propagation verification.`);
+    }
+    const engineSource = fs.readFileSync(enginePath, 'utf8');
+    assertPinchErrorPropagationAst(parseTsSource('src/touch/touch-engine.ts', engineSource));
+  }
+
   if (helper.activeTarget === 'legacyEmbedded') {
     if (allowlistEntries.length !== 0) {
       throw new Error(
         `Helper target mismatch for ${spec.name}: activeTarget is "legacyEmbedded" but ${spec.allowlistConst} is non-empty.`
       );
+    }
+    if (spec.preparedAllowlistConst) {
+      const preparedVars = findTopLevelVariable(sourceFile, spec.preparedAllowlistConst);
+      if (preparedVars.length !== 1) {
+        throw new Error(`Could not locate frozen ${spec.preparedAllowlistConst} in ${helper.tsWrapper}.`);
+      }
+      if (preparedVars[0].exported) {
+        throw new Error(
+          `Trust-boundary policy violation: ${spec.preparedAllowlistConst} must remain module-private (not exported).`
+        );
+      }
+      const preparedEntries = readFrozenAllowlistAst(preparedVars[0].decl, spec.preparedAllowlistConst);
+      const expectedCleanSha = helper.cleanRoom?.sha256;
+      if (!expectedCleanSha || !/^[0-9a-f]{64}$/.test(expectedCleanSha)) {
+        throw new Error(`Manifest cleanRoom.sha256 is missing or invalid for ${spec.name} prepared allowlist.`);
+      }
+      if (helper.legacyEmbedded?.sha256 && preparedEntries.includes(helper.legacyEmbedded.sha256)) {
+        throw new Error(
+          `Prepared allowlist mismatch for ${spec.name}: ${spec.preparedAllowlistConst} must never contain the legacyEmbedded SHA-256.`
+        );
+      }
+      if (preparedEntries.length !== 1 || preparedEntries[0] !== expectedCleanSha) {
+        throw new Error(
+          `Prepared allowlist mismatch for ${spec.name}: ${spec.preparedAllowlistConst} must contain exactly [${expectedCleanSha}], got [${preparedEntries.join(', ')}].`
+        );
+      }
     }
     return { activeTarget: 'legacyEmbedded', allowlistEmpty: true };
   }
