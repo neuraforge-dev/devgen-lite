@@ -1,5 +1,6 @@
 import type { ServerContext, ToolResult } from './handler-context.js';
-import { collectContactEvidence, parseNumeric, describePostObservation, formatActionEvidence, describeBaselineProvenance, jsonCard, formatTouchEvidence, settlePayloadFields } from './handler-context.js';
+import { collectContactEvidence, parseNumeric, describePostObservation, formatActionEvidence, describeBaselineProvenance, formatRadarAlert, jsonCard, formatTouchEvidence, settlePayloadFields } from './handler-context.js';
+import { sleepAbortable } from '../../device/runtime-constants.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
 import { TextInputError, TAP_DWELL_BOUNDS_MS, LONG_PRESS_BOUNDS_MS } from '../../touch/touch-engine.js';
 import { FrictionLogger } from '../friction-logger.js';
@@ -9,11 +10,19 @@ import type { ScreenContext } from '../../types/device.js';
 export async function handleTouchTool(
   ctx: ServerContext,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<ToolResult | undefined> {
   switch (name) {
     case 'devgen_lite_dispatch_gesture': {
             const rawAction = typeof args.action === 'string' ? args.action.toLowerCase().trim() : undefined;
+            const hasEndCoords =
+              args.x2 !== undefined ||
+              args.y2 !== undefined ||
+              args.endX !== undefined ||
+              args.endY !== undefined ||
+              args.toX !== undefined ||
+              args.toY !== undefined;
 
             if (args.targetTag === undefined) {
               const fallbackTag = args.testTag ?? args.tag;
@@ -21,7 +30,7 @@ export async function handleTouchTool(
             }
 
             if (rawAction === 'scroll' || rawAction === 'scroll_down' || rawAction === 'scroll_up' || rawAction === 'scroll_left' || rawAction === 'scroll_right') {
-              if (args.direction === undefined && args.x2 === undefined && args.y2 === undefined) {
+              if (args.direction === undefined && !hasEndCoords) {
                 if (rawAction === 'scroll_up') {
                   args.direction = 'up';
                 } else if (rawAction === 'scroll_left') {
@@ -32,41 +41,41 @@ export async function handleTouchTool(
                   args.direction = 'down';
                 }
               }
-              return handleTouchTool(ctx, 'devgen_lite_swipe', args);
+              return handleTouchTool(ctx, 'devgen_lite_swipe', args, signal);
             }
 
             const action = rawAction ?? (
               args.direction === 'in' || args.direction === 'out' ? 'pinch'
-                : (args.direction || args.x2 !== undefined || args.y2 !== undefined) ? 'swipe'
+                : (args.direction || hasEndCoords) ? 'swipe'
                 : (args.keyCode !== undefined) ? 'key'
                 : (args.text !== undefined) ? 'text'
                 : 'tap'
             );
 
             if (action === 'swipe' || action === 'fling') {
-              return handleTouchTool(ctx, 'devgen_lite_swipe', args);
+              return handleTouchTool(ctx, 'devgen_lite_swipe', args, signal);
             }
             if (action === 'press_and_hold' || action === 'press' || action === 'long_press') {
-              return handleTouchTool(ctx, 'devgen_lite_press_and_hold', args);
+              return handleTouchTool(ctx, 'devgen_lite_press_and_hold', args, signal);
             }
             if (action === 'pinch') {
-              return handleTouchTool(ctx, 'devgen_lite_pinch', args);
+              return handleTouchTool(ctx, 'devgen_lite_pinch', args, signal);
             }
             if (action === 'text' || action === 'input') {
               const hasTargetCoords = args.x !== undefined && args.y !== undefined;
-              const hasTargetSelector = Boolean(args.targetLabel || args.targetTag || args.testTag || args.tag || args.desc || args.resourceId);
+              const hasTargetSelector = Boolean(args.targetLabel || args.targetTag || args.testTag || args.tag || args.desc || args.resourceId || args.className);
               if (args.autoFocus !== false && (hasTargetCoords || hasTargetSelector)) {
                 await handleTouchTool(ctx, 'devgen_lite_tap', {
                   ...args,
                   text: undefined,
                   settle: false,
-                });
-                await new Promise((resolve) => setTimeout(resolve, 300));
+                }, signal);
+                await sleepAbortable(300, signal);
               }
               if (args.clearFirst !== false && (args.clearFirst === true || hasTargetSelector || hasTargetCoords)) {
                 args.clearFirst = true;
               }
-              return handleTouchTool(ctx, 'devgen_lite_input_text', args);
+              return handleTouchTool(ctx, 'devgen_lite_input_text', args, signal);
             }
             if (action === 'dismiss_keyboard') {
               const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
@@ -94,7 +103,7 @@ export async function handleTouchTool(
               if (!Number.isSafeInteger(keyCode) || keyCode < 0) {
                 throw new Error(`Parameter 'keyCode' must be a non-negative safe integer (received ${keyCode}).`);
               }
-              await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`);
+              await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`, undefined, false, signal);
               ctx.invalidateSettledFreshness(serial);
               const payload = {
                 action: 'key',
@@ -104,7 +113,7 @@ export async function handleTouchTool(
               };
               return jsonCard(payload);
             }
-            return handleTouchTool(ctx, 'devgen_lite_tap', args);
+            return handleTouchTool(ctx, 'devgen_lite_tap', args, signal);
           }
 
     case 'devgen_tap':
@@ -164,14 +173,22 @@ export async function handleTouchTool(
               const radius = args.radius !== undefined ? parseNumeric(args.radius, 'radius') : undefined;
               ctx.invalidateSettledFreshness(serial);
               const feedback = await ctx.motionTracker.tapWithFeedback({ x, y, radius, durationMs, serial });
-              const healthAlert = await ctx.checkInteractionHealth(serial, targetPackage);
+              let healthAlert = '';
+              let anomalyWarning = '';
               let postObservation = 'UNAVAILABLE';
               try {
-                const outcome = await ctx.observeContactOutcome(serial, { baselineXml: baselineSource?.xml, targetPackage });
+                const outcome = await ctx.observeContactOutcome(serial, {
+                  baselineXml: baselineSource?.xml,
+                  initialDumpSource: baselineSource?.dumpSource,
+                  targetPackage,
+                  signal,
+                });
                 postObservation = describePostObservation(outcome, targetPackage);
-                
+                healthAlert = outcome.driftAlert || '';
+                anomalyWarning = outcome.anomaly ? formatRadarAlert(outcome.anomaly) : '';
               } catch {
                 // Observation failure must not turn a delivered contact into a tool failure.
+                healthAlert = await ctx.checkInteractionHealth(serial, targetPackage);
               }
               const statusDesc = feedback.feedbackDetected
                 ? 'Regional pixel difference exceeded the 1% detection threshold'
@@ -200,6 +217,7 @@ export async function handleTouchTool(
                 summary: cardLines.join('\n'),
                 ...(targetStateWarnings.length > 0 ? { targetStateWarnings, targetStateNotice } : {}),
                 healthAlert: healthAlert || undefined,
+                anomalyWarning: anomalyWarning || undefined,
                 baselineNote: baselineNote || undefined,
               };
               return {
@@ -219,14 +237,16 @@ export async function handleTouchTool(
             }
 
             ctx.invalidateSettledFreshness(serial);
-            const result = await ctx.touchEngine.tap(x, y, durationMs, serial);
+            const result = await ctx.touchEngine.tap(x, y, durationMs, serial, signal);
             const target = (result.target as Point | undefined) ?? { x, y };
 
             const settleTimeoutMs = typeof args.settleTimeoutMs === 'number' ? args.settleTimeoutMs : undefined;
             const evidence = await collectContactEvidence(ctx, serial, targetPackage, {
               baselineXml: baselineSource?.xml,
+              initialDumpSource: baselineSource?.dumpSource,
               settle: args.settle !== false,
               settleTimeoutMs,
+              signal,
               healthCheckWhenSkipped: true,
               reportPostObservation: true,
               announceAnomalyOnlyOnContactSuccess: true,
@@ -260,7 +280,7 @@ export async function handleTouchTool(
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
             const targetPackage = ctx.resolveTargetPackage(args.targetPackage);
             ctx.invalidateSettledFreshness(serial);
-            const result = await ctx.touchEngine.pressAndHold(x, y, durationMs, serial);
+            const result = await ctx.touchEngine.pressAndHold(x, y, durationMs, serial, signal);
             const healthAlert = await ctx.checkInteractionHealth(serial, targetPackage);
             const target = (result.target as Point | undefined) ?? { x, y };
             const holdMs = Math.max(
@@ -308,7 +328,7 @@ export async function handleTouchTool(
 
               const result = await ctx.touchEngine.flick(
                 direction,
-                { startX, startY, distanceFactor, refreshRateHz },
+                { startX, startY, distanceFactor, refreshRateHz, ...(signal ? { signal } : {}) },
                 serial
               );
               const targetObj = result.target as { from: Point; to: Point } | undefined;
@@ -316,12 +336,23 @@ export async function handleTouchTool(
                 ? `• Trajectory: (${targetObj.from.x}, ${targetObj.from.y}) ➔ (${targetObj.to.x}, ${targetObj.to.y})`
                 : `• Trajectory: Anchored flick ${direction}`;
 
+              const ignoredFlickParams: string[] = [];
+              if (args.durationMs !== undefined) ignoredFlickParams.push('durationMs');
+              if (args.velocity !== undefined) ignoredFlickParams.push('velocity');
+              if (args.curved !== undefined) ignoredFlickParams.push('curved');
+              if (args.arcFactor !== undefined) ignoredFlickParams.push('arcFactor');
+              const ignoredNote = ignoredFlickParams.length > 0
+                ? `ℹ️ Cardinal flick/scroll ignores ${ignoredFlickParams.join(', ')}; pass explicit x1/y1/x2/y2 (or endX/endY) for timed/curved drags.`
+                : undefined;
+
               const shouldSettle = args.settle !== false;
               const settleTimeoutMs = typeof args.settleTimeoutMs === 'number' ? args.settleTimeoutMs : undefined;
               const evidence = await collectContactEvidence(ctx, serial, targetPackage, {
                 baselineXml: baselineSource?.xml,
+                initialDumpSource: baselineSource?.dumpSource,
                 settle: shouldSettle,
                 settleTimeoutMs,
+                signal,
                 healthCheckWhenSkipped: false,
                 reportPostObservation: false,
                 announceAnomalyOnlyOnContactSuccess: false,
@@ -350,6 +381,7 @@ export async function handleTouchTool(
                 durationMs: result.durationMs,
                 success: result.success,
                 actionDispatch: result.success ? 'DISPATCHED' : 'NOT_CONFIRMED',
+                ...(ignoredNote ? { actionEvidence: ignoredNote } : {}),
                 ...settlePayloadFields(evidence),
                 driftAlert: evidence.driftAlert || undefined,
                 anomalyWarning: evidence.anomalyWarning || undefined,
@@ -376,8 +408,8 @@ export async function handleTouchTool(
             const arcFactor = args.arcFactor !== undefined ? parseNumeric(args.arcFactor, 'arcFactor') : undefined;
 
             const result = curved
-              ? await ctx.touchEngine.swipeCurve(x1, y1, x2, y2, { arcFactor, durationMs }, serial)
-              : await ctx.touchEngine.swipe(x1, y1, x2, y2, durationMs, serial);
+              ? await ctx.touchEngine.swipeCurve(x1, y1, x2, y2, { arcFactor, durationMs, ...(signal ? { signal } : {}) }, serial)
+              : await ctx.touchEngine.swipe(x1, y1, x2, y2, durationMs, serial, signal);
 
             const targetObj = result.target as { from: Point; to: Point } | undefined;
             const from = targetObj?.from ?? { x: x1, y: y1 };
@@ -392,8 +424,10 @@ export async function handleTouchTool(
             const settleTimeoutMs = typeof args.settleTimeoutMs === 'number' ? args.settleTimeoutMs : undefined;
             const evidence = await collectContactEvidence(ctx, serial, targetPackage, {
               baselineXml: baselineSource?.xml,
+              initialDumpSource: baselineSource?.dumpSource,
               settle: shouldSettle,
               settleTimeoutMs,
+              signal,
               healthCheckWhenSkipped: false,
               reportPostObservation: false,
               announceAnomalyOnlyOnContactSuccess: false,
@@ -439,6 +473,7 @@ export async function handleTouchTool(
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
             const targetPackage = ctx.resolveTargetPackage(args.targetPackage);
 
+            ctx.invalidateSettledFreshness(serial);
             const result = await ctx.touchEngine.pinch(
               direction,
               {
@@ -447,9 +482,12 @@ export async function handleTouchTool(
                 distance,
                 angleDegrees,
                 durationMs,
+                ...(signal ? { signal } : {}),
               },
               serial
-            );
+            ).finally(() => {
+              ctx.invalidateSettledFreshness(serial);
+            });
             const healthAlert = await ctx.checkInteractionHealth(serial, targetPackage);
             const gestureLabel = direction === 'out' ? 'Pinch-Out (Zoom In)' : 'Pinch-In (Zoom Out)';
             const cardLines = [
@@ -484,6 +522,7 @@ export async function handleTouchTool(
             }
             const text = String(args.text);
             const isAutoSubmit = args.submit === true || args.pressEnter === true;
+            const dismissOverriddenBySubmit = isAutoSubmit && args.dismissKeyboard === true;
             const dismissKeyboard = isAutoSubmit ? false : args.dismissKeyboard !== false;
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
             const targetPackage = ctx.resolveTargetPackage(args.targetPackage);
@@ -506,6 +545,7 @@ export async function handleTouchTool(
                 serial,
                 packageName: targetPackage,
                 verifyDelivery,
+                ...(signal ? { signal } : {}),
               });
             } catch (err) {
               if (err instanceof TextInputError) {
@@ -539,17 +579,22 @@ export async function handleTouchTool(
 
             let autoSubmitNote = '';
             if (isAutoSubmit) {
-              await ctx.bridge.executeShell(serial, 'input keyevent 66');
+              await ctx.bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
               autoSubmitNote = '\n• Auto-Submit: Dispatched ENTER (keyevent 66)';
+              if (dismissOverriddenBySubmit) {
+                autoSubmitNote += ' (dismissKeyboard: true ignored while submit/pressEnter is true)';
+              }
             }
 
             const settleTimeoutMs = typeof args.settleTimeoutMs === 'number' ? args.settleTimeoutMs : 800;
             const evidence = await collectContactEvidence(ctx, serial, targetPackage, {
               baselineXml: baselineSource?.xml,
+              initialDumpSource: baselineSource?.dumpSource,
               initialSnapshot: dismissKeyboard ? undefined : result.verificationSnapshot,
               redactValues: dismissKeyboard ? undefined : [text],
               settle: shouldSettle,
               settleTimeoutMs,
+              signal,
               healthCheckWhenSkipped: false,
               reportPostObservation: true,
               announceAnomalyOnlyOnContactSuccess: true,
@@ -572,8 +617,7 @@ export async function handleTouchTool(
 
             const cardLines = [
               `⌨️ Input Event: Text Injection`,
-              `• Payload: ${charLabel} (dispatch: ${dispatchMethod}, verification: ${verifyDelivery ? verificationStatus : 'skipped'}${clearNote})`,
-              `• Execution: ${result.details}` + autoSubmitNote,
+              `• Payload: ${charLabel} (dispatch: ${dispatchMethod}, verification: ${verifyDelivery ? verificationStatus : 'skipped'}${clearNote})${autoSubmitNote}`,
             ];
 
             const payload = {

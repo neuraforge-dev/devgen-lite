@@ -30,7 +30,7 @@ import { MotionTracker } from '../vision/motion-tracker.js';
 import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import { MotionPhysicsEngine } from '../vision/motion-physics-engine.js';
 import { FrictionLogger } from './friction-logger.js';
-import type { ScreenContext, HierarchySnapshot } from '../types/device.js';
+import type { ScreenContext, HierarchySnapshot, HierarchyDumpSource } from '../types/device.js';
 import type { CachedScreenVisual } from '../types/vision.js';
 
 function readPackageVersion(): string {
@@ -523,7 +523,7 @@ export class DevGenLiteMcpServer implements ServerContext {
         );
 
         const result = await this.serializeForDevice(targetSerial, async () => {
-          const touch = await handleTouchTool(this, canonicalName, argsRecord);
+          const touch = await handleTouchTool(this, canonicalName, argsRecord, extra?.signal);
           if (touch) return touch;
 
           const vision = await handleVisionTool(this, canonicalName, argsRecord, extra?.signal);
@@ -696,10 +696,12 @@ export class DevGenLiteMcpServer implements ServerContext {
     serial: string,
     options: {
       baselineXml?: string;
+      initialDumpSource?: HierarchyDumpSource;
       initialSnapshot?: HierarchySnapshot;
       redactValues?: readonly string[];
       targetPackage?: string;
       settleTimeoutMs?: number;
+      signal?: AbortSignal;
     } = {}
   ): Promise<ContactObservation> {
     const observation: ContactObservation = { settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null };
@@ -708,9 +710,11 @@ export class DevGenLiteMcpServer implements ServerContext {
       .readScreenContext(serial, {
         settle: true,
         changedSince: options.baselineXml,
+        ...(options.initialDumpSource !== undefined ? { initialDumpSource: options.initialDumpSource } : {}),
         initialSnapshot: options.initialSnapshot,
         redactValues: options.redactValues,
         maxWaitMs: options.settleTimeoutMs,
+        ...(options.signal ? { signal: options.signal } : {}),
       })
       .catch((err: unknown) => {
         if (err instanceof DexDeploymentError || isAbortError(err)) {

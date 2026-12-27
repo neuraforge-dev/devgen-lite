@@ -1021,6 +1021,7 @@ for (const scenario of ['helper-success', 'helper-pre-dispatch', 'helper-no-mark
     const ctx = {
       bridge,
       resolveTargetPackage: () => undefined,
+      invalidateSettledFreshness: () => {},
       touchEngine: { pinch: async () => result },
       checkInteractionHealth: async () => '\nDEVICE OBSERVATION: test health context',
     } as unknown as ServerContext;

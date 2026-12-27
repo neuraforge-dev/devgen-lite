@@ -5,7 +5,7 @@ import type { TelemetryService } from '../../device/telemetry-service.js';
 import type { LaunchSpeedometer } from '../../benchmark/launch-speedometer.js';
 import type { MotionTracker } from '../../vision/motion-tracker.js';
 import type { MotionPhysicsEngine } from '../../vision/motion-physics-engine.js';
-import type { ScreenContext, HierarchySnapshot, SettleEvidence } from '../../types/device.js';
+import type { ScreenContext, HierarchySnapshot, HierarchyDumpSource, SettleEvidence } from '../../types/device.js';
 import type { CachedScreenVisual } from '../../types/vision.js';
 import type { AnomalyAlert } from '../../types/observation.js';
 import { formatWindowTelemetry } from '../../device/adb-bridge.js';
@@ -72,10 +72,12 @@ export interface ServerContext {
     serial: string,
     options?: {
       baselineXml?: string;
+      initialDumpSource?: HierarchyDumpSource;
       initialSnapshot?: HierarchySnapshot;
       redactValues?: readonly string[];
       targetPackage?: string;
       settleTimeoutMs?: number;
+      signal?: AbortSignal;
     }
   ): Promise<ContactObservation>;
   checkInteractionHealth(
@@ -216,6 +218,8 @@ export function jsonCard(payload: Record<string, unknown>): ToolResult {
 interface ContactEvidenceOptions {
   /** Hierarchy XML the contact was aimed with, used as the change baseline. */
   baselineXml?: string;
+  /** Dump source that produced `baselineXml` (prevents false-positive transitions on source switches). */
+  initialDumpSource?: HierarchyDumpSource;
   /** Snapshot taken before typing, when a dismissed keyboard makes a fresh read the honest baseline. */
   initialSnapshot?: HierarchySnapshot;
   /** In-memory-only exact injected values to redact during settle comparison; never logged or serialized. */
@@ -224,6 +228,8 @@ interface ContactEvidenceOptions {
   settle: boolean;
   /** Optional custom time budget in ms to wait for settling. */
   settleTimeoutMs?: number;
+  /** Optional cancellation signal forwarded into the settle watch. */
+  signal?: AbortSignal;
   /** Whether a skipped settle still reports the drift/health check. */
   healthCheckWhenSkipped: boolean;
   /** Whether the caller reports the post-contact read verdict in its own output. */
@@ -274,10 +280,12 @@ export async function collectContactEvidence(
   try {
     const outcome = await ctx.observeContactOutcome(serial, {
       baselineXml: options.baselineXml,
+      ...(options.initialDumpSource !== undefined ? { initialDumpSource: options.initialDumpSource } : {}),
       initialSnapshot: options.initialSnapshot,
       redactValues: options.redactValues,
       targetPackage,
       settleTimeoutMs: options.settleTimeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
     const mayAnnounce = !options.announceAnomalyOnlyOnContactSuccess || options.contactSucceeded === true;
 

@@ -339,6 +339,9 @@ export function calculatePinchCoordinates(
     throw new Error(`Invalid pinch center: (${center.x}, ${center.y}). Coordinates must be finite numbers.`);
   }
 
+  if (options.angleDegrees !== undefined && !Number.isFinite(options.angleDegrees)) {
+    throw new Error(`Invalid pinch angleDegrees: ${options.angleDegrees}. Must be a finite number.`);
+  }
   const angle = (options.angleDegrees ?? 45) * (Math.PI / 180);
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);

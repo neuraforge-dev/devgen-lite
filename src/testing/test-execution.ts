@@ -4,6 +4,7 @@ import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
 import { UiNodeFinder, extractCompleteHierarchyXml } from '../touch/ui-node-finder.js';
 import { TouchEngine } from '../touch/touch-engine.js';
+import { calculatePinchCoordinates } from '../touch/gesture-math.js';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
 import { PinchHelper } from '../touch/pinch-helper.js';
@@ -1605,5 +1606,236 @@ test('AdbBridge.waitForScreenSettled avoids dumpSource-switch false positives, i
   await assert.rejects(
     () => bridge.waitForScreenSettled('sig-dev', inspectXml, 600, undefined, undefined, { signal: ac.signal }),
     /aborted/i
+  );
+});
+
+test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidation, endX/endY routing, inspectFeedback dedup, and input_text dedup', async () => {
+  // 1. dispatch_gesture(settle: true) passes initialDumpSource -> observeContactOutcome -> readScreenContext -> waitForScreenSettled
+  const inspectXml = `<hierarchy rotation="0"><node package="${pkg}" text="Save" class="android.widget.Button" clickable="true" visible-to-user="true" bounds="[0,0][200,100]"/></hierarchy>`;
+  const uiaSameXml = `<hierarchy rotation="0"><node package="${pkg}" bounds="[0,0][200,100]" clickable="true" class="android.widget.Button" text="Save"/></hierarchy>`;
+  let seenInitialSource: string | undefined;
+  let seenSignal: AbortSignal | undefined;
+  const tapCtx = {
+    bridge: {
+      resolveActiveSerial: async () => 'tap-src',
+      dumpUiHierarchy: async (serial: string, opts?: { onSnapshot?: (s: { serial: string; xml: string; timestamp: number; dumpSource: 'uiautomator_compressed' }) => void }) => {
+        opts?.onSnapshot?.({ serial, xml: uiaSameXml, timestamp: Date.now(), dumpSource: 'uiautomator_compressed' });
+        return uiaSameXml;
+      },
+      getFocusedApp: async () => ({ packageName: pkg, activityName: 'Main' }),
+    },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: () => {},
+    readInteractionSource: async () => ({
+      xml: inspectXml,
+      treePackage: pkg,
+      foregroundPackage: pkg,
+      foregroundActivity: 'Main',
+      consistent: true,
+      dumpSource: 'devgen_inspect' as const,
+    }),
+    touchEngine: {
+      tap: async () => ({ success: true, action: 'tap', durationMs: 65, target: { x: 100, y: 50 }, details: 'ok' }),
+    },
+    observeContactOutcome: async (_serial: string, opts?: { initialDumpSource?: string; signal?: AbortSignal }) => {
+      seenInitialSource = opts?.initialDumpSource;
+      seenSignal = opts?.signal;
+      return {
+        settleNote: '',
+        postReadProblem: '',
+        driftAlert: '',
+        anomaly: null,
+        postContext: {
+          xml: uiaSameXml,
+          treePackage: pkg,
+          foregroundPackage: pkg,
+          foregroundActivity: 'Main',
+          consistent: true,
+          settled: true,
+          transitionOccurred: false,
+        },
+      };
+    },
+    checkInteractionHealth: async () => '',
+  } as unknown as ServerContext;
+
+  const ac = new AbortController();
+  await handleTouchTool(tapCtx, 'devgen_lite_dispatch_gesture', { action: 'tap', x: 100, y: 50 }, ac.signal);
+  assert.equal(seenInitialSource, 'devgen_inspect');
+  assert.equal(seenSignal, ac.signal);
+
+  // Also verify end-to-end AdbBridge.readScreenContext forwards initialDumpSource into waitForScreenSettled
+  const realBridge = new AdbBridge();
+  realBridge.getFocusedApp = async () => ({ packageName: pkg, activityName: 'Main' });
+  realBridge.dumpUiHierarchy = async (serial, opts) => {
+    opts?.onSnapshot?.({ serial, xml: uiaSameXml, timestamp: Date.now(), dumpSource: 'uiautomator_compressed' });
+    return uiaSameXml;
+  };
+  const settledCtx = await realBridge.readScreenContext('e2e-src', {
+    settle: true,
+    changedSince: inspectXml,
+    initialDumpSource: 'devgen_inspect',
+  });
+  assert.equal(settledCtx.transitionOccurred, false, 'source switch with identical elements must not report transition');
+
+  // 2. AbortSignal cancels autoFocus 300ms wait promptly
+  const abortAc = new AbortController();
+  const abortCtx = {
+    ...tapCtx,
+    touchEngine: {
+      tap: async () => {
+        abortAc.abort();
+        return { success: true, action: 'tap', durationMs: 10, target: { x: 100, y: 50 }, details: 'ok' };
+      },
+      clearFocusedInput: async () => 'none',
+      inputText: async () => { throw new Error('must not run after abort'); },
+    },
+  } as unknown as ServerContext;
+  await assert.rejects(
+    () => handleTouchTool(abortCtx, 'devgen_lite_dispatch_gesture', { action: 'text', x: 100, y: 50, text: 'hi' }, abortAc.signal),
+    /aborted/i
+  );
+
+  // 3. pinch invalidates settledFreshnessMap
+  const pinchInvalidated: string[] = [];
+  const pinchCtx = {
+    bridge: { resolveActiveSerial: async () => 'pinch-cache' },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: (s: string) => pinchInvalidated.push(s),
+    touchEngine: {
+      pinch: async () => ({
+        success: true,
+        action: 'pinch',
+        dispatchMode: 'dual_pointer_helper',
+        durationMs: 350,
+        finger1: { from: { x: 200, y: 200 }, to: { x: 100, y: 100 } },
+        finger2: { from: { x: 400, y: 400 }, to: { x: 500, y: 500 } },
+        details: 'ok',
+      }),
+    },
+    checkInteractionHealth: async () => '',
+  } as unknown as ServerContext;
+  await handleTouchTool(pinchCtx, 'devgen_lite_dispatch_gesture', { action: 'pinch', direction: 'out' });
+  assert.ok(pinchInvalidated.includes('pinch-cache'));
+
+  // 4. Omitted action with endX/endY routes as swipe; scroll with endX/endY does not inject direction: 'down'
+  let swipeCalls = 0;
+  let flickCalls = 0;
+  const routeCtx = {
+    bridge: { resolveActiveSerial: async () => 'route-dev' },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: () => {},
+    readInteractionSource: async () => undefined,
+    observeContactOutcome: async () => ({ settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null }),
+    checkInteractionHealth: async () => '',
+    touchEngine: {
+      swipe: async () => {
+        swipeCalls++;
+        return { success: true, action: 'swipe', durationMs: 200, target: { from: { x: 100, y: 900 }, to: { x: 100, y: 300 } }, details: 'ok' };
+      },
+      flick: async () => {
+        flickCalls++;
+        return { success: true, action: 'flick', durationMs: 85, target: { from: { x: 500, y: 800 }, to: { x: 500, y: 200 } }, details: 'ok' };
+      },
+    },
+  } as unknown as ServerContext;
+  await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { x: 100, y: 900, endX: 100, endY: 300, settle: false });
+  await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { action: 'scroll', x: 100, y: 900, endX: 100, endY: 300, settle: false });
+  assert.equal(swipeCalls, 2);
+  assert.equal(flickCalls, 0);
+
+  // Cardinal scroll_up with ignored durationMs surfaces concise note
+  const flickRes = await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { action: 'scroll_up', durationMs: 600, settle: false });
+  assert.match(flickRes?.content.find((c) => c.type === 'text')?.text ?? '', /ignores durationMs/);
+
+  // 5. tap with inspectFeedback: true does NOT run duplicate checkInteractionHealth alongside observeContactOutcome
+  let healthCalls = 0;
+  let observeCalls = 0;
+  const fbCtx = {
+    ...tapCtx,
+    motionTracker: {
+      tapWithFeedback: async () => ({
+        coordinate: { x: 100, y: 50 },
+        diffPercent: 2.5,
+        feedbackDetected: true,
+        latencyMs: 120,
+        postBase64: '',
+      }),
+    },
+    checkInteractionHealth: async () => { healthCalls++; return ''; },
+    observeContactOutcome: async () => {
+      observeCalls++;
+      return { settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null };
+    },
+  } as unknown as ServerContext;
+  await handleTouchTool(fbCtx, 'devgen_lite_dispatch_gesture', { action: 'tap', x: 100, y: 50, inspectFeedback: true });
+  assert.equal(observeCalls, 1);
+  assert.equal(healthCalls, 0);
+
+  // 6. input_text renders result.details once in content[0].text while keeping structuredContent.details
+  const inputDetail = 'Typed 5 chars in 42ms [Input observation: EXACT_MATCH]';
+  const inputCtx = {
+    bridge: { resolveActiveSerial: async () => 'txt-dedup' },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: () => {},
+    readInteractionSource: async () => undefined,
+    observeContactOutcome: async () => ({ settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null }),
+    checkInteractionHealth: async () => '',
+    touchEngine: {
+      inputText: async () => ({
+        success: true,
+        action: 'type',
+        pasteVerification: 'VERIFIED_EXACT',
+        durationMs: 42,
+        target: { length: 5, method: 'typed' },
+        details: inputDetail,
+      }),
+    },
+  } as unknown as ServerContext;
+  const txtRes = await handleTouchTool(inputCtx, 'devgen_lite_dispatch_gesture', { action: 'text', text: 'hello', settle: false });
+  const txtOut = txtRes?.content.find((c) => c.type === 'text')?.text ?? '';
+  assert.equal(txtOut.split(inputDetail).length - 1, 1, 'details must appear exactly once in content text');
+  assert.equal((txtRes?.structuredContent as { details?: string }).details, inputDetail);
+});
+
+test('TouchEngine rejects Error stdout on exit 0, clamps explicit durationMs: 0, and rejects NaN pinch angleDegrees', async () => {
+  const seenCmds: string[] = [];
+  const errBridge = {
+    resolveActiveSerial: async () => 'err-out',
+    getResolution: async () => ({ width: 1000, height: 1200 }),
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_serial: string, cmd: string) => {
+      seenCmds.push(cmd);
+      return 'Error: Invalid argument';
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(errBridge).tap(100, 100),
+    /Touch gesture failed: Error: Invalid argument/
+  );
+
+  // pressAndHold and swipe clamp explicit durationMs: 0 to min instead of jumping to default
+  const clampCmds: string[] = [];
+  const clampBridge = {
+    resolveActiveSerial: async () => 'clamp-0',
+    getResolution: async () => ({ width: 1000, height: 1200 }),
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_serial: string, cmd: string) => {
+      clampCmds.push(cmd);
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const engine = new TouchEngine(clampBridge, { defaultLongPressDurationMs: 600, defaultSwipeDurationMs: 400 });
+  await engine.pressAndHold(200, 200, 0);
+  await engine.swipe(100, 100, 100, 500, 0);
+  assert.match(clampCmds[0], /input swipe .* 350$/, 'durationMs: 0 on pressAndHold must clamp to min 350ms');
+  assert.doesNotMatch(clampCmds[1], / 400$/, 'durationMs: 0 on swipe must not fall back to defaultSwipeDurationMs');
+
+  // angleDegrees: NaN must throw instead of emitting NaN coords
+  assert.throws(
+    () => calculatePinchCoordinates({ x: 500, y: 500 }, 'out', { angleDegrees: Number.NaN }, { width: 1000, height: 1000 }),
+    /angleDegrees/
   );
 });
