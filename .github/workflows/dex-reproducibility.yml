@@ -14,6 +14,7 @@ on:
       - 'src/touch/clean-room-clip-dex.ts'
       - 'src/touch/clean-room-inspect-dex.ts'
       - 'src/touch/clean-room-pinch-dex.ts'
+      - 'src/touch/clean-room-slice-dex.ts'
       - '.github/workflows/dex-reproducibility.yml'
   push:
     branches: [main]
@@ -28,6 +29,7 @@ on:
       - 'src/touch/clean-room-clip-dex.ts'
       - 'src/touch/clean-room-inspect-dex.ts'
       - 'src/touch/clean-room-pinch-dex.ts'
+      - 'src/touch/clean-room-slice-dex.ts'
       - '.github/workflows/dex-reproducibility.yml'
   workflow_dispatch:
 
@@ -83,6 +85,7 @@ jobs:
           node android-helpers/build.mjs --helper DevGenClip --check-reproducible --out "$RUNNER_TEMP/devgen-clip.dex"
           node android-helpers/build.mjs --helper DevGenInspect --check-reproducible --out "$RUNNER_TEMP/devgen-inspect.dex"
           node android-helpers/build.mjs --helper DevGenPinch --check-reproducible --out "$RUNNER_TEMP/devgen-pinch.dex"
+          node android-helpers/build.mjs --helper DevGenSlice --check-reproducible --out "$RUNNER_TEMP/devgen-slice.dex"
 
       - name: Static bytecode policy scan (dexdump -d)
         run: |
@@ -113,6 +116,14 @@ jobs:
           fi
           echo "Static bytecode policy scan passed for DevGenPinch."
 
+          "$DEXDUMP" -d "$RUNNER_TEMP/devgen-slice.dex" > "$RUNNER_TEMP/devgen-slice.dump"
+          head -n 5 "$RUNNER_TEMP/devgen-slice.dump"
+          if grep -Eq "Ljava/net/|Ljava/lang/Runtime;\.exec|Ljava/lang/Process|Ldalvik/system/VMRuntime|printStackTrace|setHiddenApiExemptions|getPrimaryClip|setPrimaryClip" "$RUNNER_TEMP/devgen-slice.dump"; then
+            echo "ERROR: Prohibited API or behavior found in clean-room DevGenSlice bytecode!" >&2
+            exit 1
+          fi
+          echo "Static bytecode policy scan passed for DevGenSlice."
+
       - name: Generate DEX verification manifests and SHA-256 checksums
         env:
           TARGET_COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -123,6 +134,7 @@ jobs:
           cp "$RUNNER_TEMP/devgen-clip.dex" "$STAGE_DIR/devgen-clip.dex"
           cp "$RUNNER_TEMP/devgen-inspect.dex" "$STAGE_DIR/devgen-inspect.dex"
           cp "$RUNNER_TEMP/devgen-pinch.dex" "$STAGE_DIR/devgen-pinch.dex"
+          cp "$RUNNER_TEMP/devgen-slice.dex" "$STAGE_DIR/devgen-slice.dex"
           CHECKED_OUT_SHA="$(git rev-parse HEAD)"
           JDK_VERSION="$("$JAVA_HOME/bin/javac" -version 2>&1)"
           node -e '
@@ -136,6 +148,7 @@ jobs:
               { helper: "DevGenClip", file: "devgen-clip.dex", source: "android-helpers/src/devgen/DevGenClip.java" },
               { helper: "DevGenInspect", file: "devgen-inspect.dex", source: "android-helpers/src/devgen/DevGenInspect.java" },
               { helper: "DevGenPinch", file: "devgen-pinch.dex", source: "android-helpers/src/devgen/DevGenPinch.java" },
+              { helper: "DevGenSlice", file: "devgen-slice.dex", source: "android-helpers/src/devgen/DevGenSlice.java" },
             ];
             const checksumLines = [];
             const helpers = {};

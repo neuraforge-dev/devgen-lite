@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'android-helpers', 'dex-manifest.json');
-const HELPER_NAMES = ['DevGenClip', 'DevGenInspect', 'DevGenPinch'];
+const HELPER_NAMES = ['DevGenClip', 'DevGenInspect', 'DevGenPinch', 'DevGenSlice'];
 
 function resolveSdkRoot() {
   const envSdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
@@ -185,7 +185,7 @@ function main() {
   if (helperFlagIdx !== -1) {
     const candidate = argv[helperFlagIdx + 1];
     if (!candidate || candidate.startsWith('--')) {
-      throw new Error('Missing helper name after --helper. Expected one of: DevGenClip, DevGenInspect, DevGenPinch, all.');
+      throw new Error(`Missing helper name after --helper. Expected one of: ${HELPER_NAMES.join(', ')}, all.`);
     }
     if (candidate !== 'all' && !HELPER_NAMES.includes(candidate)) {
       throw new Error(`Unknown helper "${candidate}". Expected one of: ${HELPER_NAMES.join(', ')}, all.`);

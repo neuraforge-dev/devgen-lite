@@ -1426,3 +1426,42 @@ test('DevGenPinch deadline-based pacing simulation handles fast/slow/very-slow I
   assert.equal(rejected.canceled.pointerCount, 2);
   assert.deepEqual(rejected.canceled.coords, rejected.moves.at(-1).coords);
 });
+
+test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and static source invariants', () => {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  const slice = manifest.helpers.DevGenSlice;
+  assert.ok(slice, 'dex-manifest.json must register DevGenSlice');
+  assert.equal(slice.source, 'android-helpers/src/devgen/DevGenSlice.java');
+  assert.equal(slice.tsWrapper, 'src/touch/clean-room-slice-dex.ts');
+  assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
+  assert.equal(slice.activeTarget, 'cleanRoom');
+  assert.equal(slice.cleanRoom.dexVersion, '038');
+  assert.equal(slice.cleanRoom.byteSize, 10096);
+  assert.match(slice.cleanRoom.sha256, /^[0-9a-f]{64}$/);
+
+  const verifyResults = verifyEmbeddedDexManifest();
+  const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
+  assert.deepEqual(sliceResult, {
+    name: 'DevGenSlice',
+    target: 'cleanRoom',
+    status: 'verified',
+    dexVersion: '038',
+    byteSize: slice.cleanRoom.byteSize,
+    sha256: slice.cleanRoom.sha256,
+  });
+
+  const buildMjs = fs.readFileSync(path.join(ROOT, 'android-helpers', 'build.mjs'), 'utf8');
+  assert.match(buildMjs, /'DevGenSlice'/, 'android-helpers/build.mjs must register DevGenSlice in HELPER_NAMES');
+
+  const javaSrc = fs.readFileSync(path.join(ROOT, slice.source), 'utf8');
+  const javaCodeOnly = javaSrc
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\r\n]*/g, '');
+  assert.match(javaCodeOnly, /package\s+devgen;/);
+  assert.match(javaCodeOnly, /public\s+final\s+class\s+DevGenSlice\b/);
+  assert.match(javaCodeOnly, /public\s+static\s+void\s+main\s*\(\s*String\[\]\s+args\s*\)/);
+  assert.match(javaCodeOnly, /MediaDataSource/);
+  assert.match(javaCodeOnly, /MediaMetadataRetriever/);
+  assert.match(javaCodeOnly, /OPTION_CLOSEST_SYNC/);
+  assert.doesNotMatch(javaCodeOnly, /printStackTrace|java\.net\.|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|VMRuntime|setHiddenApiExemptions/);
+});
