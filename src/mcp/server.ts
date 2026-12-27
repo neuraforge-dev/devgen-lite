@@ -32,6 +32,7 @@ import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import { MotionPhysicsEngine } from '../vision/motion-physics-engine.js';
 import { FrictionLogger } from './friction-logger.js';
 import type { ScreenContext, HierarchySnapshot } from '../types/device.js';
+import type { CachedScreenVisual } from '../types/vision.js';
 
 function readPackageVersion(): string {
   const manifestUrl = new URL('../../package.json', import.meta.url);
@@ -166,7 +167,7 @@ export class DevGenLiteMcpServer implements ServerContext {
   public launchSpeedometer: LaunchSpeedometer;
   public motionTracker: MotionTracker;
   public motionPhysicsEngine: MotionPhysicsEngine;
-  public lastScreenVisualHash: Map<string, { hash: string; timestamp: number }> = new Map();
+  public lastScreenVisualHash: Map<string, CachedScreenVisual> = new Map();
   public settledFreshnessMap: Map<string, { context: ScreenContext; timestamp: number }> = new Map();
   private deviceQueues: Map<string, Promise<unknown>> = new Map();
   static readonly FRESHNESS_WINDOW_MS = 1500;

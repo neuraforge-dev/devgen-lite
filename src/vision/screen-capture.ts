@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { AdbBridge } from '../device/adb-bridge.js';
 import type { CapturedFrame, CaptureOptions, RegionCaptureOptions, CroppedFrame, DownscaleOptions } from '../types/vision.js';
 import { PNG } from 'pngjs';
@@ -138,11 +139,30 @@ export class ScreenCaptureService {
     if (width === 0 || height === 0) {
       throw new Error(`Captured stream contains invalid zero display dimensions (${width}x${height}).`);
     }
+    const rawHash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+    const orientation = width >= height ? 'landscape' : 'portrait';
+    if (options.rawHashMatch !== undefined && rawHash === options.rawHashMatch) {
+      return {
+        buffer,
+        base64: '',
+        rawHash,
+        shortCircuited: true,
+        width,
+        height,
+        scale: 1.0,
+        orientation,
+        aspectRatio: Number((width / height).toFixed(2)),
+        byteLength: buffer.length,
+        latencyMs,
+        timestamp: Date.now(),
+        captureStartedAt,
+        captureCompletedAt,
+      };
+    }
     const sourcePng = decodePng(buffer);
     if (!sourcePng) {
       throw new Error('Captured PNG could not be decoded; image evidence is unavailable.');
     }
-    const orientation = width >= height ? 'landscape' : 'portrait';
 
     let finalBuffer = buffer;
     let finalWidth = width;
@@ -189,6 +209,7 @@ export class ScreenCaptureService {
       timestamp: Date.now(),
       captureStartedAt,
       captureCompletedAt,
+      rawHash,
       ...(isBlank !== undefined ? { isBlank } : {}),
     };
 

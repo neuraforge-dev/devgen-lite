@@ -6,6 +6,7 @@ import type { LaunchSpeedometer } from '../../benchmark/launch-speedometer.js';
 import type { MotionTracker } from '../../vision/motion-tracker.js';
 import type { MotionPhysicsEngine } from '../../vision/motion-physics-engine.js';
 import type { ScreenContext, HierarchySnapshot, SettleEvidence } from '../../types/device.js';
+import type { CachedScreenVisual } from '../../types/vision.js';
 import type { AnomalyAlert } from '../../types/observation.js';
 import { formatWindowTelemetry } from '../../device/adb-bridge.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
@@ -57,7 +58,7 @@ export interface ServerContext {
   launchSpeedometer: LaunchSpeedometer;
   motionTracker: MotionTracker;
   motionPhysicsEngine: MotionPhysicsEngine;
-  lastScreenVisualHash: Map<string, { hash: string; timestamp: number }>;
+  lastScreenVisualHash: Map<string, CachedScreenVisual>;
   settledFreshnessMap: Map<string, { context: ScreenContext; timestamp: number }>;
   resolveTargetPackage(explicitPackage: unknown): string | undefined;
   recordSettledFreshness(serial: string, context: ScreenContext): void;

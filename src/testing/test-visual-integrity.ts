@@ -813,3 +813,131 @@ test('capture_screen regional crop returns clamped region, screen dimensions, is
   assert.doesNotMatch(litCropText, /Blank\/black frame detected/);
 });
 
+test('capture_screen pre-decode raw hash short-circuits decode/resize/blank-scan and respects force and scale changes', async () => {
+  const black = blackFrameBuffer(120, 120);
+  let rawLatency = 11;
+  const bridge = {
+    resolveActiveSerial: async () => 'predecode-fixture',
+    captureRawFrame: async () => ({ buffer: black, latencyMs: rawLatency }),
+    getFocusedApp: async () => ({ packageName: 'com.example.audit', activityName: 'Main' }),
+  } as unknown as AdbBridge;
+  const ctx = {
+    bridge,
+    captureService: new ScreenCaptureService(bridge),
+    resolveTargetPackage: () => 'com.example.audit',
+    lastScreenVisualHash: new Map(),
+  } as unknown as ServerContext;
+
+  const origRead = PNG.sync.read;
+  const origWrite = PNG.sync.write;
+  const origDownscale = ScreenCaptureService.downscaleBuffer;
+  const origIsBlank = ScreenCaptureService.isBufferBlank;
+
+  let readCalls = 0;
+  let writeCalls = 0;
+  let downscaleCalls = 0;
+  let blankCalls = 0;
+  const resetCounters = () => {
+    readCalls = 0;
+    writeCalls = 0;
+    downscaleCalls = 0;
+    blankCalls = 0;
+  };
+
+  PNG.sync.read = ((...args: Parameters<typeof PNG.sync.read>) => {
+    readCalls++;
+    return origRead(...args);
+  }) as typeof PNG.sync.read;
+  PNG.sync.write = ((...args: Parameters<typeof PNG.sync.write>) => {
+    writeCalls++;
+    return origWrite(...args);
+  }) as typeof PNG.sync.write;
+  ScreenCaptureService.downscaleBuffer = (...args: Parameters<typeof ScreenCaptureService.downscaleBuffer>) => {
+    downscaleCalls++;
+    return origDownscale(...args);
+  };
+  ScreenCaptureService.isBufferBlank = (...args: Parameters<typeof ScreenCaptureService.isBufferBlank>) => {
+    blankCalls++;
+    return origIsBlank(...args);
+  };
+
+  try {
+    // 1. Cold capture executes full decode and blank scan
+    resetCounters();
+    const first = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {});
+    assert.ok(first);
+    const sc1 = first.structuredContent as Record<string, unknown>;
+    assert.equal(sc1.isIdentical, false);
+    assert.equal(sc1.isBlank, true);
+    assert.equal(sc1.latencyMs, 11);
+    assert.equal(readCalls, 1);
+    assert.equal(blankCalls, 1);
+    assert.ok(first.content.some(item => item.type === 'image'));
+
+    // 2. Identical raw PNG with same effective scale short-circuits BEFORE decode/downscale/blank-scan/write
+    await new Promise(resolve => setTimeout(resolve, 5));
+    rawLatency = 29;
+    resetCounters();
+    const second = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {});
+    assert.ok(second);
+    const sc2 = second.structuredContent as Record<string, unknown>;
+    assert.equal(sc2.isIdentical, true);
+    assert.equal(sc2.visualHash, sc1.visualHash);
+    assert.equal(sc2.isBlank, true);
+    assert.equal(sc2.byteLength, sc1.byteLength);
+    assert.equal(sc2.latencyMs, 29);
+    assert.ok((sc2.capturedAt as number) > (sc1.capturedAt as number));
+    assert.equal(readCalls, 0, 'Pre-decode short-circuit must skip PNG.sync.read');
+    assert.equal(writeCalls, 0, 'Pre-decode short-circuit must skip PNG.sync.write');
+    assert.equal(downscaleCalls, 0, 'Pre-decode short-circuit must skip downscaleBuffer');
+    assert.equal(blankCalls, 0, 'Pre-decode short-circuit must skip isBufferBlank');
+    assert.equal(second.content.filter(item => item.type === 'image').length, 0);
+    assert.match(second.content.map(item => item.text ?? '').join('\n'), /Blank\/black frame detected.*FLAG_SECURE/);
+
+    // 3. force: true bypasses pre-decode short-circuit and returns full image payload
+    rawLatency = 17;
+    resetCounters();
+    const forced = await handleVisionTool(ctx, 'devgen_lite_capture_screen', { force: true });
+    assert.ok(forced);
+    const scForced = forced.structuredContent as Record<string, unknown>;
+    assert.equal(scForced.isIdentical, false);
+    assert.equal(scForced.isBlank, true);
+    assert.equal(scForced.latencyMs, 17);
+    assert.equal(readCalls, 1);
+    assert.equal(blankCalls, 1);
+    assert.equal(forced.content.filter(item => item.type === 'image').length, 1);
+
+    // 4. Changing scale does NOT falsely short-circuit
+    resetCounters();
+    const rescaled = await handleVisionTool(ctx, 'devgen_lite_capture_screen', { scale: 0.5 });
+    assert.ok(rescaled);
+    const scScaled = rescaled.structuredContent as Record<string, unknown>;
+    assert.equal(scScaled.isIdentical, false);
+    assert.equal(scScaled.width, 60);
+    assert.equal(scScaled.height, 60);
+    assert.equal(readCalls, 1);
+    assert.equal(downscaleCalls, 1);
+    assert.equal(writeCalls, 1);
+    assert.equal(blankCalls, 1);
+    assert.equal(rescaled.content.filter(item => item.type === 'image').length, 1);
+
+    // 5. Changing maxDimension also does NOT falsely short-circuit
+    resetCounters();
+    const maxDim = await handleVisionTool(ctx, 'devgen_lite_capture_screen', { maxDimension: 40 });
+    assert.ok(maxDim);
+    const scMaxDim = maxDim.structuredContent as Record<string, unknown>;
+    assert.equal(scMaxDim.isIdentical, false);
+    assert.equal(scMaxDim.width, 40);
+    assert.equal(scMaxDim.height, 40);
+    assert.equal(readCalls, 1);
+    assert.equal(downscaleCalls, 1);
+    assert.equal(writeCalls, 1);
+    assert.equal(blankCalls, 1);
+  } finally {
+    PNG.sync.read = origRead;
+    PNG.sync.write = origWrite;
+    ScreenCaptureService.downscaleBuffer = origDownscale;
+    ScreenCaptureService.isBufferBlank = origIsBlank;
+  }
+});
+

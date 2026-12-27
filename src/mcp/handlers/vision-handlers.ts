@@ -133,29 +133,60 @@ export async function handleVisionTool(
               throw new Error(`maxDimension parameter must be positive (received ${maxDimension}).`);
             }
 
+            const scaleKey = `scale:${scale ?? 'none'}|max:${effectiveMaxDimension ?? 'none'}`;
+            const cachedVisual = ctx.lastScreenVisualHash.get(serial);
+            const rawHashMatch = !force && cachedVisual?.rawHash && cachedVisual.scaleKey === scaleKey
+              ? cachedVisual.rawHash
+              : undefined;
+
             const [frame, focused] = await Promise.all([
-              ctx.captureService.captureFrame({ serial, scale, maxDimension: effectiveMaxDimension, checkBlank: true }),
+              ctx.captureService.captureFrame({
+                serial,
+                scale,
+                maxDimension: effectiveMaxDimension,
+                checkBlank: true,
+                ...(rawHashMatch !== undefined ? { rawHashMatch } : {}),
+              }),
               ctx.bridge.getFocusedApp(serial).catch(() => ({ packageName: '', activityName: '' })),
             ]);
 
-            const isBlank = Boolean(frame.isBlank);
             const telemetry = formatWindowTelemetry(focused, targetPackage);
             const headerText = telemetry.driftNotice
               ? `${telemetry.header}\n${telemetry.driftNotice}`
               : telemetry.header;
 
-            // 🛡️ Server-Side Visual Deduplication & Throttling
-            const frameHash = crypto.createHash('sha256').update(frame.buffer).digest('hex').slice(0, 16);
-            const cachedVisual = ctx.lastScreenVisualHash.get(serial);
-            const isIdentical = cachedVisual && cachedVisual.hash === frameHash;
+            // 🛡️ Server-Side Visual Deduplication & Pre-Decode Raw-Hash Short-Circuit
+            const preDecodedMatch = frame.shortCircuited === true && cachedVisual !== undefined;
+            const frameHash = preDecodedMatch
+              ? cachedVisual.hash
+              : crypto.createHash('sha256').update(frame.buffer).digest('hex').slice(0, 16);
+            const isBlank = preDecodedMatch
+              ? Boolean(cachedVisual.isBlank)
+              : Boolean(frame.isBlank);
+            const byteLength = preDecodedMatch && cachedVisual.byteLength !== undefined
+              ? cachedVisual.byteLength
+              : frame.byteLength;
+            const isIdentical = preDecodedMatch || (cachedVisual !== undefined && cachedVisual.hash === frameHash);
 
             if (isIdentical && !force) {
+              if (!preDecodedMatch && frame.rawHash) {
+                ctx.lastScreenVisualHash.set(serial, {
+                  hash: frameHash,
+                  timestamp: Date.now(),
+                  rawHash: frame.rawHash,
+                  scaleKey,
+                  isBlank,
+                  width: frame.width,
+                  height: frame.height,
+                  byteLength: frame.byteLength,
+                });
+              }
               const payload = {
                 isIdentical: true,
                 visualHash: frameHash,
                 latencyMs: frame.latencyMs,
                 capturedAt: frame.timestamp,
-                byteLength: frame.byteLength,
+                byteLength,
                 isBlank,
                 activeWindow: focused,
                 isDrift: telemetry.isDrift,
@@ -182,7 +213,16 @@ export async function handleVisionTool(
               };
             }
 
-            ctx.lastScreenVisualHash.set(serial, { hash: frameHash, timestamp: Date.now() });
+            ctx.lastScreenVisualHash.set(serial, {
+              hash: frameHash,
+              timestamp: Date.now(),
+              rawHash: frame.rawHash,
+              scaleKey,
+              isBlank,
+              width: frame.width,
+              height: frame.height,
+              byteLength: frame.byteLength,
+            });
 
             let downscaleNotice = '';
             if (frame.scale < 1.0 && frame.originalWidth !== undefined && frame.originalHeight !== undefined) {
