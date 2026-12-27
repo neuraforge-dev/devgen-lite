@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-27
+
+### Changed
+- Reconciled `DevGenPinch` status in `README.md` and `ARCHITECTURE.md` and centralized DEX metadata (byte sizes, SHA-256 digests, and CI provenance) in `android-helpers/dex-manifest.json` (`7673d48`).
+- Removed `PROGRESS.md` and cleaned up stale references in `AGENTS.md`, `CONTRIBUTING.md`, and `src/touch/pinch-helper.ts` (`7673d48`).
+- Converted `FrictionLogger` to stateless `stderr`-only JSON diagnostics (zero disk I/O; removed `.devgen/logs/friction.jsonl`, `DEVGEN_FRICTION_LOG_DIR`, and `DEVGEN_FRICTION_LOG_PACKAGES`) while preserving all redaction and pseudonymization invariants (`7673d48`).
+- Bumped `package.json` and `package-lock.json` to `1.0.5` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
 ## [1.0.4] - 2026-12-27
 
 ### Changed
