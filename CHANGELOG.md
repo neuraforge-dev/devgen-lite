@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-27
+
+### Changed
+- Added GitHub Actions OIDC npm Trusted Publishing workflow (`.github/workflows/publish.yml`) supporting `v*` tag pushes and manual `workflow_dispatch` with strict semver/commit verification, least-privilege permissions (`contents: read`, `id-token: write`), `npm >= 11.5.1` enforcement, duplicate-version checks, and automatic provenance without npm tokens (`376d2b3`).
+- Bumped `package.json` and `package-lock.json` to `1.0.3` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Normalized `package.json` `bin.devgen-lite` from `"./dist/mcp/index.js"` to `"dist/mcp/index.js"` (matching `package-lock.json` and eliminating the npm 12 publish normalization warning).
+
 ## [1.0.2] - 2026-12-27
 
 ### Added
