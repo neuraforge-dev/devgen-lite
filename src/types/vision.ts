@@ -241,27 +241,10 @@ export interface ScrollHorizonResult {
   containers: ScrollHorizonContainer[];
 }
 
-export type MotionCurveType =
-  | 'SPRING'
-  | 'EASE_OUT'
-  | 'EASE_IN_OUT'
-  | 'EASE_IN'
-  | 'BOUNCE'
-  | 'LINEAR'
-  | 'INSTANT';
-
 export interface MotionSamplePoint {
   timestampMs: number;
-  progress: number;
   /** Percentage of changed pixels relative to the baseline frame, not displacement in pixels; absent when unavailable. */
   pixelDeviation?: number;
-}
-
-export interface CubicBezierSpec {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
 }
 
 /** Host-side collection evidence; no device render timestamps or physical displacement are measured. */
@@ -282,33 +265,20 @@ export interface MotionTemporalEvidence {
     rawCaptureCompletedOffsetMs?: number;
   }>;
   pixelDifferences: Array<{ captureIndex: number; changedPixelPercent: number }>;
-  progressNormalization: 'OBSERVED_PEAK' | 'LAST_FRAME_DIFFERENCE';
-  classification: 'INFERRED_PRESET' | 'INDETERMINATE' | 'NO_CHANGE_SAMPLED';
+  classification: 'CHANGE_SAMPLED' | 'NO_CHANGE_SAMPLED';
   settledState: 'NOT_VERIFIED';
   limitations: string[];
 }
 
 export interface MotionPhysicsProfile {
-  curveType: MotionCurveType;
+  /** Observed host wall-clock duration from sampling start to final capture in ms. */
   durationMs: number;
-  /**
-   * Confidence in the classification, 0-1, derived from measurement evidence rather than asserted:
-   * the number of intermediate frames sampled, and how far the measurement sat from the boundary of
-   * the curve type it matched, as a fraction of that type's own evidence reference. Every curve type
-   * is read on this one scale, so a value approaching 1 means the pacing sat well clear of the
-   * neighbouring classification, while a value near 0.45 means it was measured at that boundary.
-   */
-  confidence: number;
-  /** Number of intermediate frames actually compared inside the sampling window */
+  /** Number of intermediate frames actually compared inside the sampling window. */
   sampledFrames: number;
   /** Applied scheduling window after clamping; capture latency can extend the actual observation. */
   sampleWindowMs: number;
-  /** Element that was actually interacted with, as reported by the live UI hierarchy (absent when no action was requested) */
+  /** Element that was actually interacted with, as reported by the live UI hierarchy (absent when no action was requested). */
   interactionTarget?: string;
-  overshootPercent: number;
-  dampingRatio?: number;
-  stiffness?: number;
-  cubicBezier?: CubicBezierSpec;
   samplePoints: MotionSamplePoint[];
   summary: string;
   /** Absent for legacy profiles; absence must not establish capture timing or settling. */

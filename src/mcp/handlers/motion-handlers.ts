@@ -86,7 +86,7 @@ export async function handleMotionTool(
       });
 
       const samplePointsSummary = profile.samplePoints.map(
-        (p) => `  • ${p.timestampMs}ms: Progress ${(p.progress * 100).toFixed(1)}% (Changed pixels: ${p.pixelDeviation === undefined ? 'unavailable' : `${p.pixelDeviation}%`})`
+        (p) => `  • ${p.timestampMs}ms: Changed pixels: ${p.pixelDeviation === undefined ? 'unavailable' : `${p.pixelDeviation}%`}`
       );
 
       const frameLabel = `${profile.sampledFrames} sampled frame${profile.sampledFrames === 1 ? '' : 's'}`;
@@ -97,21 +97,18 @@ export async function handleMotionTool(
       const windowDetail = elapsedMs !== undefined
         ? `requested ${requestedMs}ms, applied ${appliedMs}ms, actual elapsed ${elapsedMs}ms`
         : `requested ${requestedMs}ms, applied ${appliedMs}ms`;
-      const confidenceSummary = profile.sampledFrames < 2
-        ? `Confidence: 0% (insufficient temporal evidence: ${frameLabel}; ${windowDetail})`
-        : `Confidence: ${(profile.confidence * 100).toFixed(0)}% derived from ${frameLabel} (${windowDetail})`;
+      const samplingSummary = `Sampling: ${frameLabel} (${windowDetail}; settledState: NOT_VERIFIED)`;
 
       const payload = {
         profile,
         evidenceBoundary: CLONING_EVIDENCE_BOUNDARIES.motion,
         screenAssociation: 'unverified; capture-window screen provenance is unavailable.',
-        confidenceSummary,
         samplePointsSummary,
       };
 
       const lines: string[] = [
-        `⚡ **Motion Physics:** ${profile.summary}`,
-        `• ${confidenceSummary}`,
+        `⚡ **Motion Timeline:** ${profile.summary}`,
+        `• ${samplingSummary}`,
         `• Screen Association: unverified; capture-window screen provenance is unavailable.`,
         `• Sample Points:`,
         ...samplePointsSummary,

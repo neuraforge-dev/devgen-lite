@@ -357,7 +357,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_extract_motion_physics',
-            description: 'Sample framebuffer differences around an optional interaction and classify inferred pacing against curve and spring presets. Returns structured profile with host capture/gesture timeline, raw pixel differences, requested/applied windows and observed duration. Sampling starts after gesture completion; last frame is not verified settled. Indeterminate traces identify compatibility placeholders. Returns classifier confidence and an overshoot-derived damping estimate; pixel-change progress does not recover physical displacement or the original animation parameters.',
+            description: 'Sample raw framebuffer pixel-diff percentages and host wall-clock timestamps around an optional interaction. Returns host capture/gesture timeline, raw pixel differences, requested/applied scheduling windows, and observed elapsed duration. Sampling starts after gesture completion; capture latency can extend observation beyond the requested window, and the last frame is not verified settled. Pixel-change percentages do not recover physical displacement or original animation parameters.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
