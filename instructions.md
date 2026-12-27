@@ -15,10 +15,14 @@ Structural text responses avoid image payloads but still consume text tokens; la
    - Text Input: Android input text treats "%s" as a space. Non-ASCII characters (e.g. Indic/Unicode/Emoji) route via clipboard injection.
 3. **Screen Settling & Temporal Sampling (devgen_lite_wait_for_change / devgen_lite_capture_motion_reel):**
    - Wait for screen settling after actions; text tokens and live device-read latency remain.
-   - Motion reels contain three timestamped frames, not 60fps video. Stage labels do not verify transition phases, settled state or smoothness.
+   - `mode: "burst"` (default) captures a `screencap` sequence (`frameCount` 2–8, default `3`, `maxDimension: 1024`, single-pass scale, consecutive duplicate omission); `effectiveFps` is `null` (`not measured`) when timestamps do not advance.
+   - `mode: "high_fps"` records hardware 60fps video via `screenrecord` and slices it on-device with clean-room `DevGenSlice` into a single Contact Sheet PNG (1 image token; `tileMaxDim` 120–720, optional `crop`). Treat `videoDurationMs === 0` factually as zero recorded duration (typically a static screen; tiles may reflect the same frame at `0ms`).
+   - Optional `triggerAction` (`tap` | `swipe` | `key`) and `triggerDelayMs` fire after frame `#0` (`burst`) or during active `screenrecord` (`high_fps`). Returned `triggerResult.offsetMs` and `latencyMs` carry `timingSource: "host_adb_dispatch"` (host-side ADB dispatch timing, distinct from on-device MP4 `requestedMs`).
+   - Stage labels do not verify transition phases, settled state or smoothness.
 4. **Selective Vision Escalation (devgen_lite_capture_screen):**
    - Use devgen_lite_capture_screen for full-screen visual evidence. Deliberate crops are optional; image token costs depend on the client and model.
    - A capture that states no resolution is capped at 1440 px on the long edge; passing scale (including scale: 1 for native resolution) or maxDimension states the resolution explicitly.
+   - Treat `isBlank: true` factually across `capture_screen` and `capture_motion_reel` (near-black/uniform pixels, display off, or `FLAG_SECURE`); never speculate about hidden UI content.
 
 ## 3. Dark Cockpit Telemetry
 - NOMINAL means implemented checks reported no deviations; coverage is incomplete. Missing measurements are not evidence of health or compliance.

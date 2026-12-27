@@ -334,7 +334,13 @@ export class MotionTracker {
         if (triggerDelayMs > 0) {
           await new Promise((r) => setTimeout(r, triggerDelayMs));
         }
-        triggerResult = await executeMotionTrigger(this.bridge, serial, options.triggerAction, firstTimestampMs);
+        triggerResult = await executeMotionTrigger(
+          this.bridge,
+          serial,
+          options.triggerAction,
+          firstTimestampMs,
+          'frame_0_timestamp'
+        );
       }
 
       if (i < frameCount - 1) {
@@ -350,7 +356,7 @@ export class MotionTracker {
     const spanMs = lastTimestampMs - firstTimestampMs;
     const effectiveFps = spanMs > 0
       ? Number(((keyframes.length - 1) / (spanMs / 1000)).toFixed(2))
-      : 0;
+      : null;
 
     return {
       frameCount,

@@ -44,12 +44,26 @@ export async function handleTelemetryTool(
               ...(launchResult ? { launchSpeed: launchResult } : {}),
             };
 
+            const memoryText = telemetry.ramMb !== undefined ? `${telemetry.ramMb} MB RAM` : 'not measured';
+            const cpuText = telemetry.cpuPercent !== undefined ? `${telemetry.cpuPercent}% load` : 'not measured';
+            let renderingText: string;
+            if (telemetry.jankPercent !== undefined && telemetry.jankyFrames !== undefined && telemetry.totalFrames !== undefined) {
+              renderingText = `${telemetry.jankPercent}% jank (${telemetry.jankyFrames}/${telemetry.totalFrames} frames)`;
+            } else if (telemetry.totalFrames !== undefined || telemetry.jankyFrames !== undefined) {
+              const jankyText = telemetry.jankyFrames !== undefined ? String(telemetry.jankyFrames) : 'not measured';
+              const totalText = telemetry.totalFrames !== undefined ? String(telemetry.totalFrames) : 'not measured';
+              const jankPctText = telemetry.jankPercent !== undefined ? `${telemetry.jankPercent}%` : 'not measured';
+              renderingText = `jank ${jankPctText} (janky frames: ${jankyText}, total frames: ${totalText})`;
+            } else {
+              renderingText = 'not measured';
+            }
+
             const lines: string[] = [
               `📊 **Hardware Telemetry:** \`${telemetry.packageName}${telemetry.activityName ? `/${telemetry.activityName}` : ''}\``,
               `• 📱 Device: ${telemetry.deviceModel || 'Unknown Device'}`,
-              `• 💾 Memory: ${telemetry.ramMb} MB RAM`,
-              `• ⚡ CPU: ${telemetry.cpuPercent}% load`,
-              `• 🎞️ Rendering: ${telemetry.jankPercent}% jank (${telemetry.jankyFrames}/${telemetry.totalFrames} frames)`,
+              `• 💾 Memory: ${memoryText}`,
+              `• ⚡ CPU: ${cpuText}`,
+              `• 🎞️ Rendering: ${renderingText}`,
             ];
 
             if (telemetry.warnings && telemetry.warnings.length > 0) {

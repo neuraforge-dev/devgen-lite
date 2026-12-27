@@ -6,6 +6,7 @@ import { UiNodeFinder } from '../touch/ui-node-finder.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import type { AdbBridge } from '../device/adb-bridge.js';
 import { handleTelemetryTool } from '../mcp/handlers/telemetry-handlers.js';
+import { TelemetryService } from '../device/telemetry-service.js';
 import { describeContactSettle, describePostObservation, settlePayloadFields } from '../mcp/handlers/handler-context.js';
 import type { ContactObservation, ServerContext } from '../mcp/handlers/handler-context.js';
 import type { ScreenContext } from '../types/device.js';
@@ -321,6 +322,99 @@ test('launch iteration requests reach the benchmark engine unclamped', async () 
     targetPackage: 'com.example.telemetry', measureLaunchSpeed: true, iterations: 9,
   });
   assert.equal(requested, 9, 'The benchmark owns the accepted range, so the handler must not clamp it');
+});
+
+test('handleTelemetryTool renders not measured instead of undefined while preserving valid zero metrics', async () => {
+  const ctxMissing = {
+    bridge: { resolveActiveSerial: async () => 'tel-missing' },
+    resolveTargetPackage: () => 'com.example.telemetry',
+    telemetryService: {
+      collectTelemetry: async () => ({
+        packageName: 'com.example.telemetry',
+        activityName: 'MainActivity',
+        deviceModel: 'TestModel',
+        ramMb: undefined,
+        cpuPercent: undefined,
+        totalFrames: undefined,
+        jankyFrames: undefined,
+        jankPercent: undefined,
+        warnings: ['meminfo failed', 'cpuinfo reported no CPU line', 'gfxinfo reported no frame counters'],
+        timestamp: Date.now(),
+      }),
+    },
+  } as unknown as ServerContext;
+
+  const missingRes = await handleTelemetryTool(ctxMissing, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.telemetry',
+  });
+  assert.ok(missingRes);
+  const missingText = missingRes.content.map(c => c.text ?? '').join('\n');
+  assert.doesNotMatch(missingText, /\bundefined\b/);
+  assert.match(missingText, /Memory: not measured/);
+  assert.match(missingText, /CPU: not measured/);
+  assert.match(missingText, /Rendering: not measured/);
+  assert.match(missingText, /Warnings: meminfo failed; cpuinfo reported no CPU line; gfxinfo reported no frame counters/);
+
+  const ctxZero = {
+    bridge: { resolveActiveSerial: async () => 'tel-zero' },
+    resolveTargetPackage: () => 'com.example.telemetry',
+    telemetryService: {
+      collectTelemetry: async () => ({
+        packageName: 'com.example.telemetry',
+        activityName: 'MainActivity',
+        deviceModel: 'TestModel',
+        ramMb: 256,
+        cpuPercent: 0,
+        totalFrames: 120,
+        jankyFrames: 0,
+        jankPercent: 0,
+        warnings: [],
+        timestamp: Date.now(),
+      }),
+    },
+  } as unknown as ServerContext;
+
+  const zeroRes = await handleTelemetryTool(ctxZero, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.telemetry',
+  });
+  assert.ok(zeroRes);
+  const zeroText = zeroRes.content.map(c => c.text ?? '').join('\n');
+  assert.match(zeroText, /Memory: 256 MB RAM/);
+  assert.match(zeroText, /CPU: 0% load/);
+  assert.match(zeroText, /Rendering: 0% jank \(0\/120 frames\)/);
+});
+
+test('TelemetryService records warning when gfxinfo reports 0 total frames rendered', async () => {
+  const bridge = {
+    resolveActiveSerial: async () => 'tel-zero-frames',
+    getFocusedApp: async () => ({ packageName: 'com.example.telemetry', activityName: 'Main', pid: 4242 }),
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.startsWith('dumpsys meminfo')) return 'TOTAL PSS: 102400';
+      if (cmd === 'dumpsys cpuinfo') return '  0.0% 4242/com.example.telemetry: 0% user';
+      if (cmd.startsWith('dumpsys gfxinfo')) return 'Total frames rendered: 0\nJanky frames: 0';
+      return '';
+    },
+    getDeviceName: async () => 'TestModel',
+  } as unknown as import('../device/adb-bridge.js').AdbBridge;
+
+  const result = await new TelemetryService(bridge).collectTelemetry('com.example.telemetry');
+  assert.ok(result);
+  assert.equal(result.totalFrames, 0);
+  assert.equal(result.jankyFrames, 0);
+  assert.equal(result.jankPercent, undefined);
+  assert.ok(result.warnings.some(w => /0 total frames rendered.*jank percentage is not measured/i.test(w)));
+
+  const ctx = {
+    bridge: { resolveActiveSerial: async () => 'tel-zero-frames' },
+    resolveTargetPackage: () => 'com.example.telemetry',
+    telemetryService: { collectTelemetry: async () => result },
+  } as unknown as ServerContext;
+  const toolRes = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.telemetry',
+  });
+  const text = toolRes?.content.map(c => c.text ?? '').join('\n') ?? '';
+  assert.doesNotMatch(text, /\bundefined\b/);
+  assert.match(text, /jank not measured \(janky frames: 0, total frames: 0\)/);
 });
 
 test('handleTouchTool devgen_dispatch_gesture action text auto-focuses target when coordinates or selectors are passed', async () => {
