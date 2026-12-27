@@ -64,7 +64,7 @@
       "source": "android-helpers/src/devgen/DevGenPinch.java",
       "tsWrapper": "src/touch/pinch-helper.ts",
       "base64Constant": "DEVGEN_LITE_PINCH_DEX_BASE64",
-      "activeTarget": "legacyEmbedded",
+      "activeTarget": "cleanRoom",
       "legacyEmbedded": {
         "status": "pinned_legacy_no_source",
         "dexVersion": "035",
@@ -79,7 +79,7 @@
         "usesHiddenApiExemptions": false
       },
       "cleanRoom": {
-        "status": "ci_reproducible_device_verified_inactive",
+        "status": "promoted_android14_api34",
         "tsWrapper": "src/touch/clean-room-pinch-dex.ts",
         "base64Constant": "CLEAN_ROOM_PINCH_DEX_BASE64",
         "dexVersion": "038",
@@ -91,6 +91,8 @@
         "commitSha": "2dc030bb724d68ca91db9c56ed17b3b02d4b988a",
         "postMergeWorkflowRunId": "52077047045",
         "postMergeCommitSha": "fe908e52c50f19e79ebff837cb040b342c9b547d",
+        "postPr44WorkflowRunId": "52082714942",
+        "postPr44CommitSha": "c30feb252e43dad7802e6ddf4609fc69504ea71d",
         "jdkVersion": "javac 17.0.21.1"
       }
     }

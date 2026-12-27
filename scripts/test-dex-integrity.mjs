@@ -115,14 +115,6 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
     byteSize: 8556,
     sha256: '20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3',
   });
-  assert.deepEqual(byKey.get('DevGenPinch:legacyEmbedded'), {
-    name: 'DevGenPinch',
-    target: 'legacyEmbedded',
-    status: 'verified',
-    dexVersion: '035',
-    byteSize: 4268,
-    sha256: 'ecef011d7a31be8c27326b043163b0ab1707eb93cea9b5e34c3710a8f9650a3a',
-  });
   assert.deepEqual(byKey.get('DevGenPinch:cleanRoom'), {
     name: 'DevGenPinch',
     target: 'cleanRoom',
@@ -163,14 +155,30 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.status, 'pinned_legacy_no_source');
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.sourceAvailable, false);
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.usesHiddenApiExemptions, true);
-  assert.equal(manifest.helpers.DevGenPinch.activeTarget, 'legacyEmbedded');
-  assert.equal(manifest.helpers.DevGenPinch.cleanRoom.status, 'ci_reproducible_device_verified_inactive');
+  // Independently verify retained legacyEmbedded DevGenPinch payload (used for non-API-34 fallback and rollback)
+  const pinchHelperSrc = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'pinch-helper.ts'), 'utf8');
+  const legacyPinchB64Match = /const\s+DEVGEN_LITE_PINCH_DEX_BASE64\s*=\s*\r?\n?\s*'([^']+)'/.exec(pinchHelperSrc);
+  assert.ok(legacyPinchB64Match, 'DEVGEN_LITE_PINCH_DEX_BASE64 must remain embedded for legacy fallback and rollback');
+  const legacyPinchBytes = Buffer.from(legacyPinchB64Match[1], 'base64');
+  const legacyPinchSha = crypto.createHash('sha256').update(legacyPinchBytes).digest('hex');
+  assert.equal(legacyPinchBytes.subarray(4, 7).toString('ascii'), '035');
+  assert.equal(legacyPinchBytes.length, 4268);
+  assert.equal(legacyPinchSha, 'ecef011d7a31be8c27326b043163b0ab1707eb93cea9b5e34c3710a8f9650a3a');
+  assert.equal(manifest.helpers.DevGenPinch.activeTarget, 'cleanRoom');
+  assert.equal(manifest.helpers.DevGenPinch.cleanRoom.status, 'promoted_android14_api34');
   assert.equal(manifest.helpers.DevGenPinch.cleanRoom.tsWrapper, 'src/touch/clean-room-pinch-dex.ts');
   assert.equal(manifest.helpers.DevGenPinch.cleanRoom.base64Constant, 'CLEAN_ROOM_PINCH_DEX_BASE64');
-  assert.notEqual(
-    byKey.get('DevGenPinch:cleanRoom').sha256,
-    byKey.get('DevGenPinch:legacyEmbedded').sha256
-  );
+  const pinchAllowlistMatch =
+    /const\s+TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST(?:\s*:[^=]+)?\s*=\s*Object\.freeze\(\s*\[([^\]]*)\]\s*\)/.exec(
+      pinchHelperSrc
+    );
+  assert.ok(pinchAllowlistMatch, 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST must remain frozen');
+  const pinchAllowlistEntries = pinchAllowlistMatch[1]
+    .split(',')
+    .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+    .filter((s) => s.length > 0);
+  assert.deepEqual(pinchAllowlistEntries, [manifest.helpers.DevGenPinch.cleanRoom.sha256]);
+  assert.notEqual(byKey.get('DevGenPinch:cleanRoom').sha256, legacyPinchSha);
   assert.equal(manifest.helpers.DevGenPinch.legacyEmbedded.status, 'pinned_legacy_no_source');
   assert.equal(manifest.helpers.DevGenPinch.legacyEmbedded.sourceAvailable, false);
   assert.equal(manifest.helpers.DevGenPinch.legacyEmbedded.usesHiddenApiExemptions, false);
@@ -853,7 +861,7 @@ test('verifyHelperTargetConsistency enforces Inspect and Pinch AST trust-boundar
   }
 });
 
-test('DevGenPinch exact minimal activation diff passes AST verification in isolation while partial flips fail closed', () => {
+test('DevGenPinch active cleanRoom config and exact rollback diff pass AST verification in isolation while partial flips fail closed', () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-pinch-rehearse-'));
   try {
     const touchDir = path.join(tempRoot, 'src', 'touch');
@@ -879,47 +887,47 @@ test('DevGenPinch exact minimal activation diff passes AST verification in isola
       requirePinchErrorPropagation: true,
     };
 
-    const activeLine = `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';`;
-    const allowlistLine = `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);`;
-    assert.ok(rawPinch.includes(activeLine), 'expected inactive ACTIVE_PINCH_TARGET declaration');
-    assert.ok(rawPinch.includes(allowlistLine), 'expected empty TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST declaration');
+    const activeCleanLine = `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'cleanRoom';`;
+    const allowlistPinnedBlock = `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([\n  '${cleanSha}',\n]);`;
+    assert.ok(rawPinch.includes(activeCleanLine), 'expected active ACTIVE_PINCH_TARGET declaration');
+    assert.ok(rawPinch.includes(allowlistPinnedBlock), 'expected pinned TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST declaration');
 
     fs.writeFileSync(path.join(touchDir, 'clean-room-pinch-dex.ts'), rawCleanDex, 'utf8');
     fs.writeFileSync(path.join(touchDir, 'touch-engine.ts'), rawEngine, 'utf8');
 
-    const writeScenario = (flipTarget, flipAllowlist, flipManifest) => {
+    const writeScenario = (useCleanTarget, usePinnedAllowlist, useCleanManifest) => {
       let patched = rawPinch;
-      if (flipTarget) {
+      if (!useCleanTarget) {
         patched = patched.replace(
-          activeLine,
-          `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'cleanRoom';`
+          activeCleanLine,
+          `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';`
         );
       }
-      if (flipAllowlist) {
+      if (!usePinnedAllowlist) {
         patched = patched.replace(
-          allowlistLine,
-          `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([\n  '${cleanSha}',\n]);`
+          allowlistPinnedBlock,
+          `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);`
         );
       }
       fs.writeFileSync(path.join(touchDir, 'pinch-helper.ts'), patched, 'utf8');
       const manifestCopy = structuredClone(baseManifest);
-      if (flipManifest) {
-        manifestCopy.helpers.DevGenPinch.activeTarget = 'cleanRoom';
-        manifestCopy.helpers.DevGenPinch.cleanRoom.status = 'promoted_android14_api34';
+      if (!useCleanManifest) {
+        manifestCopy.helpers.DevGenPinch.activeTarget = 'legacyEmbedded';
+        manifestCopy.helpers.DevGenPinch.cleanRoom.status = 'ci_reproducible_device_verified_inactive';
       }
       return manifestCopy;
     };
 
-    // Unmodified copy stays valid legacyEmbedded
-    assert.deepEqual(
-      verifyHelperTargetConsistency(tempRoot, writeScenario(false, false, false), spec),
-      { activeTarget: 'legacyEmbedded', allowlistEmpty: true }
-    );
-
-    // Exact minimal full activation diff passes AST verification
+    // Unmodified active cleanRoom copy passes AST verification
     assert.deepEqual(
       verifyHelperTargetConsistency(tempRoot, writeScenario(true, true, true), spec),
       { activeTarget: 'cleanRoom', allowlistEmpty: false, allowlistCount: 1 }
+    );
+
+    // Exact minimal rollback to legacyEmbedded passes AST verification
+    assert.deepEqual(
+      verifyHelperTargetConsistency(tempRoot, writeScenario(false, false, false), spec),
+      { activeTarget: 'legacyEmbedded', allowlistEmpty: true }
     );
 
     // Partial flips all fail closed
