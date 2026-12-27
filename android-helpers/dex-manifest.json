@@ -47,10 +47,17 @@
         "usesHiddenApiExemptions": true
       },
       "cleanRoom": {
-        "status": "pending_ci_reproducibility_build",
-        "dexVersion": null,
-        "byteSize": null,
-        "sha256": null
+        "status": "ci_reproducible_device_verified_inactive",
+        "tsWrapper": "src/touch/clean-room-inspect-dex.ts",
+        "base64Constant": "CLEAN_ROOM_INSPECT_DEX_BASE64",
+        "dexVersion": "038",
+        "byteSize": 8556,
+        "sha256": "20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3",
+        "reproducible": true,
+        "staticPolicyScan": "passed",
+        "workflowRunId": "52052682869",
+        "commitSha": "384bee164972a1872e30d695774bee7684f42a9d",
+        "jdkVersion": "javac 17.0.21.1"
       }
     },
     "DevGenPinch": {
