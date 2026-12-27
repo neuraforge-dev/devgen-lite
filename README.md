@@ -113,7 +113,7 @@ See [.env.example](.env.example) for the supported environment variables:
 
 **MCP client configuration** (see [.agents/mcp_config.example.json](.agents/mcp_config.example.json)):
 
-Published npm package (`devgen-lite@1.0.4`, one-command `npx`):
+Published npm package (`devgen-lite`, one-command `npx`):
 
 ```json
 {
@@ -141,7 +141,7 @@ Local build (from a cloned repository):
 }
 ```
 
-Published package integrity is verified on npm (`devgen-lite@1.0.4`, GitHub Actions OIDC SLSA provenance); client-specific configuration and cross-client `npx` compatibility require separate validation.
+Published package integrity is verified on npm (`devgen-lite`, GitHub Actions OIDC SLSA provenance); client-specific configuration and cross-client `npx` compatibility require separate validation.
 
 ---
 
@@ -285,7 +285,7 @@ The default device harness (`npm run test-mcp`) uses a reviewed no-touch request
 - **Where are failure/latency logs emitted?** Redacted, pseudonymized JSON diagnostic lines are written to `stderr` only — DevGen Lite performs **zero** disk writes for diagnostics. Device serials are always pseudonymized (`device:<12-hex-sha256>`), request args retain only reviewed numeric/boolean metadata, and `targetPackage` plus `APP_CRASH` `details` are always omitted from `stderr` diagnostics. See [SECURITY.md](SECURITY.md) for crash-alert privacy warnings (`DEVGEN_INCLUDE_RAW_CRASH_EXCERPT`).
 - **Why does `npm ci` warn about `esbuild` install script?** `esbuild` is a dev-only dependency pulled in by `tsx`. Its platform binary is installed via `optionalDependencies`, so blocking the `postinstall` script does not affect builds or tests.
 - **Wireless ADB feels slow:** Wireless hierarchy dumps can take ~0.5 s each; raise `DEVGEN_SLOW_TOOL_MS` if routine calls emit latency-spike diagnostics to `stderr`.
-- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** Yes. `devgen-lite@1.0.4` is published on npm via GitHub Actions OIDC Trusted Publishing (SLSA provenance, `latest` dist-tag, verified tarball and `bin.devgen-lite` pointing to `dist/mcp/index.js`). Cross-client `npx` configuration and compatibility outside verified local environments still require separate validation; local clones can run `dist/mcp/index.js` directly.
+- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** Yes. `devgen-lite` is published on npm via GitHub Actions OIDC Trusted Publishing (SLSA provenance, `latest` dist-tag, verified tarball and `bin.devgen-lite` pointing to `dist/mcp/index.js`). Cross-client `npx` configuration and compatibility outside verified local environments still require separate validation; local clones can run `dist/mcp/index.js` directly.
 
 ---
 
