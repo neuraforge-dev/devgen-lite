@@ -135,6 +135,7 @@ export function formatInspectionEvidence(evidence: ReturnType<typeof createInspe
           enabled?: boolean;
           selected?: boolean;
           checked?: boolean;
+          visibleToUser?: boolean;
         }>;
         totalClickables?: number;
         inputs?: Array<{
@@ -162,6 +163,7 @@ export function formatInspectionEvidence(evidence: ReturnType<typeof createInspe
             c.enabled === false ? ' [disabled]' : '',
             c.checked === true ? ' [checked]' : '',
             c.selected === true ? ' [selected]' : '',
+            c.visibleToUser === false ? ' [hidden]' : '',
           ].join('');
           clickLines.push(`- "${c.label}" @ (${c.center.x}, ${c.center.y})${res}${b}${stateTags}`);
         }

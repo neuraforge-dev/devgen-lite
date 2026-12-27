@@ -7,6 +7,7 @@ package devgen;
 
 import android.graphics.Rect;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.lang.reflect.Constructor;
@@ -114,9 +115,14 @@ public final class DevGenInspect {
             }
 
             AccessibilityNodeInfo root = (AccessibilityNodeInfo) rootObj;
+            Integer rotation = readDisplayRotation();
             StringBuilder xml = new StringBuilder(16_384);
             xml.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n");
-            xml.append("<hierarchy rotation=\"0\">\n");
+            if (rotation != null) {
+                xml.append("<hierarchy rotation=\"").append(rotation.intValue()).append("\">\n");
+            } else {
+                xml.append("<hierarchy>\n");
+            }
 
             DumpBudget budget = new DumpBudget();
             Rect bounds = new Rect();
@@ -153,6 +159,34 @@ public final class DevGenInspect {
                 }
             }
         }
+    }
+
+    private static Integer readDisplayRotation() {
+        try {
+            Class<?> smClass = Class.forName("android.os.ServiceManager");
+            Method getService = smClass.getMethod("getService", String.class);
+            Object binderObj = getService.invoke(null, "window");
+            if (!(binderObj instanceof IBinder)) {
+                return null;
+            }
+            Class<?> stubClass = Class.forName("android.view.IWindowManager$Stub");
+            Method asInterface = stubClass.getMethod("asInterface", IBinder.class);
+            Object wm = asInterface.invoke(null, binderObj);
+            if (wm == null) {
+                return null;
+            }
+            Method getRotation = wm.getClass().getMethod("getDefaultDisplayRotation");
+            Object rotObj = getRotation.invoke(wm);
+            if (rotObj instanceof Integer) {
+                int r = ((Integer) rotObj).intValue();
+                if (r >= 0 && r <= 3) {
+                    return Integer.valueOf(r);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort only: omit rotation attribute rather than emitting a hardcoded guess.
+        }
+        return null;
     }
 
     private static void exemptHiddenApis() throws Exception {
@@ -204,6 +238,7 @@ public final class DevGenInspect {
         appendBoolAttr(out, "long-clickable", node.isLongClickable());
         appendBoolAttr(out, "password", node.isPassword());
         appendBoolAttr(out, "selected", node.isSelected());
+        appendBoolAttr(out, "visible-to-user", node.isVisibleToUser());
         out.append(" bounds=\"[")
                 .append(scratchBounds.left)
                 .append(',')

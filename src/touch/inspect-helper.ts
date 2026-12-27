@@ -43,7 +43,7 @@ const ACTIVE_INSPECT_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'cleanRoom';
  * Pinned strictly to the CI-reproducible, physically validated DEX 038 artifact.
  */
 const TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST: readonly string[] = Object.freeze([
-  '20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3',
+  'd17e6caada528d1d8573b4e1748977f9f9dbe3c6fbc5268420814bff379901b5',
 ]);
 
 const legacyDeployer = new DexDeployer({ remotePath: REMOTE_INSPECT_DEX_PATH, base64: DEVGEN_LITE_INSPECT_DEX_BASE64 });
