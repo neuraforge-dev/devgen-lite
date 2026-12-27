@@ -34,7 +34,7 @@ The runtime `tools/list` catalogue is authoritative: **7 tools**. `devgen_lite_h
 | `src/vision/screen-capture.ts` | `screencap` capture, aspect-preserving downscaling (1440 px default long-edge cap), cropping, and deduplication. |
 | `src/vision/png-codec.ts` | Safe single-pass PNG decode helper (`pngjs`). |
 | `src/vision/motion-tracker.ts` | 3-frame temporal motion reel capture, layout-shift sampling, and unlabeled clickable icon metadata. |
-| `src/vision/motion-physics-engine.ts` | Framebuffer-diff sampling (250–1500 ms) and preset curve/spring pacing classification. |
+| `src/vision/motion-physics-engine.ts` | Raw framebuffer pixel-diff sampling (250–1500 ms scheduling window) and host wall-clock capture timeline. |
 | `src/types/operational-contract.ts` | Shared `CLONING_EVIDENCE_BOUNDARIES` and `OPERATIONAL_GUIDANCE` constants. |
 
 ## MCP request & execution flow
@@ -85,7 +85,7 @@ White-box/black-box visibility is independent of reference/target role and grant
 ## Evidence, error handling & security boundaries
 
 - **Evidence limits:** Structural responses consume text tokens and device-read latency; hierarchy coverage is incomplete. Use full-screen capture for holistic appearance and three-frame motion reels for temporal samples, not continuous video or smoothness certification. Gesture dispatch has no heuristic keyboard interlock; inspect available geometry and request dismissal separately.
-- **Bounded measurements:** Live hierarchy inspection observes element bounds and text without density conversion. Motion profiles classify pixel-change pacing against presets, not original animation parameters or verified physical displacement. Missing data and `NOMINAL` are not compliance evidence.
+- **Bounded measurements:** Live hierarchy inspection observes element bounds and text without density conversion. Motion timelines report raw pixel-change percentages and host wall-clock intervals, not original animation parameters or verified physical displacement. Missing data and `NOMINAL` are not compliance evidence.
 - **Explicit failures & non-transactional execution:** Missing/ambiguous targets fail explicitly. Declared text/screen checks verify only those observations; absent indicators and modal-absence-only checks remain unverified. Execution is not transactional; partial effects can remain on failure.
 - **Error redaction & `stderr` diagnostics:** On tool errors, `FrictionLogger.sanitizeArgs` retains only reviewed numeric and boolean parameters, and `FrictionLogger.sanitizeError` redacts request strings along with their JSON-escaped, Base64, and `%s`/single-quote-escaped forms before returning errors or emitting a single compact JSON line to `stderr`. `targetPackage` and `APP_CRASH` `details` are always omitted, device serials are pseudonymized, and DevGen Lite performs zero disk writes for diagnostics. Logging failures are swallowed so diagnostics never break MCP callers.
 - **Shutdown hygiene:** Closing stdin or receiving `SIGINT`/`SIGTERM` exits the Node process without touching the connected Android device.

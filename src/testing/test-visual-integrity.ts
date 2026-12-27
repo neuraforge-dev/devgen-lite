@@ -316,7 +316,7 @@ test('motion engine rejects nonfinite sampling requests before device access', a
   }
 });
 
-test('motion trace preserves raw endpoint difference separately from inferred preset', async () => {
+test('motion trace preserves raw endpoint difference and empirical classification', async () => {
   const baseline = frameBuffer();
   const changed = PNG.sync.read(baseline);
   for (let index = 0; index < changed.data.length; index += 4) {
@@ -325,9 +325,10 @@ test('motion trace preserves raw endpoint difference separately from inferred pr
     changed.data[index + 2] = 0;
   }
   const profile = await profileMotionFrames([baseline, baseline, PNG.sync.write(changed)]);
-  assert.equal(profile.temporalEvidence?.classification, 'INFERRED_PRESET');
-  assert.equal(profile.temporalEvidence?.progressNormalization, 'LAST_FRAME_DIFFERENCE');
+  assert.equal(profile.temporalEvidence?.classification, 'CHANGE_SAMPLED');
   assert.deepEqual(profile.temporalEvidence?.pixelDifferences.map(item => item.changedPixelPercent), [0, 0, 100]);
+  assert.match(profile.summary, /peak pixel change 100\.00%/);
+  assert.match(profile.summary, /final pixel change 100\.00%/);
 });
 
 for (const scenario of ['full', 'scaled', 'crop', 'deduplicated'] as const) {
@@ -504,23 +505,17 @@ for (const transientChange of [false, true]) {
     const profile = await profileMotionFrames(frames);
     assert.equal(profile.sampledFrames, 1);
     if (transientChange) {
-      assert.notEqual(profile.curveType, 'INSTANT',
-        'Matching endpoints do not establish a static screen when an intermediate frame changed');
       assert.ok(profile.samplePoints.some(point => (point.pixelDeviation ?? 0) > 0),
         'The profile must retain the measured intermediate pixel change');
-      assert.equal(profile.confidence, 0);
-      assert.equal(profile.temporalEvidence?.classification, 'INDETERMINATE');
-      assert.equal(profile.temporalEvidence?.progressNormalization, 'OBSERVED_PEAK');
-      assert.equal(profile.cubicBezier, undefined);
-      assert.equal(profile.dampingRatio, undefined);
-      assert.equal(profile.stiffness, undefined);
-      assert.match(profile.summary, /indeterminate/);
+      assert.equal(profile.temporalEvidence?.classification, 'CHANGE_SAMPLED');
       assert.equal(profile.samplePoints.length, 3);
       assert.equal(profile.samplePoints[1].pixelDeviation, 100);
       assert.equal(profile.samplePoints[2].pixelDeviation, 0);
-      for (const point of profile.samplePoints) assert.ok(Number.isFinite(point.progress));
+      assert.match(profile.summary, /peak pixel change 100\.00%/);
+      assert.match(profile.summary, /final pixel change 0\.00%/);
+      assert.match(profile.summary, /settledState: NOT_VERIFIED/);
     } else {
-      assert.equal(profile.curveType, 'INSTANT');
+      assert.equal(profile.temporalEvidence?.classification, 'NO_CHANGE_SAMPLED');
       assert.ok(profile.samplePoints.every(point => (point.pixelDeviation ?? 0) === 0));
     }
   });
@@ -528,13 +523,13 @@ for (const transientChange of [false, true]) {
 
 async function motionHandlerFixture(scenario: 'consistent' | 'inconsistent' | 'unsettled' = 'consistent') {
   const profile: MotionPhysicsProfile = {
-    curveType: 'LINEAR', durationMs: 100, confidence: 0, sampledFrames: 1,
-    sampleWindowMs: 250, overshootPercent: 0,
+    durationMs: 100, sampledFrames: 1,
+    sampleWindowMs: 250,
     summary: 'Synthetic motion reading without capture-window screen provenance',
     samplePoints: [
-      { timestampMs: 0, progress: 0, pixelDeviation: 0 },
-      { timestampMs: 50, progress: 0.5, pixelDeviation: 25 },
-      { timestampMs: 100, progress: 1 },
+      { timestampMs: 0, pixelDeviation: 0 },
+      { timestampMs: 50, pixelDeviation: 25 },
+      { timestampMs: 100 },
     ],
   };
   const context: ScreenContext = {
@@ -560,7 +555,7 @@ async function motionHandlerFixture(scenario: 'consistent' | 'inconsistent' | 'u
   const result = await handleMotionTool(ctx, 'devgen_extract_motion_physics', { action: 'none' });
   assert.ok(result);
   assert.deepEqual(result.structuredContent?.evidenceBoundary, {
-    evidenceKind: 'PIXEL_CHANGE_PROFILE_WITH_INFERRED_PRESETS', screenAssociation: 'NOT_VERIFIED',
+    evidenceKind: 'PIXEL_CHANGE_TIMELINE', screenAssociation: 'NOT_VERIFIED',
     buildFreshness: 'NOT_VERIFIED', originalAnimationParameters: 'NOT_RECOVERED',
     finalFrameSettlement: 'NOT_VERIFIED', visualBehavioralParity: 'NOT_VERIFIED',
   });
@@ -602,41 +597,42 @@ for (const scenario of ['inconsistent', 'unsettled', 'consistent'] as const) {
 }
 
 test('motion handler retains returned measurements when screen provenance is absent', async () => {
-  const { text, profile } = await motionHandlerFixture();
+  const { text, profile, structuredContent } = await motionHandlerFixture();
   assert.ok(text.includes(profile.summary));
-  assert.match(text, /Confidence: 0% \(insufficient temporal evidence: 1 sampled frame; requested 250ms, applied 250ms\)/);
+  assert.equal((structuredContent as Record<string, unknown>).confidenceSummary, undefined);
+  assert.match(text, /Sampling: 1 sampled frame \(requested 250ms, applied 250ms; settledState: NOT_VERIFIED\)/);
   for (const timestamp of [0, 50, 100]) assert.ok(text.includes(`${timestamp}ms:`));
   assert.equal(profile.samplePoints[1].pixelDeviation, 25);
   assert.equal(profile.samplePoints[2].pixelDeviation, undefined);
 });
 
-test('motion engine reports zero confidence and insufficient evidence when only one static frame is sampled', async () => {
+test('motion engine reports raw zero pixel change and NOT_VERIFIED settled state for a static frame', async () => {
   const baseline = frameBuffer();
   const profile = await profileMotionFrames([baseline, baseline, baseline]);
   assert.equal(profile.sampledFrames, 1);
-  assert.equal(profile.curveType, 'INSTANT');
-  assert.equal(profile.confidence, 0);
-  assert.match(profile.summary, /measurable \(insufficient temporal evidence: 1 sampled frame\)\./);
-  assert.match(profile.summary, /elapsed/);
+  assert.equal(profile.temporalEvidence?.classification, 'NO_CHANGE_SAMPLED');
+  assert.equal(profile.temporalEvidence?.settledState, 'NOT_VERIFIED');
+  assert.equal(profile.samplePoints.length, 3);
+  assert.ok(profile.samplePoints.every(point => point.pixelDeviation === 0));
+  assert.match(profile.summary, /peak pixel change 0\.00%/);
+  assert.match(profile.summary, /final pixel change 0\.00%/);
+  assert.match(profile.summary, /settledState: NOT_VERIFIED/);
 });
 
 test('motion handler distinguishes requested, applied, and actual elapsed durations across 0, 1, and 3 frames', async () => {
   const cases = [
-    { sampledFrames: 0, confidence: 0, expected: /Confidence: 0% \(insufficient temporal evidence: 0 sampled frames; requested 400ms, applied 400ms, actual elapsed 1573ms\)/ },
-    { sampledFrames: 1, confidence: 0.55, expected: /Confidence: 0% \(insufficient temporal evidence: 1 sampled frame; requested 400ms, applied 400ms, actual elapsed 1573ms\)/ },
-    { sampledFrames: 3, confidence: 0.85, expected: /Confidence: 85% derived from 3 sampled frames \(requested 400ms, applied 400ms, actual elapsed 1573ms\)/ },
+    { sampledFrames: 0, expected: /Sampling: 0 sampled frames \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
+    { sampledFrames: 1, expected: /Sampling: 1 sampled frame \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
+    { sampledFrames: 3, expected: /Sampling: 3 sampled frames \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
   ] as const;
 
   for (const c of cases) {
     const profile: MotionPhysicsProfile = {
-      curveType: 'INSTANT',
       durationMs: 1573,
-      confidence: c.confidence,
       sampledFrames: c.sampledFrames,
       sampleWindowMs: 400,
-      overshootPercent: 0,
       summary: 'Synthetic profile',
-      samplePoints: [{ timestampMs: 0, progress: 0, pixelDeviation: 0 }],
+      samplePoints: [{ timestampMs: 0, pixelDeviation: 0 }],
       temporalEvidence: {
         clock: 'HOST_WALL_CLOCK_MS',
         originAt: 0,
@@ -647,7 +643,6 @@ test('motion handler distinguishes requested, applied, and actual elapsed durati
         action: 'none',
         captures: [],
         pixelDifferences: [],
-        progressNormalization: 'OBSERVED_PEAK',
         classification: 'NO_CHANGE_SAMPLED',
         settledState: 'NOT_VERIFIED',
         limitations: [],
@@ -664,7 +659,7 @@ test('motion handler distinguishes requested, applied, and actual elapsed durati
   }
 });
 
-test('motion engine assigns positive confidence when multiple intermediate frames provide evidence', async () => {
+test('motion engine captures multiple intermediate frames and preserves measured duration and pixel diffs', async () => {
   const baseline = frameBuffer();
   const bridge = { resolveActiveSerial: async () => 'multi-frame-fixture' } as unknown as AdbBridge;
   const captureService = new ScreenCaptureService(bridge);
@@ -677,7 +672,10 @@ test('motion engine assigns positive confidence when multiple intermediate frame
     action: 'none', sampleWindowMs: 250,
   });
   assert.ok(profile.sampledFrames >= 2, `Expected multiple intermediate frames, got ${profile.sampledFrames}`);
-  assert.ok(profile.confidence > 0, `Expected positive confidence with ${profile.sampledFrames} frames, got ${profile.confidence}`);
-  assert.doesNotMatch(profile.summary, /insufficient temporal evidence/);
+  assert.equal(profile.samplePoints.length, profile.sampledFrames + 2);
+  assert.equal(profile.temporalEvidence?.pixelDifferences.length, profile.sampledFrames + 2);
+  assert.equal(profile.temporalEvidence?.observedSamplingDurationMs, profile.durationMs);
+  assert.equal(profile.temporalEvidence?.classification, 'NO_CHANGE_SAMPLED');
+  assert.ok(profile.durationMs >= profile.sampleWindowMs);
 });
 

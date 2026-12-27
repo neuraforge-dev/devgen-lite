@@ -16,7 +16,7 @@ test('guidance enforces pure stateless hardware bridge without obsolete modes', 
 });
 
 test('cloning evidence boundaries preserve non-certification invariant', () => {
-  assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.evidenceKind, 'PIXEL_CHANGE_PROFILE_WITH_INFERRED_PRESETS');
+  assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.evidenceKind, 'PIXEL_CHANGE_TIMELINE');
   assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.visualBehavioralParity, 'NOT_VERIFIED');
   assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.originalAnimationParameters, 'NOT_RECOVERED');
 });
