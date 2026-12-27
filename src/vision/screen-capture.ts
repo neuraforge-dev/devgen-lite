@@ -416,7 +416,7 @@ export class ScreenCaptureService {
    * survives up to the rounding of each output dimension, and a scale resolving to >= 0.999 returns the
    * input buffer untouched. The factor it reports is the exact scale it sampled with, never rounded, so
    * inverting a reported pixel through round(x / scale) lands on the source pixel that was copied.
-   * Centralized single source of truth for both full-frame token downscaling and motion keyframe bursts.
+   * Centralized single source of truth for full-frame token downscaling.
    */
   static downscaleBuffer(
     source: PngSource,

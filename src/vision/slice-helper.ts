@@ -272,8 +272,7 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
 }
 
 export function formatTriggerActionSummary(result: MotionTriggerResult): string {
-  const { action, offsetMs, latencyMs, offsetReference } = result;
-  const refLabel = offsetReference === 'screenrecord_spawn' ? 'after screenrecord spawn' : 'after frame #0';
+  const { action, offsetMs, latencyMs } = result;
   let desc: string;
   if (action.type === 'tap') {
     desc = `tap(${action.x}, ${action.y})`;
@@ -283,7 +282,7 @@ export function formatTriggerActionSummary(result: MotionTriggerResult): string 
   } else {
     desc = `key(${action.keycode})`;
   }
-  return `Trigger (host-side ADB dispatch): ${desc} at +${offsetMs}ms ${refLabel} (${latencyMs}ms); not on-device video requestedMs`;
+  return `Trigger (host-side ADB dispatch): ${desc} at +${offsetMs}ms after screenrecord spawn (${latencyMs}ms); not on-device video requestedMs`;
 }
 
 /**
@@ -295,7 +294,7 @@ export async function executeMotionTrigger(
   serial: string,
   action: MotionTriggerAction,
   originTimestampMs: number,
-  offsetReference: 'frame_0_timestamp' | 'screenrecord_spawn',
+  offsetReference: 'screenrecord_spawn',
   signal?: AbortSignal
 ): Promise<MotionTriggerResult> {
   if (signal?.aborted) {

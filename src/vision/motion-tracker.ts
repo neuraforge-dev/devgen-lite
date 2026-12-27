@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { PNG } from 'pngjs';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { createAbortError, sleepAbortable } from '../device/runtime-constants.js';
@@ -6,29 +5,17 @@ import { ScreenCaptureService } from './screen-capture.js';
 import { decodePng, type PngSource } from './png-codec.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
-import { SliceHelper, executeMotionTrigger } from './slice-helper.js';
+import { SliceHelper } from './slice-helper.js';
 import type {
   TouchFeedbackResult,
   CroppedFrame,
   HighFpsMotionReelResult,
   MotionReelOptions,
-  MotionTriggerResult,
-  MotionReelResult,
-  MotionKeyframe,
   UnlabeledIcon,
   VisualIconInspectionResult,
   LayoutShiftResult,
   LayoutShiftItem,
 } from '../types/vision.js';
-
-const DEFAULT_REEL_MAX_DIMENSION = 1024;
-
-function resolveReelStage(index: number, frameCount: number): string {
-  if (index === 0) return 'start';
-  if (index === frameCount - 1) return 'settled';
-  if (frameCount === 3 && index === 1) return 'mid';
-  return `frame_${index}`;
-}
 
 export class MotionTracker {
   private bridge: AdbBridge;
@@ -227,169 +214,6 @@ export class MotionTracker {
       preBase64: preFrame.base64,
       postBase64: postFrame.base64,
       latencyMs: Date.now() - start,
-    };
-  }
-
-  /**
-   * Captures a configurable burst motion keyframe reel across a transition in a single pass per frame
-   * (no double PNG decode). Deduplicates consecutive identical frames via pre-decode raw-hash
-   * short-circuiting with a post-downscale visual-hash fallback, and reports factual timing,
-   * byte-length, blank-frame, and effective FPS metadata.
-   */
-  async captureMotionReel(options: MotionReelOptions = {}): Promise<MotionReelResult> {
-    const signal = options.signal;
-    if (signal?.aborted) {
-      throw createAbortError('Motion reel capture aborted');
-    }
-    const start = Date.now();
-    const serial = await this.bridge.resolveActiveSerial(options.serial);
-    const frameCount =
-      options.frameCount !== undefined && Number.isFinite(options.frameCount)
-        ? Math.max(2, Math.min(Math.round(options.frameCount), 8))
-        : 3;
-    const durationMs =
-      options.durationMs !== undefined && Number.isFinite(options.durationMs)
-        ? Math.max(100, Math.min(options.durationMs, 5000))
-        : 450;
-    const explicitDownscale =
-      options.downscaleFactor !== undefined && Number.isFinite(options.downscaleFactor)
-        ? Math.max(1, Math.min(Math.round(options.downscaleFactor), 8))
-        : undefined;
-    const explicitScale =
-      explicitDownscale !== undefined
-        ? Math.max(0.05, Math.min(1.0, 1 / explicitDownscale))
-        : undefined;
-    const appliedMaxDimension =
-      options.maxDimension !== undefined && Number.isFinite(options.maxDimension)
-        ? Math.max(1, Math.min(Math.round(options.maxDimension), 4096))
-        : explicitScale === undefined
-          ? DEFAULT_REEL_MAX_DIMENSION
-          : undefined;
-    const targetIntervalMs = Math.round(durationMs / (frameCount - 1));
-
-    const keyframes: MotionKeyframe[] = [];
-    let totalLatency = 0;
-    let emittedImageCount = 0;
-    let duplicateFrameCount = 0;
-    let firstTimestampMs = 0;
-    let prevTimestampMs = 0;
-    let prevRawHash: string | undefined;
-    let prevVisualHash: string | undefined;
-    let prevIsBlank = false;
-    let prevWidth = 0;
-    let prevHeight = 0;
-    let prevByteLength = 0;
-    let triggerResult: MotionTriggerResult | undefined;
-
-    for (let i = 0; i < frameCount; i++) {
-      if (signal?.aborted) {
-        throw createAbortError('Motion reel capture aborted');
-      }
-      const stage = resolveReelStage(i, frameCount);
-      const captureStart = Date.now();
-
-      const frame = await this.captureService.captureFrame({
-        serial,
-        skipBase64: true,
-        checkBlank: true,
-        ...(explicitScale !== undefined ? { scale: explicitScale } : {}),
-        ...(appliedMaxDimension !== undefined ? { maxDimension: appliedMaxDimension } : {}),
-        ...(i > 0 && prevRawHash !== undefined ? { rawHashMatch: prevRawHash } : {}),
-        ...(signal ? { signal } : {}),
-      });
-      totalLatency += frame.latencyMs;
-
-      const timestampMs = frame.timestamp;
-      if (i === 0) firstTimestampMs = timestampMs;
-      const offsetMs = timestampMs - firstTimestampMs;
-      const intervalMs = i === 0 ? 0 : timestampMs - prevTimestampMs;
-
-      const preDecodedMatch = i > 0 && frame.shortCircuited === true;
-      const visualHash = preDecodedMatch
-        ? prevVisualHash
-        : crypto.createHash('sha256').update(frame.buffer).digest('hex').slice(0, 16);
-      const isDuplicateOfPrevious = i > 0 && (
-        preDecodedMatch || (prevVisualHash !== undefined && visualHash === prevVisualHash)
-      );
-      const isBlank: boolean = preDecodedMatch ? prevIsBlank : Boolean(frame.isBlank);
-      const width: number = preDecodedMatch ? prevWidth : frame.width;
-      const height: number = preDecodedMatch ? prevHeight : frame.height;
-      const byteLength: number = preDecodedMatch ? prevByteLength : frame.byteLength;
-
-      if (isDuplicateOfPrevious) {
-        duplicateFrameCount++;
-      } else {
-        emittedImageCount++;
-      }
-
-      keyframes.push({
-        index: i,
-        stage,
-        timestampMs,
-        offsetMs,
-        intervalMs,
-        latencyMs: frame.latencyMs,
-        byteLength,
-        base64: isDuplicateOfPrevious ? '' : frame.buffer.toString('base64'),
-        width,
-        height,
-        isBlank,
-        isDuplicateOfPrevious,
-      });
-
-      prevRawHash = preDecodedMatch ? prevRawHash : frame.rawHash;
-      if (!preDecodedMatch) {
-        prevVisualHash = visualHash;
-        prevIsBlank = isBlank;
-        prevWidth = width;
-        prevHeight = height;
-        prevByteLength = byteLength;
-      }
-      prevTimestampMs = timestampMs;
-
-      if (i === 0 && options.triggerAction) {
-        const triggerDelayMs =
-          options.triggerDelayMs !== undefined && Number.isFinite(options.triggerDelayMs)
-            ? Math.max(0, Math.min(Math.round(options.triggerDelayMs), 1000))
-            : 0;
-        if (triggerDelayMs > 0) {
-          await sleepAbortable(triggerDelayMs, signal);
-        }
-        triggerResult = await executeMotionTrigger(
-          this.bridge,
-          serial,
-          options.triggerAction,
-          firstTimestampMs,
-          'frame_0_timestamp',
-          signal
-        );
-      }
-
-      if (i < frameCount - 1) {
-        const elapsed = Date.now() - captureStart;
-        const waitMs = Math.max(0, targetIntervalMs - elapsed);
-        if (waitMs > 0) {
-          await sleepAbortable(waitMs, signal);
-        }
-      }
-    }
-
-    const lastTimestampMs = keyframes[keyframes.length - 1].timestampMs;
-    const spanMs = lastTimestampMs - firstTimestampMs;
-    const effectiveFps = spanMs > 0
-      ? Number(((keyframes.length - 1) / (spanMs / 1000)).toFixed(2))
-      : null;
-
-    return {
-      frameCount,
-      emittedImageCount,
-      duplicateFrameCount,
-      totalDurationMs: Date.now() - start,
-      keyframes,
-      avgLatencyMs: Math.round(totalLatency / frameCount),
-      effectiveFps,
-      appliedMaxDimension,
-      ...(triggerResult ? { triggerResult } : {}),
     };
   }
 
