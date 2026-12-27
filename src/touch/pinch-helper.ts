@@ -346,9 +346,13 @@ export class PinchHelper {
     await activeDeployer.ensureDeployed(bridge, serial, { signal, deadlineAt });
     ensureActive();
 
+    const baseTimeoutMs = Math.max(5000, Math.min(70000, durationMs + 5000));
+    const effectiveTimeoutMs = deadlineAt !== undefined
+      ? Math.max(1, Math.min(baseTimeoutMs, deadlineAt - Date.now()))
+      : baseTimeoutMs;
     const cmd = `CLASSPATH=${activeRemotePath} app_process /data/local/tmp devgen.DevGenPinch ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${durationMs}`;
     try {
-      const out = await bridge.executeShell(serial, cmd, undefined, false, signal);
+      const out = await bridge.executeShell(serial, cmd, effectiveTimeoutMs, false, signal);
       ensureActive();
       if (isConfirmedPinchSuccess(out)) {
         return true;

@@ -1,7 +1,7 @@
 import type { ServerContext, ToolResult } from './handler-context.js';
 import { collectContactEvidence, parseNumeric, describePostObservation, formatActionEvidence, describeBaselineProvenance, jsonCard, formatTouchEvidence, settlePayloadFields } from './handler-context.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
-import { TextInputError } from '../../touch/touch-engine.js';
+import { TextInputError, TAP_DWELL_BOUNDS_MS, LONG_PRESS_BOUNDS_MS } from '../../touch/touch-engine.js';
 import { FrictionLogger } from '../friction-logger.js';
 import type { Point } from '../../types/gesture.js';
 import type { ScreenContext } from '../../types/device.js';
@@ -91,7 +91,11 @@ export async function handleTouchTool(
             if (action === 'key') {
               const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
               const keyCode = parseNumeric(args.keyCode ?? 4, 'keyCode');
+              if (!Number.isSafeInteger(keyCode) || keyCode < 0) {
+                throw new Error(`Parameter 'keyCode' must be a non-negative safe integer (received ${keyCode}).`);
+              }
               await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`);
+              ctx.invalidateSettledFreshness(serial);
               const payload = {
                 action: 'key',
                 keyCode,
@@ -117,6 +121,7 @@ export async function handleTouchTool(
             let y: number;
             let resolvedLabel = targetLabel ?? targetTag;
             let baselineSource: ScreenContext | undefined;
+            const targetStateWarnings: Array<'disabled' | 'hidden'> = [];
 
             if (args.x !== undefined && args.y !== undefined) {
               x = parseNumeric(args.x, 'x');
@@ -136,11 +141,21 @@ export async function handleTouchTool(
               x = element.center.x;
               y = element.center.y;
               resolvedLabel = UiNodeFinder.getSafeDisplayLabel(element);
+              if (element.enabled === false) targetStateWarnings.push('disabled');
+              if (element.visibleToUser === false) targetStateWarnings.push('hidden');
             } else {
               throw new Error('Either "x" and "y" coordinates or "targetLabel"/"text"/"desc"/"resourceId"/"targetTag" must be provided for devgen_lite_tap.');
             }
 
+            const targetStateNotice = targetStateWarnings.length > 0
+              ? `⚠️ Resolved target flagged ${targetStateWarnings.map((w) => `[${w}]`).join('')} (tap still dispatched).`
+              : undefined;
+
             const durationMs = args.durationMs !== undefined ? Math.max(0, parseNumeric(args.durationMs, 'durationMs')) : undefined;
+            const clampedDwellMs = Math.max(
+              TAP_DWELL_BOUNDS_MS.min,
+              Math.min(durationMs ?? TAP_DWELL_BOUNDS_MS.default, TAP_DWELL_BOUNDS_MS.max)
+            );
             // Coordinates need a change baseline, not a settled selector lookup or learning source.
             baselineSource ??= await ctx.readInteractionSource(serial, targetPackage, false);
             const baselineNote = describeBaselineProvenance(baselineSource);
@@ -164,7 +179,7 @@ export async function handleTouchTool(
               const cardLines = [
                 `🎯 Tactile Event: Tap (Regional Pixel Observation)`,
                 `• Target Coordinate: (${feedback.coordinate.x}, ${feedback.coordinate.y})` + (resolvedLabel ? ` [${resolvedLabel}]` : ''),
-                `• Contact Dwell: ${durationMs ?? 65}ms | Latency: ${feedback.latencyMs}ms`,
+                `• Contact Dwell: ${clampedDwellMs}ms | Latency: ${feedback.latencyMs}ms`,
                 `• Visual Status: ${statusDesc}`,
                 `• Optical Delta: ${feedback.diffPercent}% regional pixel difference`,
                 '• Evidence Limits: Sequential regional samples do not establish a ripple, pressed state, responsiveness or intended action outcome. Other visual changes can affect the difference; a below-threshold result does not establish failure.',
@@ -176,13 +191,14 @@ export async function handleTouchTool(
                 diffPercent: feedback.diffPercent,
                 coordinate: feedback.coordinate,
                 targetLabel: resolvedLabel,
-                dwellMs: durationMs ?? 65,
+                dwellMs: clampedDwellMs,
                 latencyMs: feedback.latencyMs,
                 actionDispatch: 'DISPATCHED',
                 postObservation,
                 actionEvidence: formatActionEvidence(true, postObservation).trim(),
                 visualStatus: statusDesc,
                 summary: cardLines.join('\n'),
+                ...(targetStateWarnings.length > 0 ? { targetStateWarnings, targetStateNotice } : {}),
                 healthAlert: healthAlert || undefined,
                 baselineNote: baselineNote || undefined,
               };
@@ -226,6 +242,7 @@ export async function handleTouchTool(
               actionDispatch: result.success ? 'DISPATCHED' : 'NOT_CONFIRMED',
               postObservation: evidence.postObservation,
               actionEvidence: formatActionEvidence(result.success, evidence.postObservation).trim(),
+              ...(targetStateWarnings.length > 0 ? { targetStateWarnings, targetStateNotice } : {}),
               baselineNote: baselineNote || undefined,
               ...settlePayloadFields(evidence),
               driftAlert: evidence.driftAlert || undefined,
@@ -246,7 +263,10 @@ export async function handleTouchTool(
             const result = await ctx.touchEngine.pressAndHold(x, y, durationMs, serial);
             const healthAlert = await ctx.checkInteractionHealth(serial, targetPackage);
             const target = (result.target as Point | undefined) ?? { x, y };
-            const holdMs = durationMs ?? 600;
+            const holdMs = Math.max(
+              LONG_PRESS_BOUNDS_MS.min,
+              Math.min(durationMs || LONG_PRESS_BOUNDS_MS.default, LONG_PRESS_BOUNDS_MS.max)
+            );
             const cardLines = [
               `⏱️ Tactile Event: Long Press (Press & Hold)`,
               `• Target Coordinate: (${target.x}, ${target.y})`,
@@ -296,10 +316,11 @@ export async function handleTouchTool(
                 ? `• Trajectory: (${targetObj.from.x}, ${targetObj.from.y}) ➔ (${targetObj.to.x}, ${targetObj.to.y})`
                 : `• Trajectory: Anchored flick ${direction}`;
 
+              const shouldSettle = args.settle !== false;
               const settleTimeoutMs = typeof args.settleTimeoutMs === 'number' ? args.settleTimeoutMs : undefined;
               const evidence = await collectContactEvidence(ctx, serial, targetPackage, {
                 baselineXml: baselineSource?.xml,
-                settle: true,
+                settle: shouldSettle,
                 settleTimeoutMs,
                 healthCheckWhenSkipped: false,
                 reportPostObservation: false,
@@ -312,9 +333,11 @@ export async function handleTouchTool(
                 left: 'right',
                 right: 'left',
               } as const;
-              const revealsContent = revealsContentMap[direction];
+              const revealsContent = shouldSettle ? revealsContentMap[direction] : undefined;
               const cardLines = [
-                `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()} — finger ${direction}, reveals content ${revealsContent === 'below' || revealsContent === 'above' ? revealsContent : `to the ${revealsContent}`})`,
+                revealsContent !== undefined
+                  ? `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()} — finger ${direction}, reveals content ${revealsContent === 'below' || revealsContent === 'above' ? revealsContent : `to the ${revealsContent}`})`
+                  : `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()} — finger ${direction}; settle skipped)`,
                 trajectoryLine,
                 `• Physics: Refresh-calibrated flick decay (Latency: ${result.durationMs}ms)`,
               ];
@@ -322,7 +345,7 @@ export async function handleTouchTool(
               const payload = {
                 action: 'flick',
                 direction,
-                revealsContent,
+                ...(revealsContent !== undefined ? { revealsContent } : {}),
                 trajectory: targetObj,
                 durationMs: result.durationMs,
                 success: result.success,
@@ -365,10 +388,11 @@ export async function handleTouchTool(
               ? `Cubic Bezier curve (arc factor: ${arcFactor ?? 0.15})`
               : (velocity === 'fast' ? 'Rapid fling velocity with high terminal momentum' : 'Natural velocity decay with ergonomic ease-out');
 
+            const shouldSettle = args.settle !== false;
             const settleTimeoutMs = typeof args.settleTimeoutMs === 'number' ? args.settleTimeoutMs : undefined;
             const evidence = await collectContactEvidence(ctx, serial, targetPackage, {
               baselineXml: baselineSource?.xml,
-              settle: true,
+              settle: shouldSettle,
               settleTimeoutMs,
               healthCheckWhenSkipped: false,
               reportPostObservation: false,
@@ -500,8 +524,8 @@ export async function handleTouchTool(
                   success: false,
                   code: err.code,
                   error: safeError,
-                  payloadLength: text.length,
-                  characterCount: text.length,
+                  payloadLength: Array.from(text).length,
+                  characterCount: Array.from(text).length,
                   verificationPerformed: verifyDelivery,
                   ...(err.pasteVerification ? { pasteVerification: err.pasteVerification } : {}),
                   ...(err.clipboardCleanup ? { clipboardCleanup: err.clipboardCleanup } : {}),
@@ -541,19 +565,22 @@ export async function handleTouchTool(
             const verificationStatus =
               result.pasteVerification ??
               (statusMatch ? statusMatch[1] : (verifyDelivery ? 'UNKNOWN' : 'FAST_PATH_NOT_VERIFIED'));
-            const charLabel = `${text.length} char${text.length === 1 ? '' : 's'}`;
+            const clearPerformed = args.clearFirst === true;
+            const codePointCount = Array.from(text).length;
+            const charLabel = `${codePointCount} char${codePointCount === 1 ? '' : 's'}`;
+            const clearNote = clearPerformed ? ', clearFirst: true' : '';
 
             const cardLines = [
               `⌨️ Input Event: Text Injection`,
-              `• Payload: ${charLabel} (dispatch: ${dispatchMethod}, verification: ${verifyDelivery ? verificationStatus : 'skipped'})`,
+              `• Payload: ${charLabel} (dispatch: ${dispatchMethod}, verification: ${verifyDelivery ? verificationStatus : 'skipped'}${clearNote})`,
               `• Execution: ${result.details}` + autoSubmitNote,
             ];
 
             const payload = {
               action: 'input_text',
               success: result.success,
-              payloadLength: text.length,
-              characterCount: text.length,
+              payloadLength: codePointCount,
+              characterCount: codePointCount,
               dispatchMethod,
               verificationPerformed: verifyDelivery,
               verificationStatus,

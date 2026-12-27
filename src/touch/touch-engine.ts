@@ -108,6 +108,9 @@ const CLEAR_FALLBACK_KEYSTROKES = 30;
 /** Maximum delete keyevents per single shell command (prevents command line overflow) */
 const MAX_DELETE_KEYS_PER_COMMAND = 200;
 
+/** Tap dwell duration bounds in ms (single source of truth for TouchEngine and handlers). */
+export const TAP_DWELL_BOUNDS_MS = { min: 30, max: 300, default: 65 } as const;
+
 /** Default long press duration in milliseconds */
 const DEFAULT_LONG_PRESS_DURATION_MS = 600;
 
@@ -117,11 +120,19 @@ const MIN_LONG_PRESS_DURATION_MS = 350;
 /** Maximum long press duration in milliseconds */
 const MAX_LONG_PRESS_DURATION_MS = 5000;
 
+/** Long-press hold duration bounds in ms (single source of truth for TouchEngine and handlers). */
+export const LONG_PRESS_BOUNDS_MS = {
+  min: MIN_LONG_PRESS_DURATION_MS,
+  max: MAX_LONG_PRESS_DURATION_MS,
+  default: DEFAULT_LONG_PRESS_DURATION_MS,
+} as const;
+
 export class TouchEngine {
   private bridge: AdbBridge;
   private defaultSerial?: string;
   private cachedResolution?: DeviceResolution;
   private cachedResolutionSerial?: string;
+  private cachedRotation?: number;
   private resolutionCachedAt: number = 0;
   private defaultSwipeDurationMs?: number;
   private defaultLongPressDurationMs: number;
@@ -168,9 +179,18 @@ export class TouchEngine {
   async getResolution(forceRefresh: boolean = false, targetSerial?: string): Promise<DeviceResolution> {
     const serial = await this.ensureSerial(targetSerial);
     const now = Date.now();
+    const observedRot = typeof this.bridge.getObservedRotation === 'function'
+      ? this.bridge.getObservedRotation(serial)
+      : undefined;
+    const rotationChanged =
+      observedRot !== undefined &&
+      this.cachedResolutionSerial === serial &&
+      this.cachedRotation !== undefined &&
+      observedRot !== this.cachedRotation;
 
     if (
       !forceRefresh &&
+      !rotationChanged &&
       this.cachedResolution &&
       this.cachedResolutionSerial === serial &&
       now - this.resolutionCachedAt < RESOLUTION_CACHE_TTL_MS
@@ -184,6 +204,7 @@ export class TouchEngine {
     }
     this.cachedResolution = res;
     this.cachedResolutionSerial = serial;
+    this.cachedRotation = observedRot;
     this.resolutionCachedAt = now;
     return res;
   }
@@ -265,7 +286,7 @@ export class TouchEngine {
   async tap(
     x: number,
     y: number,
-    durationMs: number = 65,
+    durationMs: number = TAP_DWELL_BOUNDS_MS.default,
     serial?: string
   ): Promise<GestureResult> {
     const start = Date.now();
@@ -273,7 +294,7 @@ export class TouchEngine {
     const res = await this.getResolution(false, activeSerial);
     const rawTarget = await this.normalizePoint(x, y, activeSerial);
     const target = applyHumanJitter(rawTarget, 1, res);
-    const touchTime = Math.max(30, Math.min(durationMs, 300));
+    const touchTime = Math.max(TAP_DWELL_BOUNDS_MS.min, Math.min(durationMs, TAP_DWELL_BOUNDS_MS.max));
 
     // Zero-distance touch gesture: ACTION_DOWN, dwell for touchTime, then ACTION_UP.
     // The pointer never moves (0px stays far inside Android's ~8px touch slop) and the dwell
@@ -413,44 +434,83 @@ export class TouchEngine {
     const refreshRate = await this.getDisplayRefreshRate(activeSerial);
     const swipeTime = calculateNaturalSwipeDuration(distancePx, options.durationMs || this.defaultSwipeDurationMs, refreshRate);
 
-    // Try native atomic motionevent dispatch first
+    // Try native atomic motionevent dispatch first.
+    // Pre-DOWN unsupported command output falls back safely to input swipe; post-DOWN errors
+    // send best-effort CANCEL/UP and rethrow so we never emit a duplicate swipe gesture.
     let dispatchedViaMotionEvent = false;
+    let usedFallback = false;
     if (waypoints.length >= 2) {
-      try {
-        const commands: string[] = [];
-        const segmentCount = waypoints.length - 1;
-        const segmentDurationMs = segmentCount > 0 ? swipeTime / segmentCount : 0;
-        const sleepSec = parseFloat((segmentDurationMs / 1000).toFixed(3));
+      const commands: string[] = [];
+      const segmentCount = waypoints.length - 1;
+      const segmentDurationMs = segmentCount > 0 ? swipeTime / segmentCount : 0;
+      const sleepSec = parseFloat((segmentDurationMs / 1000).toFixed(3));
 
-        commands.push(`input motionevent DOWN ${waypoints[0].x} ${waypoints[0].y}`);
-        for (let i = 1; i < waypoints.length - 1; i++) {
-          if (segmentDurationMs >= 10) {
-            commands.push(`sleep ${sleepSec}`);
-          }
-          commands.push(`input motionevent MOVE ${waypoints[i].x} ${waypoints[i].y}`);
-        }
+      commands.push(`input motionevent DOWN ${waypoints[0].x} ${waypoints[0].y}`);
+      for (let i = 1; i < waypoints.length - 1; i++) {
         if (segmentDurationMs >= 10) {
           commands.push(`sleep ${sleepSec}`);
         }
-        const last = waypoints[waypoints.length - 1];
-        commands.push(`input motionevent UP ${last.x} ${last.y}`);
+        commands.push(`input motionevent MOVE ${waypoints[i].x} ${waypoints[i].y}`);
+      }
+      if (segmentDurationMs >= 10) {
+        commands.push(`sleep ${sleepSec}`);
+      }
+      const last = waypoints[waypoints.length - 1];
+      commands.push(`input motionevent UP ${last.x} ${last.y}`);
 
-        this.bridge.invalidateHierarchyCache(activeSerial);
+      const attemptCancelOrUp = async (pt: Point): Promise<string> => {
+        try {
+          await this.bridge.executeShell(activeSerial, `input motionevent CANCEL ${pt.x} ${pt.y}`);
+          return 'CANCEL sent';
+        } catch {
+          try {
+            await this.bridge.executeShell(activeSerial, `input motionevent UP ${pt.x} ${pt.y}`);
+            return 'UP sent (CANCEL failed)';
+          } catch (cleanupErr) {
+            return `cleanup failed: ${(cleanupErr as Error)?.message || String(cleanupErr)}`;
+          }
+        }
+      };
+
+      this.bridge.invalidateHierarchyCache(activeSerial);
+      let downDispatched = false;
+      try {
+        downDispatched = true;
         const out = await this.bridge.executeShell(activeSerial, commands.join('; '));
-        dispatchedViaMotionEvent = !out.includes('Error:') && !out.includes('Unknown command');
-      } catch {
-        // Fallback on older devices or configurations without motionevent support
-        dispatchedViaMotionEvent = false;
+        const isUnsupportedBeforeDispatch =
+          /(?:Unknown command|command not found|^Usage:)/im.test(out);
+        if (isUnsupportedBeforeDispatch) {
+          dispatchedViaMotionEvent = false;
+        } else if (out.includes('Error:')) {
+          const cleanupNote = await attemptCancelOrUp(last);
+          throw new Error(`Curved swipe motionevent failed: ${out.trim()} (${cleanupNote})`);
+        } else {
+          dispatchedViaMotionEvent = true;
+        }
+      } catch (err) {
+        if (!downDispatched) {
+          dispatchedViaMotionEvent = false;
+        } else {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          // Already handled and cleaned up above
+          if (errMsg.startsWith('Curved swipe motionevent failed:')) {
+            throw err;
+          }
+          const cleanupNote = await attemptCancelOrUp(last);
+          throw new Error(`Curved swipe motionevent failed after DOWN dispatch: ${errMsg} (${cleanupNote})`, { cause: err });
+        }
       }
     }
 
     if (!dispatchedViaMotionEvent) {
+      usedFallback = true;
       await this.dispatchTouchGesture(activeSerial, from, to, swipeTime);
     }
 
     const totalMs = Date.now() - start;
     const arcText = options.arcFactor !== undefined ? ` (arc: ${options.arcFactor})` : '';
-    const details = `Curved Bezier swipe from (${from.x}, ${from.y}) to (${to.x}, ${to.y})${arcText} [${waypoints.length} waypoints, ${Math.round(distancePx)}px, ${totalMs}ms]`;
+    const fallbackNote = usedFallback ? ' [Fallback: input swipe]' : '';
+    const details = `Curved Bezier swipe from (${from.x}, ${from.y}) to (${to.x}, ${to.y})${arcText} [${waypoints.length} waypoints, ${Math.round(distancePx)}px, ${totalMs}ms]${fallbackNote}`;
 
     return {
       success: true,
@@ -1141,7 +1201,7 @@ export class TouchEngine {
       if (query.targetTag) queryParts.push(`targetTag "${query.targetTag}"`);
       const qDesc = queryParts.join(' / ');
       const available = UiNodeFinder.getScreenSummary(xml, 6, query.packageName);
-      const hint = UiNodeFinder.getDiagnosticHint(xml);
+      const hint = UiNodeFinder.getDiagnosticHint(xml, undefined, query.packageName);
 
       throw new Error(`UI element matching ${qDesc} was not found on screen. Visible elements: [${available}]${hint}`);
     }
