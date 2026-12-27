@@ -91,7 +91,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'durationMs', 'downscaleFactor', 'serial',
+    'durationMs', 'frameCount', 'maxDimension', 'downscaleFactor', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -341,7 +341,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a 3-frame temporal motion reel with measured offsets for agent-led comparison over time. The start, mid and settled labels identify burst positions, not verified transition phases or settled state. Sequential screenshot timing depends on transport and processing; no frame-rate, smoothness or physical motion-fidelity guarantee is provided.',
+            description: 'Capture a 3-frame temporal motion reel by default (configurable frameCount 2-8) with measured offsets, intervals, effective FPS, blank-frame flags, and consecutive duplicate omission. The start, mid/frame_n and settled labels identify burst positions, not verified transition phases or settled state. Sequential screenshot timing depends on transport and processing; no frame-rate, smoothness or physical motion-fidelity guarantee is provided.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -349,9 +349,17 @@ export class DevGenLiteMcpServer implements ServerContext {
                 durationMs: {
                   type: 'number',
                   description:
-                    'Intended pause target between the 3 frames in ms (default 450, accepted 100-5000). The pause durationMs/2 is taken only when a frame capture costs less than it, so a short window is reachable only on a fast transport; the returned keyframe offsetMs values and totalDurationMs report the spacing actually achieved, and those measured offsets are authoritative.',
+                    'Intended total pause target across the burst in ms (default 450, accepted 100-5000). Targets durationMs/(frameCount-1) between captures when a capture costs less than that interval; returned offsetMs, intervalMs, totalDurationMs and effectiveFps are authoritative.',
                 },
-                downscaleFactor: { type: 'number', description: 'Downscale factor to conserve tokens (default: 2, e.g. 2880x1800 -> 1440x900)' },
+                frameCount: {
+                  type: 'number',
+                  description: 'Number of burst frames to capture (default: 3, integer clamped to 2-8).',
+                },
+                maxDimension: {
+                  type: 'number',
+                  description: 'Maximum width or height in px preserving aspect ratio (default: 1024, clamped to 1-4096).',
+                },
+                downscaleFactor: { type: 'number', description: 'Optional integer downscale factor for backward compatibility (clamped to 1-8); overrides maxDimension when supplied.' },
                 serial: { type: 'string', description: 'Target device serial. Same serial: FIFO; distinct serials run in parallel.' },
               },
             },

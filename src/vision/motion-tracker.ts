@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { PNG } from 'pngjs';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { ScreenCaptureService } from './screen-capture.js';
@@ -15,6 +16,15 @@ import type {
   LayoutShiftResult,
   LayoutShiftItem,
 } from '../types/vision.js';
+
+const DEFAULT_REEL_MAX_DIMENSION = 1024;
+
+function resolveReelStage(index: number, frameCount: number): string {
+  if (index === 0) return 'start';
+  if (index === frameCount - 1) return 'settled';
+  if (frameCount === 3 && index === 1) return 'mid';
+  return `frame_${index}`;
+}
 
 export class MotionTracker {
   private bridge: AdbBridge;
@@ -205,65 +215,137 @@ export class MotionTracker {
   }
 
   /**
-   * Captures a 3-frame motion keyframe reel ('start', 'mid', 'settled') across a transition.
-   * Downscales frames to minimize token consumption while capturing visual motion timeline.
-   *
-   * `durationMs` (clamped to 100..5000, default 450) is the intended pause target between
-   * frames: the loop pauses `durationMs / 2` only when a capture costs less than that pause,
-   * so the pause is a floor-guard, not a schedule. Where a capture costs more - a
-   * full-resolution frame over a wireless link costs seconds - the pause stays at zero and
-   * the achieved spacing is the capture cost, which `offsetMs` and `totalDurationMs` report
-   * as measured. The stage names are the three frame positions of this burst, not measured
-   * points on the transition.
+   * Captures a configurable burst motion keyframe reel across a transition in a single pass per frame
+   * (no double PNG decode). Deduplicates consecutive identical frames via pre-decode raw-hash
+   * short-circuiting with a post-downscale visual-hash fallback, and reports factual timing,
+   * byte-length, blank-frame, and effective FPS metadata.
    */
   async captureMotionReel(options: MotionReelOptions = {}): Promise<MotionReelResult> {
     const start = Date.now();
     const serial = await this.bridge.resolveActiveSerial(options.serial);
+    const frameCount =
+      options.frameCount !== undefined && Number.isFinite(options.frameCount)
+        ? Math.max(2, Math.min(Math.round(options.frameCount), 8))
+        : 3;
     const durationMs =
       options.durationMs !== undefined && Number.isFinite(options.durationMs)
         ? Math.max(100, Math.min(options.durationMs, 5000))
         : 450;
-    const downscaleFactor =
+    const explicitDownscale =
       options.downscaleFactor !== undefined && Number.isFinite(options.downscaleFactor)
-        ? Math.max(1, Math.min(options.downscaleFactor, 8))
-        : 2;
-    const intervalMs = Math.round(durationMs / 2);
+        ? Math.max(1, Math.min(Math.round(options.downscaleFactor), 8))
+        : undefined;
+    const explicitScale =
+      explicitDownscale !== undefined
+        ? Math.max(0.05, Math.min(1.0, 1 / explicitDownscale))
+        : undefined;
+    const appliedMaxDimension =
+      options.maxDimension !== undefined && Number.isFinite(options.maxDimension)
+        ? Math.max(1, Math.min(Math.round(options.maxDimension), 4096))
+        : explicitScale === undefined
+          ? DEFAULT_REEL_MAX_DIMENSION
+          : undefined;
+    const targetIntervalMs = Math.round(durationMs / (frameCount - 1));
 
-    const stages: Array<'start' | 'mid' | 'settled'> = ['start', 'mid', 'settled'];
     const keyframes: MotionKeyframe[] = [];
     let totalLatency = 0;
+    let emittedImageCount = 0;
+    let duplicateFrameCount = 0;
+    let firstTimestampMs = 0;
+    let prevTimestampMs = 0;
+    let prevRawHash: string | undefined;
+    let prevVisualHash: string | undefined;
+    let prevIsBlank = false;
+    let prevWidth = 0;
+    let prevHeight = 0;
+    let prevByteLength = 0;
 
-    for (let i = 0; i < stages.length; i++) {
-      const stage = stages[i];
+    for (let i = 0; i < frameCount; i++) {
+      const stage = resolveReelStage(i, frameCount);
       const captureStart = Date.now();
 
-      const rawFrame = await this.captureService.captureFrame({ serial, skipBase64: true });
-      totalLatency += rawFrame.latencyMs;
+      const frame = await this.captureService.captureFrame({
+        serial,
+        skipBase64: true,
+        checkBlank: true,
+        ...(explicitScale !== undefined ? { scale: explicitScale } : {}),
+        ...(appliedMaxDimension !== undefined ? { maxDimension: appliedMaxDimension } : {}),
+        ...(i > 0 && prevRawHash !== undefined ? { rawHashMatch: prevRawHash } : {}),
+      });
+      totalLatency += frame.latencyMs;
 
-      const scaled = MotionTracker.downscalePng(rawFrame.buffer, downscaleFactor);
+      const timestampMs = frame.timestamp;
+      if (i === 0) firstTimestampMs = timestampMs;
+      const offsetMs = timestampMs - firstTimestampMs;
+      const intervalMs = i === 0 ? 0 : timestampMs - prevTimestampMs;
+
+      const preDecodedMatch = i > 0 && frame.shortCircuited === true;
+      const visualHash = preDecodedMatch
+        ? prevVisualHash
+        : crypto.createHash('sha256').update(frame.buffer).digest('hex').slice(0, 16);
+      const isDuplicateOfPrevious = i > 0 && (
+        preDecodedMatch || (prevVisualHash !== undefined && visualHash === prevVisualHash)
+      );
+      const isBlank: boolean = preDecodedMatch ? prevIsBlank : Boolean(frame.isBlank);
+      const width: number = preDecodedMatch ? prevWidth : frame.width;
+      const height: number = preDecodedMatch ? prevHeight : frame.height;
+      const byteLength: number = preDecodedMatch ? prevByteLength : frame.byteLength;
+
+      if (isDuplicateOfPrevious) {
+        duplicateFrameCount++;
+      } else {
+        emittedImageCount++;
+      }
 
       keyframes.push({
+        index: i,
         stage,
-        offsetMs: Date.now() - start,
-        base64: scaled.buffer.toString('base64'),
-        width: scaled.width,
-        height: scaled.height,
+        timestampMs,
+        offsetMs,
+        intervalMs,
+        latencyMs: frame.latencyMs,
+        byteLength,
+        base64: isDuplicateOfPrevious ? '' : frame.buffer.toString('base64'),
+        width,
+        height,
+        isBlank,
+        isDuplicateOfPrevious,
       });
 
-      // Pause between frames to catch mid-transition and final settled state
-      if (i < stages.length - 1) {
+      prevRawHash = preDecodedMatch ? prevRawHash : frame.rawHash;
+      if (!preDecodedMatch) {
+        prevVisualHash = visualHash;
+        prevIsBlank = isBlank;
+        prevWidth = width;
+        prevHeight = height;
+        prevByteLength = byteLength;
+      }
+      prevTimestampMs = timestampMs;
+
+      if (i < frameCount - 1) {
         const elapsed = Date.now() - captureStart;
-        const waitMs = Math.max(0, intervalMs - elapsed);
+        const waitMs = Math.max(0, targetIntervalMs - elapsed);
         if (waitMs > 0) {
           await new Promise((r) => setTimeout(r, waitMs));
         }
       }
     }
 
+    const lastTimestampMs = keyframes[keyframes.length - 1].timestampMs;
+    const spanMs = lastTimestampMs - firstTimestampMs;
+    const effectiveFps = spanMs > 0
+      ? Number(((keyframes.length - 1) / (spanMs / 1000)).toFixed(2))
+      : 0;
+
     return {
+      frameCount,
+      emittedImageCount,
+      duplicateFrameCount,
       totalDurationMs: Date.now() - start,
       keyframes,
-      avgLatencyMs: Math.round(totalLatency / stages.length),
+      avgLatencyMs: Math.round(totalLatency / frameCount),
+      effectiveFps,
+      appliedMaxDimension,
     };
   }
 

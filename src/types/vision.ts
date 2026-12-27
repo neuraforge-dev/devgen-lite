@@ -145,39 +145,65 @@ export interface TouchFeedbackResult {
 }
 
 export interface MotionKeyframe {
-  /** Stage of the animation / transition ('start' | 'mid' | 'settled') */
-  stage: 'start' | 'mid' | 'settled';
-  /** Frame offset relative to start in ms */
+  /** Zero-based burst position index */
+  index: number;
+  /** Positional stage label ('start' | 'mid' | 'settled' for 3 frames; 'frame_<n>' for other intermediate frames) */
+  stage: string;
+  /** Host epoch ms timestamp recorded before Base64 encoding */
+  timestampMs: number;
+  /** Frame offset relative to frame 0 timestampMs in ms (frame 0 = 0) */
   offsetMs: number;
-  /** Downscaled Base64 image */
+  /** Delta from previous frame timestampMs in ms (frame 0 = 0) */
+  intervalMs: number;
+  /** Raw device screencap latency in ms */
+  latencyMs: number;
+  /** PNG payload size in bytes */
+  byteLength: number;
+  /** Downscaled Base64 image (empty string when isDuplicateOfPrevious is true) */
   base64: string;
   /** Frame dimensions */
   width: number;
   height: number;
+  /** Whether the frame is detected as completely blank/black (e.g. FLAG_SECURE window or display off) */
+  isBlank: boolean;
+  /** True when consecutive frame content matched the previous frame and the image block is omitted */
+  isDuplicateOfPrevious: boolean;
 }
 
 export interface MotionReelResult {
+  /** Number of burst frames captured (after clamping) */
+  frameCount: number;
+  /** Number of non-duplicate Base64 images emitted */
+  emittedImageCount: number;
+  /** Number of consecutive duplicate frames whose images were omitted */
+  duplicateFrameCount: number;
   /** Total sequence duration in ms */
   totalDurationMs: number;
   /** Captured motion keyframes */
   keyframes: MotionKeyframe[];
   /** Average frame capture latency */
   avgLatencyMs: number;
+  /** Measured effective FPS across keyframe timestamps (0 when lastTs <= firstTs) */
+  effectiveFps: number;
+  /** Applied maxDimension cap in px (undefined when explicit downscaleFactor governs scaling) */
+  appliedMaxDimension?: number;
 }
 
 export interface MotionReelOptions {
   /** Target device serial */
   serial?: string;
   /**
-   * Intended pause target between the three frames (default 450ms, accepted 100..5000ms).
-   * The engine pauses `durationMs / 2` between captures only when a capture costs less than
-   * that pause, so a short window is reachable only on a fast transport: on a wireless link a
-   * full-resolution capture costs seconds, the pause stays at zero, and the spacing is the
-   * capture cost itself. `MotionReelResult.totalDurationMs` and each keyframe's `offsetMs`
-   * report the spacing actually achieved, and those measured offsets are authoritative.
+   * Intended pause target across the burst (default 450ms, accepted 100..5000ms).
+   * The engine targets `durationMs / (frameCount - 1)` between captures, pausing only when a
+   * capture costs less than that interval. `MotionReelResult.totalDurationMs`, `effectiveFps`,
+   * and each keyframe's `offsetMs` / `intervalMs` report the spacing actually achieved.
    */
   durationMs?: number;
-  /** Downscale factor (default: 2, e.g. 2880x1800 -> 1440x900) */
+  /** Number of frames to capture in the burst (default: 3, integer clamped to 2..8) */
+  frameCount?: number;
+  /** Maximum width or height in px preserving aspect ratio (default: 1024, clamped to 1..4096) */
+  maxDimension?: number;
+  /** Optional integer downscale factor for backward compatibility (clamped to 1..8); overrides maxDimension when set */
   downscaleFactor?: number;
 }
 

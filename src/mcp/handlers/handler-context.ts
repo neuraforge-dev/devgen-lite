@@ -11,6 +11,9 @@ import type { AnomalyAlert } from '../../types/observation.js';
 import { formatWindowTelemetry } from '../../device/adb-bridge.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
 
+export const BLANK_FRAME_NOTICE =
+  'Blank/black frame detected (all sampled visible pixels r,g,b <= 5; display may be off, black, or protected by FLAG_SECURE).';
+
 export interface ContactObservation {
   postContext?: ScreenContext;
   settleNote: string;

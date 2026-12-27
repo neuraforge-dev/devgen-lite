@@ -1,5 +1,5 @@
 import type { ServerContext, ToolResult } from './handler-context.js';
-import { parseNumeric } from './handler-context.js';
+import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
 
 export async function handleMotionTool(
@@ -11,31 +11,53 @@ export async function handleMotionTool(
     case 'devgen_capture_motion_reel':
     case 'devgen_lite_capture_motion_reel': {
       const durationMs = args.durationMs !== undefined ? parseNumeric(args.durationMs, 'durationMs') : undefined;
+      const frameCount = args.frameCount !== undefined ? parseNumeric(args.frameCount, 'frameCount') : undefined;
+      const maxDimension = args.maxDimension !== undefined ? parseNumeric(args.maxDimension, 'maxDimension') : undefined;
       const downscaleFactor = args.downscaleFactor !== undefined ? parseNumeric(args.downscaleFactor, 'downscaleFactor') : undefined;
       const serial = args.serial as string | undefined;
 
       const reel = await ctx.motionTracker.captureMotionReel({
         durationMs,
+        frameCount,
+        maxDimension,
         downscaleFactor,
         serial,
       });
 
+      const hasBlankFrame = reel.keyframes.some((k) => k.isBlank);
       const payload = {
+        frameCount: reel.frameCount,
+        keyframeCount: reel.keyframes.length,
+        emittedImageCount: reel.emittedImageCount,
+        duplicateFrameCount: reel.duplicateFrameCount,
         totalDurationMs: reel.totalDurationMs,
         avgLatencyMs: reel.avgLatencyMs,
-        keyframeCount: reel.keyframes.length,
+        effectiveFps: reel.effectiveFps,
+        appliedMaxDimension: reel.appliedMaxDimension,
         keyframes: reel.keyframes.map((k) => ({
+          index: k.index,
           stage: k.stage,
+          timestampMs: k.timestampMs,
           offsetMs: k.offsetMs,
+          intervalMs: k.intervalMs,
+          latencyMs: k.latencyMs,
+          byteLength: k.byteLength,
           width: k.width,
           height: k.height,
+          isBlank: k.isBlank,
+          isDuplicateOfPrevious: k.isDuplicateOfPrevious,
         })),
       };
 
       const lines: string[] = [
-        `🎞️ **Motion Reel:** ${reel.keyframes.length} keyframe(s) captured (${reel.totalDurationMs}ms total, ${reel.avgLatencyMs}ms avg latency)`,
-        ...reel.keyframes.map((k) => `  • [${k.stage}] +${k.offsetMs}ms (${k.width}x${k.height} px)`),
+        `🎞️ **Motion Reel:** ${reel.keyframes.length} keyframe(s) (${reel.emittedImageCount} image(s) emitted, ${reel.duplicateFrameCount} duplicate(s) omitted | ${reel.totalDurationMs}ms total, ${reel.avgLatencyMs}ms avg latency, ${reel.effectiveFps} effective fps)`,
+        ...reel.keyframes.map((k) =>
+          `  • #${k.index} [${k.stage}] +${k.offsetMs}ms (Δ${k.intervalMs}ms) | ${k.width}x${k.height} px | ${k.byteLength}B | ${k.latencyMs}ms${k.isDuplicateOfPrevious ? ' | DUPLICATE (image omitted)' : ''}${k.isBlank ? ' | BLANK' : ''}`
+        ),
       ];
+      if (hasBlankFrame) {
+        lines.push(BLANK_FRAME_NOTICE);
+      }
 
       const content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }> = [
         {
@@ -45,11 +67,13 @@ export async function handleMotionTool(
       ];
 
       for (const kf of reel.keyframes) {
-        content.push({
-          type: 'image',
-          data: kf.base64,
-          mimeType: 'image/png',
-        });
+        if (!kf.isDuplicateOfPrevious) {
+          content.push({
+            type: 'image',
+            data: kf.base64,
+            mimeType: 'image/png',
+          });
+        }
       }
 
       return {
