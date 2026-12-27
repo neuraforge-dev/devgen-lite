@@ -9,6 +9,25 @@ export interface DownscaleOptions {
   factor?: number;
 }
 
+export interface CachedScreenVisual {
+  /** Truncated SHA-256 hex digest of the final (post-downscale) PNG buffer */
+  hash: string;
+  /** Host epoch ms when this entry was recorded */
+  timestamp: number;
+  /** Truncated SHA-256 hex digest of the raw PNG buffer from screencap */
+  rawHash?: string;
+  /** Key encoding the effective scale/maxDimension parameters used for this entry */
+  scaleKey?: string;
+  /** Blank-frame flag recorded during the last full decode */
+  isBlank?: boolean;
+  /** Returned image width recorded during the last full decode */
+  width?: number;
+  /** Returned image height recorded during the last full decode */
+  height?: number;
+  /** Returned PNG byte length recorded during the last full decode */
+  byteLength?: number;
+}
+
 export interface CapturedFrame {
   /** Raw binary PNG buffer */
   buffer: Buffer;
@@ -45,6 +64,10 @@ export interface CapturedFrame {
   captureCompletedAt?: number;
   /** Whether the frame is detected as completely blank/black (e.g. FLAG_SECURE window or display off) */
   isBlank?: boolean;
+  /** Truncated SHA-256 hex digest of the raw PNG buffer returned by screencap */
+  rawHash?: string;
+  /** True when a matching rawHashMatch allowed skipping PNG decode, resize, blank scan, and re-encode */
+  shortCircuited?: boolean;
 }
 
 export interface CaptureOptions {
@@ -58,6 +81,8 @@ export interface CaptureOptions {
   maxDimension?: number;
   /** If true, skips Base64 serialization on full frame to optimize memory/CPU when only binary buffer is needed (e.g. for ROI crop) */
   skipBase64?: boolean;
+  /** Optional previous raw PNG hash; when matched after IHDR validation, skips decode/resize/blank-check */
+  rawHashMatch?: string;
 }
 
 export interface RegionCaptureOptions {
