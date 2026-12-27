@@ -1202,9 +1202,6 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
       }
-      if (cmd.startsWith('screenrecord ')) {
-        return '';
-      }
       if (cmd.includes('devgen.DevGenSlice')) {
         return JSON.stringify({
           status: 'ok',
@@ -1227,6 +1224,10 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
         });
       }
       return '';
+    },
+    startShell: (_serial: string, cmd: string) => {
+      commands.push(cmd);
+      return { promise: Promise.resolve(''), terminate: () => {} };
     },
     readBinaryStream: async (_serial: string, args: string[]) => {
       assert.equal(args[0], 'exec-out');
@@ -1300,10 +1301,14 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
       }
-      if (cmd.startsWith('screenrecord ')) {
-        throw new Error('MediaCodec encoder unavailable');
-      }
       return '';
+    },
+    startShell: (_serial: string, cmd: string) => {
+      commands.push(cmd);
+      return {
+        promise: Promise.reject(new Error('MediaCodec encoder unavailable')),
+        terminate: () => {},
+      };
     },
     readBinaryStream: async () => { throw new Error('Should not pull PNG after screenrecord failure'); },
   } as unknown as AdbBridge;
@@ -1373,5 +1378,226 @@ test('capture_motion_reel default mode (omitted or burst) remains unchanged', as
   assert.equal((omitted?.structuredContent as Record<string, unknown>).frameCount, 3);
   assert.equal((explicit?.structuredContent as Record<string, unknown>).frameCount, 3);
   assert.equal((omitted?.structuredContent as Record<string, unknown>).mode, undefined);
+});
+
+test('capture_motion_reel validates triggerAction type, coordinates, keycode safety, and triggerDelayMs', async () => {
+  const ctx = {
+    bridge: { resolveActiveSerial: async () => 'val-fixture' },
+    motionTracker: new MotionTracker({} as AdbBridge),
+  } as unknown as ServerContext;
+
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'pinch', x: 10, y: 10 },
+    }),
+    /Invalid triggerAction\.type/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'tap', x: -5, y: 100 },
+    }),
+    /cannot be negative/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'tap', x: NaN, y: 100 },
+    }),
+    /valid finite number/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'swipe', x1: 10, y1: 10, x2: 100, y2: -1 },
+    }),
+    /cannot be negative/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'key', keycode: 'KEYCODE_HOME; rm -rf /' },
+    }),
+    /Invalid triggerAction\.keycode/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'key', keycode: -4 },
+    }),
+    /non-negative integer/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'tap', x: 10, y: 10 },
+      triggerDelayMs: Infinity,
+    }),
+    /valid finite number/
+  );
+});
+
+test('capture_motion_reel mode=burst executes triggerAction strictly between frame 0 and frame 1 and reports triggerResult', async () => {
+  const buf = coloredFrameBuffer(100, 100, 80, 160, 240);
+  const events: string[] = [];
+  let frameIdx = 0;
+  const bridge = {
+    resolveActiveSerial: async () => 'burst-trigger-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      events.push(`shell:${cmd}`);
+      await new Promise(r => setTimeout(r, 8));
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const capture = {
+    captureFrame: async () => {
+      const i = frameIdx++;
+      events.push(`frame:${i}`);
+      return {
+        buffer: buf, base64: '', rawHash: `bh${i}`, shortCircuited: false,
+        width: 100, height: 100, scale: 1, orientation: 'portrait' as const,
+        aspectRatio: 1, byteLength: buf.length, latencyMs: 4, timestamp: Date.now(), isBlank: false,
+      };
+    },
+  } as unknown as ScreenCaptureService;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge, capture) } as unknown as ServerContext;
+
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    mode: 'burst',
+    frameCount: 3,
+    durationMs: 100,
+    triggerAction: { type: 'tap', x: 420, y: 680 },
+    triggerDelayMs: 10,
+  });
+  assert.ok(res);
+  assert.deepEqual(events, ['frame:0', 'shell:input tap 420 680', 'frame:1', 'frame:2']);
+
+  const sc = res.structuredContent as Record<string, unknown>;
+  const tr = sc.triggerResult as { action: { type: string; x: number; y: number }; offsetMs: number; latencyMs: number };
+  assert.deepEqual(tr.action, { type: 'tap', x: 420, y: 680 });
+  assert.ok(tr.offsetMs >= 0);
+  assert.ok(tr.latencyMs >= 0);
+
+  const text = res.content.find(item => item.type === 'text')?.text ?? '';
+  assert.match(text, /Trigger: tap\(420, 680\) at \+\d+ms \(\d+ms\)/);
+});
+
+test('capture_motion_reel mode=high_fps fires triggerAction during active screenrecord, returns triggerResult, and cleans up', async () => {
+  SliceHelper.clearDeploymentCache();
+  const sheetPng = coloredFrameBuffer(672, 720, 20, 90, 180);
+  const events: string[] = [];
+  let terminated = false;
+  let resolveRecord!: (val: string) => void;
+  const recordPromise = new Promise<string>(resolve => { resolveRecord = resolve; });
+
+  const bridge = {
+    resolveActiveSerial: async () => 'hifps-trigger-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+      }
+      if (cmd === 'wm size') return 'Physical size: 1800x2880';
+      if (cmd.startsWith('input ')) {
+        events.push(`trigger:${cmd}`);
+        setTimeout(() => {
+          events.push('record:done');
+          resolveRecord('');
+        }, 5);
+        return '';
+      }
+      if (cmd.includes('devgen.DevGenSlice')) {
+        events.push('slice');
+        return JSON.stringify({
+          status: 'ok', videoDurationMs: 1000, frameCount: 6, gridCols: 3, gridRows: 2,
+          sheetWidth: 672, sheetHeight: 720, tileWidth: 224, tileHeight: 360,
+          frames: [
+            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false },
+            { index: 1, row: 0, col: 1, requestedMs: 200, isBlank: false },
+            { index: 2, row: 0, col: 2, requestedMs: 400, isBlank: false },
+            { index: 3, row: 1, col: 0, requestedMs: 600, isBlank: false },
+            { index: 4, row: 1, col: 1, requestedMs: 800, isBlank: false },
+            { index: 5, row: 1, col: 2, requestedMs: 1000, isBlank: false },
+          ],
+        });
+      }
+      if (cmd.startsWith('rm -f /data/local/tmp/devgen_reel_')) {
+        events.push('cleanup');
+        return '';
+      }
+      return '';
+    },
+    startShell: (_serial: string, cmd: string) => {
+      assert.match(cmd, /^screenrecord /);
+      events.push('record:start');
+      return {
+        promise: recordPromise,
+        terminate: () => { terminated = true; },
+      };
+    },
+    readBinaryStream: async () => sheetPng,
+  } as unknown as AdbBridge;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
+
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    mode: 'high_fps',
+    triggerAction: { type: 'swipe', x1: 100, y1: 500, x2: 100, y2: 100, durationMs: 250 },
+    triggerDelayMs: 100,
+  });
+  assert.ok(res);
+  assert.equal(terminated, false);
+  assert.deepEqual(events, [
+    'record:start',
+    'trigger:input swipe 100 500 100 100 250',
+    'record:done',
+    'slice',
+    'cleanup',
+  ]);
+  const sc = res.structuredContent as Record<string, unknown>;
+  const tr = sc.triggerResult as { action: { type: string }; offsetMs: number; latencyMs: number };
+  assert.equal(tr.action.type, 'swipe');
+  assert.ok(tr.offsetMs >= 80, `Expected trigger offsetMs near 100ms delay, got ${tr.offsetMs}`);
+  assert.ok(tr.latencyMs >= 0);
+  const text = res.content.find(item => item.type === 'text')?.text ?? '';
+  assert.match(text, /Trigger: swipe\(100, 500 -> 100, 100, 250ms\) at \+\d+ms \(\d+ms\)/);
+});
+
+test('capture_motion_reel mode=high_fps terminates screenrecord and removes temp files if triggerAction fails', async () => {
+  SliceHelper.clearDeploymentCache();
+  let terminated = false;
+  let cleaned = false;
+  let rejectRecord!: (err: Error) => void;
+  const recordPromise = new Promise<string>((_resolve, reject) => { rejectRecord = reject; });
+
+  const bridge = {
+    resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+      }
+      if (cmd === 'wm size') return 'Physical size: 1800x2880';
+      if (cmd.startsWith('input keyevent ')) {
+        throw new Error('input injection denied');
+      }
+      if (cmd.startsWith('rm -f /data/local/tmp/devgen_reel_')) {
+        cleaned = true;
+        return '';
+      }
+      return '';
+    },
+    startShell: () => ({
+      promise: recordPromise,
+      terminate: () => {
+        terminated = true;
+        rejectRecord(new Error('terminated'));
+      },
+    }),
+    readBinaryStream: async () => { throw new Error('Should not pull PNG'); },
+  } as unknown as AdbBridge;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
+
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      mode: 'high_fps',
+      triggerAction: { type: 'key', keycode: 'KEYCODE_HOME' },
+      triggerDelayMs: 100,
+    }),
+    /input injection denied/
+  );
+  assert.equal(terminated, true, 'Background screenrecord must be terminated when triggerAction fails');
+  assert.equal(cleaned, true, 'Temp .mp4/.png files must be cleaned up when triggerAction fails');
 });
 

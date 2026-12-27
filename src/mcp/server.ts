@@ -91,7 +91,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'mode', 'durationMs', 'frameCount', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'serial',
+    'mode', 'durationMs', 'frameCount', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -380,6 +380,48 @@ export class DevGenLiteMcpServer implements ServerContext {
                     width: { type: 'number' },
                     height: { type: 'number' },
                   },
+                },
+                triggerAction: {
+                  type: 'object',
+                  description: 'Optional synchronized input action fired after frame #0 ("burst") or while screenrecord is actively running ("high_fps").',
+                  oneOf: [
+                    {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type', 'x', 'y'],
+                      properties: {
+                        type: { type: 'string', const: 'tap' },
+                        x: { type: 'number' },
+                        y: { type: 'number' },
+                      },
+                    },
+                    {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type', 'x1', 'y1', 'x2', 'y2'],
+                      properties: {
+                        type: { type: 'string', const: 'swipe' },
+                        x1: { type: 'number' },
+                        y1: { type: 'number' },
+                        x2: { type: 'number' },
+                        y2: { type: 'number' },
+                        durationMs: { type: 'number' },
+                      },
+                    },
+                    {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type', 'keycode'],
+                      properties: {
+                        type: { type: 'string', const: 'key' },
+                        keycode: { anyOf: [{ type: 'number' }, { type: 'string' }] },
+                      },
+                    },
+                  ],
+                },
+                triggerDelayMs: {
+                  type: 'number',
+                  description: 'Optional delay in ms before firing triggerAction (burst: default 0 clamped 0-1000; high_fps: default 300 clamped 100-1000).',
                 },
                 serial: { type: 'string', description: 'Target device serial. Same serial: FIFO; distinct serials run in parallel.' },
               },

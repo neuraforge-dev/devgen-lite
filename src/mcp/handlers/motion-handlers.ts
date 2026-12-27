@@ -1,6 +1,54 @@
 import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
+import type { MotionTriggerAction } from '../../types/vision.js';
+import { formatTriggerActionSummary } from '../../vision/slice-helper.js';
+
+const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
+
+function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Parameter "triggerAction" must be an object with a valid "type" ("tap" | "swipe" | "key").');
+  }
+  const obj = raw as Record<string, unknown>;
+  const type = obj.type;
+  if (type === 'tap') {
+    const x = parseNumeric(obj.x, 'triggerAction.x');
+    const y = parseNumeric(obj.y, 'triggerAction.y');
+    if (x < 0 || y < 0) {
+      throw new Error(`triggerAction.tap coordinates cannot be negative (received x=${x}, y=${y}).`);
+    }
+    return { type: 'tap', x, y };
+  }
+  if (type === 'swipe') {
+    const x1 = parseNumeric(obj.x1, 'triggerAction.x1');
+    const y1 = parseNumeric(obj.y1, 'triggerAction.y1');
+    const x2 = parseNumeric(obj.x2, 'triggerAction.x2');
+    const y2 = parseNumeric(obj.y2, 'triggerAction.y2');
+    if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) {
+      throw new Error(`triggerAction.swipe coordinates cannot be negative (received x1=${x1}, y1=${y1}, x2=${x2}, y2=${y2}).`);
+    }
+    const durationMs = obj.durationMs !== undefined
+      ? Math.max(50, Math.min(Math.round(parseNumeric(obj.durationMs, 'triggerAction.durationMs')), 2000))
+      : 300;
+    return { type: 'swipe', x1, y1, x2, y2, durationMs };
+  }
+  if (type === 'key') {
+    const keycode = obj.keycode;
+    if (typeof keycode === 'number') {
+      if (!Number.isInteger(keycode) || keycode < 0) {
+        throw new Error(`triggerAction.keycode must be a non-negative integer (received ${keycode}).`);
+      }
+      return { type: 'key', keycode };
+    }
+    if (typeof keycode === 'string' && SAFE_KEYCODE_NAME_REGEX.test(keycode)) {
+      return { type: 'key', keycode };
+    }
+    throw new Error(`Invalid triggerAction.keycode "${String(keycode)}". Expected a non-negative integer or safe keycode name matching /^[A-Z0-9_]+$/.`);
+  }
+  throw new Error(`Invalid triggerAction.type "${String(type)}". Allowed: "tap", "swipe", "key".`);
+}
 
 export async function handleMotionTool(
   ctx: ServerContext,
@@ -20,6 +68,8 @@ export async function handleMotionTool(
       const maxDimension = args.maxDimension !== undefined ? parseNumeric(args.maxDimension, 'maxDimension') : undefined;
       const downscaleFactor = args.downscaleFactor !== undefined ? parseNumeric(args.downscaleFactor, 'downscaleFactor') : undefined;
       const tileMaxDim = args.tileMaxDim !== undefined ? parseNumeric(args.tileMaxDim, 'tileMaxDim') : undefined;
+      const triggerAction = parseTriggerAction(args.triggerAction);
+      const triggerDelayMs = args.triggerDelayMs !== undefined ? parseNumeric(args.triggerDelayMs, 'triggerDelayMs') : undefined;
       const serial = args.serial as string | undefined;
 
       if (mode === 'high_fps') {
@@ -48,6 +98,8 @@ export async function handleMotionTool(
           frameCount,
           tileMaxDim,
           crop,
+          triggerAction,
+          triggerDelayMs,
           serial,
         });
 
@@ -67,10 +119,12 @@ export async function handleMotionTool(
           byteLength: sheet.byteLength,
           totalDurationMs: sheet.totalDurationMs,
           frames: sheet.frames,
+          ...(sheet.triggerResult ? { triggerResult: sheet.triggerResult } : {}),
         };
 
         const lines: string[] = [
           `🎞️ **Motion Contact Sheet (high_fps):** ${sheet.gridCols}x${sheet.gridRows} grid (${sheet.frameCount} tile(s), ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height})`,
+          ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
           ...sheet.frames.map((f) =>
             `  • #${f.index} [r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}`
           ),
@@ -100,6 +154,8 @@ export async function handleMotionTool(
         frameCount,
         maxDimension,
         downscaleFactor,
+        triggerAction,
+        triggerDelayMs,
         serial,
       });
 
@@ -113,6 +169,7 @@ export async function handleMotionTool(
         avgLatencyMs: reel.avgLatencyMs,
         effectiveFps: reel.effectiveFps,
         appliedMaxDimension: reel.appliedMaxDimension,
+        ...(reel.triggerResult ? { triggerResult: reel.triggerResult } : {}),
         keyframes: reel.keyframes.map((k) => ({
           index: k.index,
           stage: k.stage,
@@ -130,6 +187,7 @@ export async function handleMotionTool(
 
       const lines: string[] = [
         `🎞️ **Motion Reel:** ${reel.keyframes.length} keyframe(s) (${reel.emittedImageCount} image(s) emitted, ${reel.duplicateFrameCount} duplicate(s) omitted | ${reel.totalDurationMs}ms total, ${reel.avgLatencyMs}ms avg latency, ${reel.effectiveFps} effective fps)`,
+        ...(reel.triggerResult ? [formatTriggerActionSummary(reel.triggerResult)] : []),
         ...reel.keyframes.map((k) =>
           `  • #${k.index} [${k.stage}] +${k.offsetMs}ms (Δ${k.intervalMs}ms) | ${k.width}x${k.height} px | ${k.byteLength}B | ${k.latencyMs}ms${k.isDuplicateOfPrevious ? ' | DUPLICATE (image omitted)' : ''}${k.isBlank ? ' | BLANK' : ''}`
         ),
