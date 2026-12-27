@@ -244,10 +244,15 @@ test('handleVisionTool devgen_capture_screen unpacks crop object', async () => {
 
 test('handleVisionTool devgen_wait_for_change accepts timeoutMs alias', async () => {
   let passedWaitMs: number | undefined;
+  let passedForceFresh: boolean | undefined;
+  let invalidatedSerial: string | undefined;
   const ctx = {
     bridge: {
       resolveActiveSerial: async () => 'mock-wait',
-      dumpUiHierarchy: async () => '<hierarchy/>',
+      dumpUiHierarchy: async (_serial: string, opts?: { forceFresh?: boolean }) => {
+        passedForceFresh = opts?.forceFresh;
+        return '<hierarchy/>';
+      },
       waitForScreenSettled: async (_serial: string, initialXml: string, maxWaitMs: number) => {
         passedWaitMs = maxWaitMs;
         return {
@@ -256,18 +261,24 @@ test('handleVisionTool devgen_wait_for_change accepts timeoutMs alias', async ()
           settleLatencyMs: 50,
           settleEvidence: 'CONSECUTIVE_DUMPS_AGREED',
           settledXml: initialXml,
+          validPostBaselineReads: 1,
+          failedPollCount: 0,
         };
       },
     },
+    invalidateSettledFreshness: (serial: string) => { invalidatedSerial = serial; },
   } as unknown as ServerContext;
 
   const res = await handleVisionTool(ctx, 'devgen_lite_wait_for_change', { timeoutMs: 2500 });
   assert.ok(res);
   assert.equal(passedWaitMs, 2500);
+  assert.equal(passedForceFresh, true, 'baseline dump must bypass 750ms cache');
+  assert.equal(invalidatedSerial, 'mock-wait', 'settled freshness cache must be invalidated');
   assert.equal((res.structuredContent as { settleEvidence?: string }).settleEvidence, 'CONSECUTIVE_DUMPS_AGREED',
     'The wait tool reports how the settle verdict was reached');
   const textContent = res.content.find((item) => item.type === 'text')?.text || '';
   assert.match(textContent, /Screen Static/);
+  assert.match(textContent, /visual-only\/WebView changes are not detected/);
   assert.doesNotMatch(textContent, /^\{.*\}$/);
 });
 
@@ -1404,4 +1415,195 @@ test('UiNodeFinder supports multi-root split-pane and split-screen hierarchies w
   assert.deepEqual(rightOnly.clickables.map((c) => c.label), ['Right Action']);
   const rightTap = UiNodeFinder.resolveTapTarget(splitScreenXml, { packageName: 'com.app.right' }, 'Right Action');
   assert.ok(rightTap && rightTap.center.x === 1800);
+});
+
+test('wait_for_change guards empty baseline, rejects explicit maxWaitMs:null, and surfaces inputs/caveats/fallbacks', async () => {
+  const invalidated: string[] = [];
+  const baseXml = `<hierarchy><node package="${pkg}" text="Old" class="android.widget.Button" clickable="true" bounds="[0,0][200,100]"/></hierarchy>`;
+  const nextXml = `<hierarchy>
+    <node package="${pkg}" text="Old" class="android.widget.Button" clickable="true" bounds="[0,0][200,100]"/>
+    <node package="${pkg}" resource-id="${pkg}:id/search_box" class="android.widget.EditText" clickable="true" bounds="[0,120][400,200]"/>
+  </hierarchy>`;
+
+  // 1. Explicit maxWaitMs: null must throw instead of falling through to timeoutMs
+  await assert.rejects(
+    () => handleVisionTool({
+      bridge: { resolveActiveSerial: async () => 's1' },
+      invalidateSettledFreshness: (s: string) => invalidated.push(s),
+    } as unknown as ServerContext, 'devgen_lite_wait_for_change', { maxWaitMs: null, timeoutMs: 500 }),
+    /maxWaitMs/
+  );
+
+  // 2. Empty baseline dump returns honest error without polling
+  let waitCalled = false;
+  const emptyRes = await handleVisionTool({
+    bridge: {
+      resolveActiveSerial: async () => 'empty-dev',
+      dumpUiHierarchy: async () => '',
+      waitForScreenSettled: async () => { waitCalled = true; throw new Error('must not poll'); },
+    },
+    invalidateSettledFreshness: (s: string) => invalidated.push(s),
+  } as unknown as ServerContext, 'devgen_lite_wait_for_change', { maxWaitMs: 300 });
+  assert.equal(waitCalled, false);
+  assert.equal(emptyRes?.isError, true);
+  assert.equal((emptyRes?.structuredContent as { reason?: string }).reason, 'EMPTY_BASELINE_DUMP');
+  assert.ok(invalidated.includes('empty-dev'));
+
+  // 3. Added inputs, SINGLE_CHANGE_AFTER_400MS caveat, fallbackReason, and clamped maxWaitMs
+  const transitionRes = await handleVisionTool({
+    bridge: {
+      resolveActiveSerial: async () => 'input-dev',
+      dumpUiHierarchy: async (_s: string, opts?: { onSnapshot?: (snap: { serial: string; xml: string; timestamp: number; dumpSource?: 'devgen_inspect' }) => void }) => {
+        opts?.onSnapshot?.({ serial: 'input-dev', xml: baseXml, timestamp: Date.now(), dumpSource: 'devgen_inspect' });
+        return baseXml;
+      },
+      waitForScreenSettled: async () => ({
+        settled: true,
+        transitionOccurred: true,
+        settleLatencyMs: 420,
+        settleEvidence: 'SINGLE_CHANGE_AFTER_400MS' as const,
+        settledXml: nextXml,
+        dumpSource: 'uiautomator_compressed' as const,
+        fallbackReason: 'DevGenInspect returned no complete hierarchy XML.',
+        failedPollCount: 0,
+        validPostBaselineReads: 1,
+      }),
+    },
+    invalidateSettledFreshness: (s: string) => invalidated.push(s),
+  } as unknown as ServerContext, 'devgen_lite_wait_for_change', { maxWaitMs: 50 });
+  const trText = transitionRes?.content.find((c) => c.type === 'text')?.text ?? '';
+  assert.match(trText, /stability not proven/);
+  assert.match(trText, /Added Inputs: "search_box"/);
+  assert.match(trText, /Hierarchy fallback: uiautomator_compressed/);
+  assert.match(trText, /clamped to 100ms/);
+  const trPayload = transitionRes?.structuredContent as Record<string, unknown>;
+  assert.deepEqual(trPayload.addedInputs, ['search_box']);
+  assert.deepEqual(trPayload.removedInputs, []);
+  assert.equal(trPayload.dumpSource, 'uiautomator_compressed');
+  assert.equal(trPayload.fallbackReason, 'DevGenInspect returned no complete hierarchy XML.');
+  assert.equal(trPayload.maxWaitMs, 100);
+  assert.equal(trPayload.requestedMaxWaitMs, 50);
+  assert.ok(invalidated.includes('input-dev'));
+
+  // 4. Zero-diff transition emits factual explanation instead of blank diff
+  const attrOnlyXml = `<hierarchy><node package="${pkg}" text="Old" class="android.widget.Button" clickable="true" bounds="[10,0][210,100]"/></hierarchy>`;
+  const zeroDiffRes = await handleVisionTool({
+    bridge: {
+      resolveActiveSerial: async () => 'attr-dev',
+      dumpUiHierarchy: async () => baseXml,
+      waitForScreenSettled: async () => ({
+        settled: true,
+        transitionOccurred: true,
+        settleLatencyMs: 200,
+        settleEvidence: 'CONSECUTIVE_DUMPS_AGREED' as const,
+        settledXml: attrOnlyXml,
+        failedPollCount: 0,
+        validPostBaselineReads: 2,
+      }),
+    },
+    invalidateSettledFreshness: (s: string) => invalidated.push(s),
+  } as unknown as ServerContext, 'devgen_lite_wait_for_change', { maxWaitMs: 800 });
+  assert.match(zeroDiffRes?.content.find((c) => c.type === 'text')?.text ?? '', /outside top-25 visible elements/);
+
+  // 5. All mid-poll reads failed -> honest warning, never "Screen Static"
+  const allFailRes = await handleVisionTool({
+    bridge: {
+      resolveActiveSerial: async () => 'fail-dev',
+      dumpUiHierarchy: async () => baseXml,
+      waitForScreenSettled: async () => ({
+        settled: false,
+        transitionOccurred: false,
+        settleLatencyMs: 320,
+        settleEvidence: 'BUDGET_EXHAUSTED' as const,
+        settledXml: baseXml,
+        failedPollCount: 2,
+        validPostBaselineReads: 0,
+      }),
+    },
+    invalidateSettledFreshness: (s: string) => invalidated.push(s),
+  } as unknown as ServerContext, 'devgen_lite_wait_for_change', { maxWaitMs: 300 });
+  const failText = allFailRes?.content.find((c) => c.type === 'text')?.text ?? '';
+  assert.match(failText, /No valid post-baseline hierarchy reads \(2 failed poll\(s\)/);
+  assert.doesNotMatch(failText, /Screen Static/);
+});
+
+test('AdbBridge.waitForScreenSettled avoids dumpSource-switch false positives, ignores empty polls, and propagates deadline/AbortSignal', async () => {
+  const bridge = new AdbBridge();
+  const inspectXml = `<hierarchy rotation="0"><node package="${pkg}" text="Save" class="android.widget.Button" clickable="true" visible-to-user="true" bounds="[0,0][200,100]"/></hierarchy>`;
+  const uiaSameXml = `<hierarchy rotation="0"><node package="${pkg}" bounds="[0,0][200,100]" clickable="true" class="android.widget.Button" text="Save"/></hierarchy>`;
+  const uiaChangedXml = `<hierarchy rotation="0"><node package="${pkg}" bounds="[0,0][200,100]" clickable="true" class="android.widget.Button" text="Saved!"/></hierarchy>`;
+
+  // 1. Source switch with identical semantic elements -> NO false-positive transition
+  bridge.dumpUiHierarchy = async (serial, opts) => {
+    opts?.onSnapshot?.({
+      serial,
+      xml: uiaSameXml,
+      timestamp: Date.now(),
+      dumpSource: 'uiautomator_compressed',
+      fallbackReason: 'DevGenInspect failed',
+    });
+    return uiaSameXml;
+  };
+  const sameSwitch = await bridge.waitForScreenSettled('sw-same', inspectXml, 500, undefined, undefined, {
+    initialDumpSource: 'devgen_inspect',
+  });
+  assert.equal(sameSwitch.transitionOccurred, false);
+  assert.equal(sameSwitch.settled, true);
+  assert.equal(sameSwitch.dumpSource, 'uiautomator_compressed');
+  assert.equal(sameSwitch.fallbackReason, 'DevGenInspect failed');
+
+  // 2. Source switch with real semantic change -> detects transition & preserves source metadata
+  let step = 0;
+  bridge.dumpUiHierarchy = async (serial, opts) => {
+    step++;
+    const xml = step === 1 ? uiaChangedXml : uiaChangedXml;
+    opts?.onSnapshot?.({
+      serial,
+      xml,
+      timestamp: Date.now(),
+      dumpSource: 'uiautomator',
+      fallbackReason: 'DevGenInspect empty',
+    });
+    return xml;
+  };
+  const realSwitch = await bridge.waitForScreenSettled('sw-real', inspectXml, 800, undefined, undefined, {
+    initialDumpSource: 'devgen_inspect',
+  });
+  assert.equal(realSwitch.transitionOccurred, true);
+  assert.equal(realSwitch.dumpSource, 'uiautomator');
+  assert.equal(realSwitch.fallbackReason, 'DevGenInspect empty');
+
+  // 3. Empty mid-poll dumps do NOT trigger transition or clobber last valid XML
+  bridge.dumpUiHierarchy = async () => '';
+  const emptyPolls = await bridge.waitForScreenSettled('empty-poll', inspectXml, 180, undefined, undefined, {
+    initialDumpSource: 'devgen_inspect',
+  });
+  assert.equal(emptyPolls.transitionOccurred, false);
+  assert.equal(emptyPolls.settled, false);
+  assert.equal(emptyPolls.settledXml, inspectXml);
+  assert.ok((emptyPolls.failedPollCount ?? 0) >= 1);
+  assert.equal(emptyPolls.validPostBaselineReads, 0);
+
+  // 4. Deadline and AbortSignal propagate into dumpUiHierarchy
+  let receivedDeadline: number | undefined;
+  let receivedSignal: AbortSignal | undefined;
+  const ac = new AbortController();
+  bridge.dumpUiHierarchy = async (serial, opts) => {
+    receivedDeadline = opts?.deadlineAt;
+    receivedSignal = opts?.signal;
+    opts?.onSnapshot?.({ serial, xml: inspectXml, timestamp: Date.now(), dumpSource: 'devgen_inspect' });
+    return inspectXml;
+  };
+  await bridge.waitForScreenSettled('sig-dev', inspectXml, 600, undefined, undefined, {
+    initialDumpSource: 'devgen_inspect',
+    signal: ac.signal,
+  });
+  assert.ok(receivedDeadline !== undefined && receivedDeadline > Date.now() - 1000);
+  assert.equal(receivedSignal, ac.signal);
+
+  ac.abort();
+  await assert.rejects(
+    () => bridge.waitForScreenSettled('sig-dev', inspectXml, 600, undefined, undefined, { signal: ac.signal }),
+    /aborted/i
+  );
 });

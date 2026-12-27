@@ -482,7 +482,7 @@ export class DevGenLiteMcpServer implements ServerContext {
     });
 
     // 2. Handle Tool Invocations
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    this.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const { name, arguments: args = {} } = request.params;
       const toolStartTime = Date.now();
 
@@ -526,7 +526,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           const touch = await handleTouchTool(this, canonicalName, argsRecord);
           if (touch) return touch;
 
-          const vision = await handleVisionTool(this, canonicalName, argsRecord);
+          const vision = await handleVisionTool(this, canonicalName, argsRecord, extra?.signal);
           if (vision) return vision;
 
           const motion = await handleMotionTool(this, canonicalName, argsRecord);
