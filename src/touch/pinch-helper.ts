@@ -132,11 +132,10 @@ const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([
 ]);
 
 /**
- * Pre-staged, immutable, module-private exact-hash allowlist for a future explicit clean-room
- * DevGenPinch activation (DEX 038, 7,396 bytes, CI run 52075156483, source commit
- * 2dc030bb724d68ca91db9c56ed17b3b02d4b988a, reproduced post-PR #43 in run 52077047045).
- * Never exported, never mutable, and NOT wired into ACTIVE_PINCH_TARGET or
- * TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST.
+ * Immutable, module-private exact-hash allowlist used by `validatePreparedCleanRoomArtifact()`
+ * for non-executing integrity verification against `android-helpers/dex-manifest.json`.
+ * Mirrors the pinned clean-room DevGenPinch digest currently active in
+ * `TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST` and is never exported or mutable.
  * Verified structurally by `scripts/verify-dex.mjs` against `android-helpers/dex-manifest.json`.
  */
 const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([

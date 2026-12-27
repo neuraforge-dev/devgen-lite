@@ -46,7 +46,7 @@ Keep changes minimal, well-typed, and aligned with [ARCHITECTURE.md](ARCHITECTUR
 1. **Preserve pure complementarity:** Report raw physical observations and dispatch requested gestures. Do not add UX verdicts, parity scores, HTML/report exporters, GUI dashboards, session cleanup tools, or general shell wrappers.
 2. **Keep the bridge stateless:** Do not introduce persistent topology caches, operational modes, or automatic frontier resume.
 3. **Maintain schema/handler parity:** Any tool argument read in `src/mcp/handlers/` must use static property access and be declared in the corresponding `inputSchema` in `src/mcp/server.ts`.
-4. **Bound all claims:** Avoid fabricating latency guarantees, token-savings percentages, or verification claims in code, tool descriptions, or docs. Keep `PROGRESS.md` under its enforced size/line limits.
+4. **Bound all claims:** Avoid fabricating latency guarantees, token-savings percentages, or verification claims in code, tool descriptions, or docs.
 5. **Respect sensitive data:** Never commit `.env` files, API keys, tokens, personal emails, device serials, `.devgen/logs/`, machine-specific `.agents/mcp_config.json` paths, or private app details.
 6. **Dependency hygiene:** Prefer small, independently verifiable updates. Do not bundle major compiler upgrades (such as TypeScript) with unrelated patch/minor updates.
 7. **Language conventions:** Code symbols, comments, docstrings, documentation, and commit messages use Standard English.

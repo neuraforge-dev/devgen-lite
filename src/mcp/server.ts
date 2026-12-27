@@ -709,7 +709,7 @@ export class DevGenLiteMcpServer implements ServerContext {
 
   /**
    * Evaluates post-interaction device health: concurrently checks for window drift and silent Android OS crashes/ANRs.
-   * If a crash or ANR is trapped in logcat, records it to the friction journal as 'APP_CRASH' and appends
+   * If a crash or ANR is trapped in logcat, emits a redacted 'APP_CRASH' diagnostic to stderr and appends
    * a formatted radar alert so Antigravity IDE is alerted immediately.
    */
   public async checkInteractionHealth(

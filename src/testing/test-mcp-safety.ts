@@ -1149,14 +1149,33 @@ test('non-sensitive ADB failures preserve diagnostic output', async () => {
   await assert.rejects(bridge.exec(['-e', "console.error('device offline'); process.exit(1)"], 5000), /device offline/);
 });
 
-test('MCP input failures redact payloads in both response and persistent journal', async (t) => {
+function captureStderr(): { read(): string; lines(): string[]; restore(): void } {
+  const chunks: string[] = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stderr.write;
+  return {
+    read: () => chunks.join(''),
+    lines: () => chunks.join('').split(/\r?\n/).filter((line) => line.length > 0),
+    restore: () => {
+      process.stderr.write = origWrite;
+    },
+  };
+}
+
+test('MCP input failures redact payloads in both response and stderr diagnostics with zero disk writes', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-log-redaction-'));
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   const server = new Server({ name: 'redaction-test', version: '1.0.0' }, { capabilities: { tools: {}, prompts: {} } });
   const client = new Client({ name: 'redaction-client', version: '1.0.0' });
   t.after(async () => {
     await client.close(); await server.close();
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
   const application = Object.create(DevGenLiteMcpServer.prototype) as { registerHandlers(): void };
@@ -1175,9 +1194,12 @@ test('MCP input failures redact payloads in both response and persistent journal
   assert.equal(result.isError, true);
   assert.doesNotMatch(JSON.stringify(result), /private-password/);
   assert.match(JSON.stringify(result), /REDACTED/);
-  const journal = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8');
-  assert.doesNotMatch(journal, /private-password/);
-  assert.deepEqual(JSON.parse(journal).argsSummary, { dismissKeyboard: false });
+  const diag = stderr.read();
+  assert.doesNotMatch(diag, /private-password/);
+  const jsonLine = stderr.lines().find((line) => line.startsWith('{'));
+  assert.ok(jsonLine, 'expected structured JSON diagnostic line on stderr');
+  assert.deepEqual(JSON.parse(jsonLine).argsSummary, { dismissKeyboard: false });
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 });
 
 for (const scenario of ['missing-resolution', 'missing-ime-height', 'valid-boundary', 'closed']) {
@@ -1715,13 +1737,16 @@ test('DexDeployer enforces SHA-256 verification, chmod 444, strict size fallback
   assert.equal(DexDeployer.isMissingOrCorruptDexError('DEVGEN_CLIP_OK'), false);
 });
 
-test('P0 regression: text input never leaks expected or actual sentinels in serialized MCP responses, snapshots, or friction.jsonl', async (t) => {
+test('P0 regression: text input never leaks expected or actual sentinels in serialized MCP responses, snapshots, or stderr diagnostics', async (t) => {
   const EXPECTED = 'SENSITIVE_EXPECTED_OTP_839271';
   const ACTUAL = 'SENSITIVE_ACTUAL_MESSAGE_927184';
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-p0-privacy-'));
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   t.after(() => {
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -1800,7 +1825,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     }
   }
 
-  // 2, 3, 4, 5. Verification mismatch must not expose expected OR actual sentinel in MCP error OR friction.jsonl
+  // 2, 3, 4, 5. Verification mismatch must not expose expected OR actual sentinel in MCP error OR stderr diagnostics
   {
     const mismatchXml = `<hierarchy><node package="com.example.otp" class="android.widget.EditText" focused="true" text="${ACTUAL}" bounds="[0,0][200,80]"/></hierarchy>`;
     const h = await makeMcpHarness({ xml: mismatchXml });
@@ -1813,9 +1838,9 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
       assert.equal(res.isError, true);
       assertNoSentinels(serialized, 'mismatch MCP error response');
       assert.match(serialized, /Input verification failed: Focused field content did not match\./);
-      const journal = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8');
-      assertNoSentinels(journal, 'friction.jsonl after mismatch');
-      assert.match(journal, /Focused field content did not match\./);
+      const diag = stderr.read();
+      assertNoSentinels(diag, 'stderr diagnostics after mismatch');
+      assert.match(diag, /Focused field content did not match\./);
     } finally {
       await h.close();
     }
@@ -1956,24 +1981,23 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     }
   }
 
-  // Final check across entire friction.jsonl file
-  const finalJournal = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8');
-  assertNoSentinels(finalJournal, 'entire friction.jsonl');
+  // Final check across all captured stderr diagnostics and zero disk writes
+  assertNoSentinels(stderr.read(), 'all stderr diagnostics');
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 });
 
-test('P1 privacy: friction logs pseudonymize device serials and omit package/crash details by default', async (t) => {
+test('P1 privacy: stderr friction diagnostics pseudonymize device serials, omit package/crash details, and write zero files', async (t) => {
   const RAW_SERIAL = 'RAW_DEVICE_SERIAL_XYZ987';
   const OTHER_SERIAL = 'RAW_DEVICE_SERIAL_OTHER';
   const PKG = 'com.private.banking.app';
   const CRASH_DETAIL = `FATAL EXCEPTION: main\nProcess: ${PKG}, PID: 1234\njava.lang.IllegalStateException: crash`;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-p1-privacy-'));
-  const prevEnv = process.env.DEVGEN_FRICTION_LOG_PACKAGES;
-  delete process.env.DEVGEN_FRICTION_LOG_PACKAGES;
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   t.after(() => {
-    if (prevEnv === undefined) delete process.env.DEVGEN_FRICTION_LOG_PACKAGES;
-    else process.env.DEVGEN_FRICTION_LOG_PACKAGES = prevEnv;
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -1987,7 +2011,7 @@ test('P1 privacy: friction logs pseudonymize device serials and omit package/cra
   assert.equal(FrictionLogger.pseudonymizeSerial(hashA1), hashA1);
   assert.ok(!hashA1.includes(RAW_SERIAL));
 
-  // Default: raw serial hashed, targetPackage & APP_CRASH details omitted
+  // Raw serial hashed, targetPackage & APP_CRASH details always omitted on stderr, zero disk writes
   FrictionLogger.record({
     timestamp: new Date().toISOString(),
     toolName: 'gesture_crash_watchdog',
@@ -1998,37 +2022,20 @@ test('P1 privacy: friction logs pseudonymize device serials and omit package/cra
     details: CRASH_DETAIL,
   });
 
-  const defaultLine = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8').trim();
-  assert.ok(!defaultLine.includes(RAW_SERIAL), 'raw serial must not be persisted');
-  assert.ok(!defaultLine.includes(PKG), 'targetPackage must not be persisted by default');
-  assert.ok(!defaultLine.includes('FATAL EXCEPTION'), 'APP_CRASH details must not be persisted by default');
+  const defaultLine = stderr.lines()[0] ?? '';
+  assert.ok(!defaultLine.includes(RAW_SERIAL), 'raw serial must not be emitted');
+  assert.ok(!defaultLine.includes(PKG), 'targetPackage must not be emitted');
+  assert.ok(!defaultLine.includes('FATAL EXCEPTION'), 'APP_CRASH details must not be emitted');
   const parsedDefault = JSON.parse(defaultLine) as Record<string, unknown>;
   assert.equal(parsedDefault.serial, hashA1);
   assert.equal(parsedDefault.targetPackage, undefined);
   assert.equal(parsedDefault.details, undefined);
-
-  // Opt-in: DEVGEN_FRICTION_LOG_PACKAGES=1 allows package + crash details, while serial stays hashed
-  process.env.DEVGEN_FRICTION_LOG_PACKAGES = '1';
-  FrictionLogger.record({
-    timestamp: new Date().toISOString(),
-    toolName: 'gesture_crash_watchdog',
-    errorMessage: 'Application Fatal Crash or ANR detected in Android OS telemetry!',
-    type: 'APP_CRASH',
-    targetPackage: PKG,
-    serial: RAW_SERIAL,
-    details: CRASH_DETAIL,
-  });
-  const lines = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8').trim().split('\n');
-  assert.equal(lines.length, 2);
-  const parsedOptIn = JSON.parse(lines[1]) as Record<string, unknown>;
-  assert.equal(parsedOptIn.serial, hashA1);
-  assert.equal(parsedOptIn.targetPackage, PKG);
-  assert.equal(parsedOptIn.details, CRASH_DETAIL);
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 
   // Crash radar stderr must not log raw serial on failure
-  const stderrLines: string[] = [];
+  const consoleLines: string[] = [];
   const origConsoleError = console.error;
-  console.error = (...args: unknown[]) => { stderrLines.push(args.map(String).join(' ')); };
+  console.error = (...args: unknown[]) => { consoleLines.push(args.map(String).join(' ')); };
   try {
     const failingBridge = {
       executeShell: async () => { throw new Error('logcat unavailable'); },
@@ -2038,9 +2045,10 @@ test('P1 privacy: friction logs pseudonymize device serials and omit package/cra
   } finally {
     console.error = origConsoleError;
   }
-  const combinedStderr = stderrLines.join('\n');
+  const combinedStderr = consoleLines.join('\n');
   assert.ok(!combinedStderr.includes(RAW_SERIAL), 'crash radar stderr must not contain raw serial');
   assert.ok(combinedStderr.includes(hashA1), 'crash radar stderr should include pseudonymized device tag');
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 });
 
 test('P2 privacy: MCP crash alerts suppress raw logcat excerpts and sentinels by default while keeping safe structured diagnostics', async (t) => {
@@ -2060,22 +2068,21 @@ test('P2 privacy: MCP crash alerts suppress raw logcat excerpts and sentinels by
   ].join('\n');
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-p2-privacy-'));
+  const origCwd = process.cwd();
+  process.chdir(root);
   const prevRaw = process.env.DEVGEN_INCLUDE_RAW_CRASH_EXCERPT;
-  const prevPkg = process.env.DEVGEN_FRICTION_LOG_PACKAGES;
   delete process.env.DEVGEN_INCLUDE_RAW_CRASH_EXCERPT;
-  delete process.env.DEVGEN_FRICTION_LOG_PACKAGES;
-  FrictionLogger.setBaseDir(root);
+  const stderr = captureStderr();
   const stderrLines: string[] = [];
   const origConsoleError = console.error;
   console.error = (...args: unknown[]) => { stderrLines.push(args.map(String).join(' ')); };
 
   t.after(() => {
     console.error = origConsoleError;
+    stderr.restore();
     if (prevRaw === undefined) delete process.env.DEVGEN_INCLUDE_RAW_CRASH_EXCERPT;
     else process.env.DEVGEN_INCLUDE_RAW_CRASH_EXCERPT = prevRaw;
-    if (prevPkg === undefined) delete process.env.DEVGEN_FRICTION_LOG_PACKAGES;
-    else process.env.DEVGEN_FRICTION_LOG_PACKAGES = prevPkg;
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -2134,20 +2141,19 @@ test('P2 privacy: MCP crash alerts suppress raw logcat excerpts and sentinels by
     await server.close();
   }
 
-  // 2. friction.jsonl must not contain sentinels even when DEVGEN_FRICTION_LOG_PACKAGES=1
-  const journalDefault = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8');
-  assertNoCrashSentinels(journalDefault, 'friction.jsonl default');
-  assertNoCrashSentinels(stderrLines.join('\n'), 'stderr default');
+  // 2. stderr diagnostics must not contain sentinels and must perform zero disk writes
+  assertNoCrashSentinels(stderr.read(), 'friction stderr default');
+  assertNoCrashSentinels(stderrLines.join('\n'), 'console.error default');
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 
-  process.env.DEVGEN_FRICTION_LOG_PACKAGES = '1';
-  const alertWithPkgLog = await SubconsciousAnomalyRadar.inspectCrash(
+  const alertSafe = await SubconsciousAnomalyRadar.inspectCrash(
     { executeShell: async () => `${javaCrash}\n` } as unknown as AdbBridge,
-    'serial-p2-pkg-optin',
+    'serial-p2-safe',
     PKG
   );
-  assert.ok(alertWithPkgLog);
-  assert.equal(alertWithPkgLog.diagnostic?.rawExcerptIncluded, false);
-  assertNoCrashSentinels(JSON.stringify(alertWithPkgLog), 'inspectCrash with package logging only');
+  assert.ok(alertSafe);
+  assert.equal(alertSafe.diagnostic?.rawExcerptIncluded, false);
+  assertNoCrashSentinels(JSON.stringify(alertSafe), 'inspectCrash default');
 
   // 3. ANR and native crash classification stay safe and leak-free
   const anrLog = `11-16 12:00:01.123 100 100 E ActivityManager: ANR in ${PKG} (${PKG}/.MainActivity)\nReason: ${USER_TEXT} ${TOKEN} /data/${FILE_PATH}`;
@@ -2233,9 +2239,12 @@ test('Phase 1 privacy: centralized redaction protects password and editable fiel
   ].join('');
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-phase1-privacy-'));
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   t.after(() => {
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -2312,12 +2321,12 @@ test('Phase 1 privacy: centralized redaction protects password and editable fiel
     const flick = await client.callTool({ name: 'devgen_lite_dispatch_gesture', arguments: { action: 'scroll_up', targetPackage: PKG } });
     assertNoSecrets(JSON.stringify(flick), 'flick response');
 
-    // 4. element-not-found error (getScreenSummary) -> MCP error AND friction.jsonl
+    // 4. element-not-found error (getScreenSummary) -> MCP error AND stderr diagnostics (zero disk writes)
     const notFound = await client.callTool({ name: 'devgen_lite_dispatch_gesture', arguments: { action: 'tap', targetLabel: 'DoesNotExist', targetPackage: PKG } });
     assert.equal(notFound.isError, true);
     assertNoSecrets(JSON.stringify(notFound), 'element-not-found error');
-    const journal = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8');
-    assertNoSecrets(journal, 'friction.jsonl after element-not-found');
+    assertNoSecrets(stderr.read(), 'stderr diagnostics after element-not-found');
+    assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
   } finally {
     await client.close();
     await server.close();
@@ -2430,15 +2439,18 @@ test('Nested child label redaction: findContainedLabel skips editable, password,
   assert.ok(selected);
   assert.deepEqual(selected.center, { x: 155, y: 300 });
 
-  // MCP inspect_screen + wait_for_change + element-not-found error + friction.jsonl
+  // MCP inspect_screen + wait_for_change + element-not-found error + stderr diagnostics (zero disk writes)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-nested-privacy-'));
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   const server = new Server({ name: 'nested-privacy-test', version: '1.0.0' }, { capabilities: { tools: {}, prompts: {} } });
   const client = new Client({ name: 'nested-privacy-client', version: '1.0.0' });
   t.after(async () => {
     await client.close();
     await server.close();
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
   const bridge = {
@@ -2488,7 +2500,8 @@ test('Nested child label redaction: findContainedLabel skips editable, password,
   const notFound = await client.callTool({ name: 'devgen_lite_dispatch_gesture', arguments: { action: 'tap', targetLabel: 'MissingTarget', targetPackage: PKG } });
   assert.equal(notFound.isError, true);
   assertNoNestedSecrets(JSON.stringify(notFound), 'element-not-found error');
-  assertNoNestedSecrets(fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8'), 'friction.jsonl');
+  assertNoNestedSecrets(stderr.read(), 'stderr diagnostics');
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 });
 
 test('Distinct content-desc suppression on EditText, focused Compose/WebView View, and nested clickable parent', async (t) => {
@@ -2536,15 +2549,18 @@ test('Distinct content-desc suppression on EditText, focused Compose/WebView Vie
     assertAbsent(UiNodeFinder.getSafeDisplayLabel(node), 'getSafeDisplayLabel');
   }
 
-  // Full MCP pipeline + error + friction.jsonl
+  // Full MCP pipeline + error + stderr diagnostics (zero disk writes)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-desc-privacy-'));
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   const server = new Server({ name: 'desc-privacy-test', version: '1.0.0' }, { capabilities: { tools: {}, prompts: {} } });
   const client = new Client({ name: 'desc-privacy-client', version: '1.0.0' });
   t.after(async () => {
     await client.close();
     await server.close();
-    FrictionLogger.setBaseDir(path.resolve('.devgen', 'logs'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
   });
   const bridge = {
@@ -2594,7 +2610,8 @@ test('Distinct content-desc suppression on EditText, focused Compose/WebView Vie
   const notFound = await client.callTool({ name: 'devgen_lite_dispatch_gesture', arguments: { action: 'tap', targetLabel: 'MissingButton', targetPackage: PKG } });
   assert.equal(notFound.isError, true);
   assertAbsent(JSON.stringify(notFound), 'element-not-found error');
-  assertAbsent(fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8'), 'friction.jsonl');
+  assertAbsent(stderr.read(), 'stderr diagnostics');
+  assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
 });
 
 test('Phase 1: exact success tokens, 64 KiB UTF-8 clipboard limit, and typed non-swallowed errors', async (t) => {
@@ -2602,12 +2619,12 @@ test('Phase 1: exact success tokens, 64 KiB UTF-8 clipboard limit, and typed non
   const PINCH_SHA256 = 'ecef011d7a31be8c27326b043163b0ab1707eb93cea9b5e34c3710a8f9650a3a';
   const SENTINEL = 'SYNTHETIC_CLIP_SECRET_948271';
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-phase1-'));
-  const prevLogDir = process.env.DEVGEN_FRICTION_LOG_DIR;
-  FrictionLogger.setBaseDir(root);
+  const origCwd = process.cwd();
+  process.chdir(root);
+  const stderr = captureStderr();
   t.after(() => {
-    if (prevLogDir === undefined) delete process.env.DEVGEN_FRICTION_LOG_DIR;
-    else process.env.DEVGEN_FRICTION_LOG_DIR = prevLogDir;
-    FrictionLogger.setBaseDir(path.join(os.tmpdir(), 'devgen-friction-reset'));
+    stderr.restore();
+    process.chdir(origCwd);
     fs.rmSync(root, { recursive: true, force: true });
     ClipboardHelper.clearDeploymentCache();
     PinchHelper.clearDeploymentCache();
@@ -2925,9 +2942,10 @@ test('Phase 1: exact success tokens, 64 KiB UTF-8 clipboard limit, and typed non
       assert.match(serialized, /CLIPBOARD_HELPER_FAILED/);
       assert.match(serialized, /Clean-room clipboard helper failed before paste; no paste was dispatched\./);
       assert.equal(serialized.includes(SENTINEL), false);
-      const friction = fs.readFileSync(path.join(root, 'friction.jsonl'), 'utf8');
+      const friction = stderr.read();
       assert.equal(friction.includes(SENTINEL), false);
       assert.equal(friction.includes(Buffer.from(unicodeSecret, 'utf8').toString('base64')), false);
+      assert.equal(fs.existsSync(path.join(root, '.devgen', 'logs', 'friction.jsonl')), false);
     } finally {
       await client.close();
       await server.close();

@@ -22,7 +22,7 @@ async function main(): Promise<void> {
     (process.argv.includes('--interactions') || process.env.DEVGEN_LITE_TEST_INTERACTIONS === '1' || process.env.DEVGEN_TEST_INTERACTIONS === '1');
   const requestedPackage = process.argv.slice(2).find(arg => !arg.startsWith('--')) || process.env.DEVGEN_LITE_TEST_APP || process.env.DEVGEN_TEST_APP;
   // The SDK forwards only a fixed allowlist of variables, so the configuration documented in
-  // .env.example (ADB_PATH, DEVGEN_FRICTION_LOG_DIR, DEVGEN_SLOW_TOOL_MS) would never reach the
+  // .env.example (ADB_PATH, DEVGEN_SLOW_TOOL_MS, DEVGEN_INCLUDE_RAW_CRASH_EXCERPT) would never reach the
   // server. Forward this process's environment so the harness can exercise documented settings.
   const inheritedEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {

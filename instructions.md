@@ -38,7 +38,7 @@ Structural text responses avoid image payloads but still consume text tokens; la
 - Cloning proceeds through reference study, separately approved target implementation and evidence comparison. Optical captures and motion traces are raw observations; source design tokens and original animation parameters are not recovered. Read `evidenceBoundary` and provenance: correspondence, build freshness and visual/behavioral parity remain unverified. Comparison is not clone certification.
 - Inferred motion physics profiles match pixel-change traces against presets rather than recovered animator curves. Only live consistent, settled target reads yield dependable observations.
 
-## 6. Privacy & Diagnostics Retention
-- Friction logs are written to `.devgen/logs/friction.jsonl` (or `DEVGEN_FRICTION_LOG_DIR`).
-- Device serials are pseudonymized deterministically (`device:<12-hex-sha256>`), and request args retain only reviewed numeric/boolean metadata. `targetPackage` and `APP_CRASH` `details` are omitted by default unless `DEVGEN_FRICTION_LOG_PACKAGES=1` is set.
-- Raw Android logcat crash excerpts (up to 4,000 characters) are suppressed by default unless `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT=1` is set (and persisted to `friction.jsonl` only when both flags are enabled). Logs remain strictly local and can be purged at any time by removing the `.devgen/logs` directory.
+## 6. Privacy & Diagnostics
+- Redacted, pseudonymized friction diagnostics (`ERROR`, `LATENCY_SPIKE`, `APP_CRASH`) are emitted to `stderr` only — zero disk writes are performed.
+- Device serials are pseudonymized deterministically (`device:<12-hex-sha256>`), request args retain only reviewed numeric/boolean metadata, and `targetPackage` plus `APP_CRASH` `details` are always omitted from `stderr` diagnostics.
+- Raw Android logcat crash excerpts (up to 4,000 characters) are suppressed by default in MCP crash alerts unless `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT=1` is explicitly set for strictly local troubleshooting (never included in `FrictionLogger` `stderr` lines).

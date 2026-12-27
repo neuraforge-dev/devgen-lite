@@ -1,6 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 
 /**
  * Diagnostic record representing an operational friction, tool failure, or anomaly
@@ -21,13 +19,11 @@ export interface FrictionRecord {
 }
 
 /**
- * High-performance, zero-overhead append-only operational friction journal.
- * Records exceptions, tool failures, and subconscious anomalies into `.devgen/logs/friction.jsonl`.
+ * Stateless stderr-only operational friction diagnostics.
+ * Emits redacted, pseudonymized single-line JSON records to `stderr` with zero disk I/O.
  *
- * Adheres strictly to the Pure Complementarity & Radical Simplicity doctrine:
  * - Completely non-fatal: errors during logging never break or propagate to MCP callers.
- * - Zero GUI/dashboard bloat: pure, token-frugal JSONL format for easy parsing and audits.
- * - Bounded retention: periodically prunes oldest entries to prevent unbounded disk growth.
+ * - Zero disk footprint: never creates directories or writes log files.
  */
 export class FrictionLogger {
   /**
@@ -39,27 +35,11 @@ export class FrictionLogger {
     const configured = Number(process.env.DEVGEN_SLOW_TOOL_MS?.trim());
     return Number.isFinite(configured) && configured > 0 ? configured : 5000;
   })();
-  private static readonly MAX_ENTRIES = 1000;
-  /**
-   * Diagnostics land in DEVGEN_FRICTION_LOG_DIR when it is set. Otherwise they land under the process
-   * working directory, which for a stdio server the client launches is that client's directory rather
-   * than this package's, so set the variable whenever the location has to be predictable.
-   */
-  private static baseDir = process.env.DEVGEN_FRICTION_LOG_DIR?.trim() || path.resolve(process.cwd(), '.devgen', 'logs');
-  private static logFile = path.join(FrictionLogger.baseDir, 'friction.jsonl');
-
-  /**
-   * Overrides base storage directory (useful for testing or customized deployments)
-   */
-  static setBaseDir(dir: string): void {
-    FrictionLogger.baseDir = dir;
-    FrictionLogger.logFile = path.join(dir, 'friction.jsonl');
-  }
 
   /**
    * Produces a deterministic SHA-256 pseudonym for a device serial (not irreversible anonymization,
-   * because short hardware serials can be low-entropy) so raw serials are not persisted to friction
-   * logs or stderr diagnostics by default. The 12-hex prefix (48 bits) is sized for local correlation.
+   * because short hardware serials can be low-entropy) so raw serials are not emitted in stderr
+   * diagnostics by default. The 12-hex prefix (48 bits) is sized for local correlation.
    */
   static pseudonymizeSerial(serial: string | undefined): string | undefined {
     if (!serial) return undefined;
@@ -75,36 +55,23 @@ export class FrictionLogger {
   }
 
   /**
-   * Package names and raw crash excerpts are omitted from persisted friction logs by default.
-   * Set DEVGEN_FRICTION_LOG_PACKAGES=1 to opt in during local troubleshooting.
-   */
-  static shouldLogPackageName(): boolean {
-    const raw = process.env.DEVGEN_FRICTION_LOG_PACKAGES?.trim().toLowerCase();
-    return raw === '1' || raw === 'true';
-  }
-
-  /**
-   * Appends an operational friction or failure record atomically.
-   * Completely non-fatal by construction: logging failures never crash the server.
+   * Emits a redacted, pseudonymized diagnostic record as a single compact JSON line to stderr.
+   * Always omits `targetPackage` and `APP_CRASH` `details` so sensitive identifiers and raw
+   * crash excerpts never leak into stderr diagnostics. Non-fatal by construction.
    */
   static record(entry: FrictionRecord): void {
     try {
-      if (!fs.existsSync(FrictionLogger.baseDir)) {
-        fs.mkdirSync(FrictionLogger.baseDir, { recursive: true });
-      }
-
-      const logPackages = FrictionLogger.shouldLogPackageName();
       const safeEntry: FrictionRecord = {
-        ...entry,
+        timestamp: entry.timestamp,
+        toolName: entry.toolName,
+        errorMessage: entry.errorMessage,
+        type: entry.type,
         serial: FrictionLogger.pseudonymizeSerial(entry.serial),
-        targetPackage: logPackages ? entry.targetPackage : undefined,
-        details: entry.type === 'APP_CRASH' && !logPackages ? undefined : entry.details,
+        latencyMs: entry.latencyMs,
+        argsSummary: entry.argsSummary,
+        details: entry.type === 'APP_CRASH' ? undefined : entry.details,
       };
-
-      const line = JSON.stringify(safeEntry) + '\n';
-      fs.appendFileSync(FrictionLogger.logFile, line, 'utf-8');
-
-      FrictionLogger.pruneIfNeeded();
+      process.stderr.write(JSON.stringify(safeEntry) + '\n');
     } catch {
       // Non-fatal by construction: diagnostic telemetry must never break server flow
     }
@@ -157,26 +124,4 @@ export class FrictionLogger {
       .map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
     return pattern ? message.replace(new RegExp(pattern, 'g'), '[REDACTED]') : message;
   }
-
-  /**
-   * Truncates the log file if it exceeds MAX_ENTRIES to prevent unbounded disk usage.
-   */
-  private static pruneIfNeeded(): void {
-    try {
-      if (!fs.existsSync(FrictionLogger.logFile)) return;
-      const stats = fs.statSync(FrictionLogger.logFile);
-      // Only inspect line count if file size exceeds ~250 KB
-      if (stats.size < 256 * 1024) return;
-
-      const content = fs.readFileSync(FrictionLogger.logFile, 'utf-8');
-      const lines = content.trim().split('\n');
-      if (lines.length > FrictionLogger.MAX_ENTRIES) {
-        const retained = lines.slice(-FrictionLogger.MAX_ENTRIES);
-        fs.writeFileSync(FrictionLogger.logFile, retained.join('\n') + '\n', 'utf-8');
-      }
-    } catch {
-      // Non-critical
-    }
-  }
-
 }
