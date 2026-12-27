@@ -22,7 +22,7 @@
 
 | Area | Capability |
 | --- | --- |
-| **Structural Observation** | Reads live Android accessibility hierarchy labels, clickables, editable inputs, scroll containers, and keyboard geometry via `devgen_lite_inspect_screen`. |
+| **Structural Observation** | Reads live Android accessibility hierarchy labels, clickables (`[disabled]`/`[checked]`/`[selected]`/`[hidden]` exception tags), editable inputs, scroll containers, keyboard geometry, and honest display rotation (omitted when unavailable) via `devgen_lite_inspect_screen`. |
 | **Visual Observation** | Captures full-screen or cropped Base64 PNG images (`devgen_lite_capture_screen`) with `isBlank` detection, clamped crop bounds, scaling, and pre-decode deduplication, plus `devgen_lite_capture_motion_reel` (`mode: "burst"` default or `mode: "high_fps"` 60fps `DevGenSlice` Contact Sheet PNG with optional `triggerAction`). |
 | **Interaction & Input** | Dispatches `tap`, `press_and_hold`, `swipe`, `scroll`, `fling`, dual-pointer `pinch`, `text` (ASCII direct + Unicode clipboard fallback), hardware `key`, and `dismiss_keyboard` via `devgen_lite_dispatch_gesture`. |
 | **Settling & Change Detection** | Waits for screen settlement and diffs added/removed hierarchy nodes (`devgen_lite_wait_for_change`). |

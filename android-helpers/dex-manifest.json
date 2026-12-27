@@ -3,10 +3,23 @@
   "toolchain": {
     "jdkMajor": 17,
     "jdkDistribution": "temurin",
-    "javacFlags": ["--release", "8", "-g:none", "-encoding", "UTF-8", "-Xlint:all", "-Werror"],
+    "javacFlags": [
+      "--release",
+      "8",
+      "-g:none",
+      "-encoding",
+      "UTF-8",
+      "-Xlint:all",
+      "-Werror"
+    ],
     "compileSdk": "android-34",
     "buildTools": "35.0.0",
-    "d8Flags": ["--release", "--min-api", "26", "--no-desugaring"]
+    "d8Flags": [
+      "--release",
+      "--min-api",
+      "26",
+      "--no-desugaring"
+    ]
   },
   "helpers": {
     "DevGenClip": {
@@ -51,8 +64,8 @@
         "tsWrapper": "src/touch/clean-room-inspect-dex.ts",
         "base64Constant": "CLEAN_ROOM_INSPECT_DEX_BASE64",
         "dexVersion": "038",
-        "byteSize": 8556,
-        "sha256": "20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3",
+        "byteSize": 9200,
+        "sha256": "d17e6caada528d1d8573b4e1748977f9f9dbe3c6fbc5268420814bff379901b5",
         "reproducible": true,
         "staticPolicyScan": "passed",
         "workflowRunId": "52052682869",

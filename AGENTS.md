@@ -18,7 +18,7 @@
 - **Read-Only Target Guard:** Do not modify target application source code without explicit authorization from the project owner.
 
 ## 4. Universal Sensory & Perception Standards
-- **Hierarchy & Structural Inspection:** Live hierarchy inspection (`devgen_lite_inspect_screen`); text tokens and device-read latency remain.
+- **Hierarchy & Structural Inspection:** Live hierarchy inspection (`devgen_lite_inspect_screen`); text tokens and device-read latency remain. Clean-room `DevGenInspect` emits `visible-to-user` (exception-only `[hidden]` tag when `false`) and actual display rotation (omitted when unavailable).
 - **Dynamic Motion, Transitions & Physics:** Multi-frame temporal motion reel (`devgen_lite_capture_motion_reel`) supporting `mode: "burst"` (default `screencap` burst, `frameCount` 2–8, `maxDimension: 1024`, single-pass scale, dedup; `effectiveFps: null` when timestamps do not advance) and `mode: "high_fps"` (60fps `screenrecord` + clean-room `DevGenSlice` single Contact Sheet PNG, `tileMaxDim` 120–720, optional `crop`, `usedSyncFallback`/`syncFallbackCount`, `isDuplicateOfPrevious`/`duplicateFrameCount`, factual `videoDurationMs === 0` notice), plus optional `triggerAction` / `triggerDelayMs` (`timingSource: "host_adb_dispatch"`, distinct from MP4 `requestedMs`). Raw pixel-diff timeline sampling (`devgen_lite_extract_motion_physics`) reports `CHANGE_SAMPLED` / `NO_CHANGE_SAMPLED` under `HOST_WALL_CLOCK_MS` with `isBlank` detection and no preset/easing recovery.
 - **Holistic Visual & Aesthetic Auditing:** Full-screen capture (`devgen_lite_capture_screen`). Treat `isBlank: true` factually (near-black/uniform pixels, display off, or `FLAG_SECURE`) without speculating about hidden UI content.
 

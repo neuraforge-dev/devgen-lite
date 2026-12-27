@@ -445,6 +445,7 @@ export class UiNodeFinder {
     let selected = false;
     let checked = false;
     let password = false;
+    let visibleToUser: boolean | undefined;
 
     // Single linear pass over attribute="value" or attribute='value' pairs (anchored so foo-text cannot match text)
     const attrRegex = /(?:^|\s)([a-zA-Z-]+)=(?:"([^"]*)"|'([^']*)')/g;
@@ -489,6 +490,10 @@ export class UiNodeFinder {
         case 'password':
           password = val === 'true';
           break;
+        case 'visible-to-user':
+          if (val === 'true') visibleToUser = true;
+          else if (val === 'false') visibleToUser = false;
+          break;
       }
     }
 
@@ -505,6 +510,7 @@ export class UiNodeFinder {
       selected,
       checked,
       password,
+      ...(visibleToUser !== undefined ? { visibleToUser } : {}),
     };
   }
 
@@ -569,6 +575,7 @@ export class UiNodeFinder {
         selected: attrs.selected,
         checked: attrs.checked,
         password: attrs.password,
+        ...(attrs.visibleToUser !== undefined ? { visibleToUser: attrs.visibleToUser } : {}),
       });
     }
 
@@ -705,10 +712,19 @@ export class UiNodeFinder {
 
     if (scored.length === 0) return undefined;
 
-    // Stable sort by score descending; throw on tied top score so callers never silently pick an arbitrary element.
-    scored.sort((a, b) => b.score - a.score);
+    // Stable sort by score descending, preferring visibleToUser !== false on score ties.
+    // Throw on tied top score among equally visible nodes so callers never silently pick an arbitrary element.
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const aHidden = a.node.visibleToUser === false ? 1 : 0;
+      const bHidden = b.node.visibleToUser === false ? 1 : 0;
+      return aHidden - bHidden;
+    });
     const topScore = scored[0].score;
-    const tiedTop = scored.filter((s) => s.score === topScore).map((s) => s.node);
+    const topHidden = scored[0].node.visibleToUser === false;
+    const tiedTop = scored
+      .filter((s) => s.score === topScore && (s.node.visibleToUser === false) === topHidden)
+      .map((s) => s.node);
     if (tiedTop.length > 1) {
       const details = tiedTop.slice(0, 5).map((node, i) => {
         const idSuffix = node.resourceId ? ` [#${node.resourceId.split('/').pop()}]` : '';
@@ -794,6 +810,13 @@ export class UiNodeFinder {
         return value === targetDesc || (strippedDesc.length > 0 && stripTrailingEllipsis(value) === strippedDesc);
       });
       if (exactDesc.length > 0) candidates = exactDesc;
+    }
+    if (candidates.length > 1) {
+      // 0. Prefer visible nodes over visible-to-user="false" nodes without dropping a lone hidden match
+      const visibleOnly = candidates.filter(node => node.visibleToUser !== false);
+      if (visibleOnly.length > 0) {
+        candidates = visibleOnly;
+      }
     }
     if (candidates.length > 1) {
       // 1. If explicitly clickable candidates exist, prefer them over passive labels
@@ -1059,6 +1082,7 @@ export class UiNodeFinder {
       checked: boolean;
       isSmallTarget: boolean;
       resourceIdSuffix?: string;
+      visibleToUser?: boolean;
     }>;
     inputs: Array<{
       label: string;
@@ -1066,6 +1090,7 @@ export class UiNodeFinder {
       center: { x: number; y: number };
       bounds?: { left: number; top: number; right: number; bottom: number };
       resourceIdSuffix?: string;
+      visibleToUser?: boolean;
     }>;
     texts: string[];
     unlabeledCount: number;
@@ -1094,6 +1119,7 @@ export class UiNodeFinder {
       checked: boolean;
       isSmallTarget: boolean;
       resourceIdSuffix?: string;
+      visibleToUser?: boolean;
     }> = [];
     const inputs: Array<{
       label: string;
@@ -1101,6 +1127,7 @@ export class UiNodeFinder {
       center: { x: number; y: number };
       bounds?: { left: number; top: number; right: number; bottom: number };
       resourceIdSuffix?: string;
+      visibleToUser?: boolean;
     }> = [];
     const textsSet = new Set<string>();
     const smallTargetWarnings: string[] = [];
@@ -1131,6 +1158,7 @@ export class UiNodeFinder {
           center: node.center,
           bounds: node.bounds,
           resourceIdSuffix,
+          ...(node.visibleToUser !== undefined ? { visibleToUser: node.visibleToUser } : {}),
         });
       } else if (node.clickable) {
         const width = node.bounds.right - node.bounds.left;
@@ -1150,6 +1178,7 @@ export class UiNodeFinder {
               checked: !!node.checked,
               isSmallTarget: isSmall,
               resourceIdSuffix,
+              ...(node.visibleToUser !== undefined ? { visibleToUser: node.visibleToUser } : {}),
             });
 
             if (isSmall && node.enabled !== false) {
@@ -1654,6 +1683,7 @@ interface ParsedNodeAttributes {
   selected: boolean;
   checked: boolean;
   password: boolean;
+  visibleToUser?: boolean;
   pkg: string;
 }
 

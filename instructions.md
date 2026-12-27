@@ -8,7 +8,7 @@ DevGen Lite is a local sensory-motor MCP bridge for a connected Android device o
 
 ## 2. Evidence-Based Observation Pipeline
 Structural text responses avoid image payloads but still consume text tokens; latency depends on device reads and processing.
-1. **Structural Inspection (devgen_lite_inspect_screen):** Read available hierarchy labels, clickables, inputs and scroll containers after arrival or transitions. Hierarchy coverage is incomplete; response consumes text tokens.
+1. **Structural Inspection (devgen_lite_inspect_screen):** Read available hierarchy labels, clickables, inputs and scroll containers after arrival or transitions. Hierarchy coverage is incomplete; response consumes text tokens. `DevGenInspect` emits `visible-to-user` (rendered as exception-only `[hidden]` when `false`) and actual display rotation (omitting `rotation` when unavailable).
 2. **Physical Touch Actuation (devgen_lite_dispatch_gesture):**
    - Dispatch coordinate or semantic-label contact; settling can record changes, not proof of the intended outcome.
    - Set settle: false to skip the post-contact observation: no settle verdict, no post-action observation and no Next Screen Elements are returned, while a combined drift and crash health probe still runs and reports through driftAlert. No latency guarantee is provided either way. Optional feedback inspection returns an image; pixel changes do not establish ripple identity.

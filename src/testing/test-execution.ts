@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
-import { UiNodeFinder } from '../touch/ui-node-finder.js';
+import { UiNodeFinder, extractCompleteHierarchyXml } from '../touch/ui-node-finder.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
@@ -1051,4 +1051,57 @@ test('devgen_lite_inspect_screen does not push duplicate count-only headers into
   assert.ok(!sections.some((s) => s.startsWith('🔘 Clickable Elements')));
   assert.ok(!sections.some((s) => s.startsWith('📝 Editable Inputs')));
   assert.ok(!sections.some((s) => s.startsWith('📄 Visible Text')));
+});
+
+test('visible-to-user parses tri-state, emits [hidden] only when false, deprioritizes hidden matches, and allows omitted rotation', () => {
+  const xml = `<hierarchy>
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.Button" text="Vis" clickable="true" visible-to-user="true" bounds="[10,10][200,80]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Unk" clickable="true" bounds="[10,90][200,160]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Hid" clickable="true" visible-to-user="false" bounds="[10,170][200,240]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Dup" clickable="true" visible-to-user="false" bounds="[10,250][200,320]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Dup" clickable="true" visible-to-user="true" bounds="[10,330][200,400]"/>
+    </node>
+  </hierarchy>`;
+
+  // 1. Omitted rotation attribute still passes structural XML completeness validation
+  assert.equal(extractCompleteHierarchyXml(xml), xml);
+
+  // 2. Tri-state parsing
+  const nodes = UiNodeFinder.parseNodes(xml, pkg);
+  assert.equal(nodes.find((n) => n.text === 'Vis')?.visibleToUser, true);
+  assert.equal(nodes.find((n) => n.text === 'Unk')?.visibleToUser, undefined);
+  assert.equal(nodes.find((n) => n.text === 'Hid')?.visibleToUser, false);
+
+  // 3. Exception-only [hidden] tag in text output
+  const inspection = UiNodeFinder.getCompactInspection(xml, pkg);
+  const evidence = createInspectionEvidence('vis-dev', {
+    xml, treePackage: pkg, foregroundPackage: pkg, foregroundActivity: 'Main', consistent: true,
+    dumpSource: 'devgen_inspect',
+  }, pkg, {
+    hierarchyDerived: { status: 'AVAILABLE', data: { inspection }, reason: null },
+    contactHistory: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+    sourceTextMatches: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+    keyboard: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+    icons: { status: 'NOT_REQUESTED', data: null, reason: 'none' },
+    layoutShift: { status: 'NOT_REQUESTED', data: null, reason: 'none' },
+  }, []);
+  const textLines = formatInspectionEvidence(evidence).split('\n');
+  assert.doesNotMatch(textLines.find((l) => l.includes('"Vis"')) ?? '', /\[hidden\]/);
+  assert.doesNotMatch(textLines.find((l) => l.includes('"Unk"')) ?? '', /\[hidden\]/);
+  assert.match(textLines.find((l) => l.includes('"Hid"')) ?? '', /\[hidden\]/);
+
+  // 4. resolveTapTarget & findElement prefer visible node over hidden duplicate, yet keep lone hidden node
+  const tapDup = UiNodeFinder.resolveTapTarget(xml, { packageName: pkg }, 'Dup');
+  assert.equal(tapDup?.visibleToUser, true);
+  assert.equal(tapDup?.center.y, 365);
+
+  const findDup = UiNodeFinder.findElement(xml, { text: 'Dup' }, pkg);
+  assert.equal(findDup?.visibleToUser, true);
+  assert.equal(findDup?.center.y, 365);
+
+  const loneHiddenTap = UiNodeFinder.resolveTapTarget(xml, { packageName: pkg }, 'Hid');
+  assert.equal(loneHiddenTap?.visibleToUser, false);
+  const loneHiddenFind = UiNodeFinder.findElement(xml, { text: 'Hid' }, pkg);
+  assert.equal(loneHiddenFind?.visibleToUser, false);
 });

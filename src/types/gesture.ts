@@ -155,4 +155,6 @@ export interface UiNodeMatch {
   selected?: boolean;
   checked?: boolean;
   password?: boolean;
+  /** Parsed from `visible-to-user` attribute when emitted by the hierarchy dumper. */
+  visibleToUser?: boolean;
 }
