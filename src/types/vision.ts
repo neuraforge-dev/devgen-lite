@@ -246,7 +246,7 @@ export interface MotionReelOptions {
   maxDimension?: number;
   /** Optional integer downscale factor for backward compatibility in 'burst' mode (clamped to 1..8); overrides maxDimension when set */
   downscaleFactor?: number;
-  /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 480, clamped to 120..720) */
+  /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 720, clamped to 120..1080) */
   tileMaxDim?: number;
   /** Optional sampling interval in ms for 'high_fps' mode (clamped 33..500); dynamically scales frame count up to 24 */
   intervalMs?: number;

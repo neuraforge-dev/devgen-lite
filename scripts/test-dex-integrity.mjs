@@ -1446,7 +1446,7 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
   assert.equal(slice.cleanRoom.byteSize, 16012);
-  assert.equal(slice.cleanRoom.sha256, 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3');
+  assert.equal(slice.cleanRoom.sha256, '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');

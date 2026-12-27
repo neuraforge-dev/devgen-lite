@@ -1370,9 +1370,11 @@ test('capture_motion_reel reports effectiveFps null when timestamps match and ke
 });
 
 test('computeRecordingSize and scaleCropToRecordingSize align safely to multiples of 16', () => {
-  assert.deepEqual(computeRecordingSize(1800, 2880), { width: 1200, height: 1920 });
-  assert.deepEqual(computeRecordingSize(2880, 1800), { width: 1920, height: 1200 });
-  assert.deepEqual(computeRecordingSize(1080, 2400), { width: 864, height: 1920 });
+  assert.deepEqual(computeRecordingSize(1800, 2880), { width: 1792, height: 2880 });
+  assert.deepEqual(computeRecordingSize(2880, 1800), { width: 2880, height: 1792 });
+  assert.deepEqual(computeRecordingSize(1080, 2400), { width: 1072, height: 2400 });
+  assert.deepEqual(computeRecordingSize(3200, 1440), { width: 2880, height: 1296 });
+  assert.deepEqual(computeRecordingSize(2880, 1800, 1920), { width: 1920, height: 1200 });
   assert.deepEqual(computeRecordingSize(240, 320), { width: 240, height: 320 });
   assert.deepEqual(computeRecordingSize(120, 120), { width: 160, height: 160 });
 
@@ -1380,18 +1382,18 @@ test('computeRecordingSize and scaleCropToRecordingSize align safely to multiple
     scaleCropToRecordingSize(
       { x: 180, y: 288, width: 900, height: 1440 },
       { width: 1800, height: 2880 },
-      { width: 1200, height: 1920 }
+      { width: 1792, height: 2880 }
     ),
-    { x: 120, y: 192, width: 600, height: 960 }
+    { x: 179, y: 288, width: 896, height: 1440 }
   );
   // Out-of-bounds crop clamps cleanly inside recording bounds
   assert.deepEqual(
     scaleCropToRecordingSize(
       { x: 1700, y: 2800, width: 500, height: 500 },
       { width: 1800, height: 2880 },
-      { width: 1200, height: 1920 }
+      { width: 1792, height: 2880 }
     ),
-    { x: 1133, y: 1867, width: 67, height: 53 }
+    { x: 1692, y: 2800, width: 100, height: 80 }
   );
 });
 
@@ -1404,7 +1406,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1456,14 +1458,14 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
   });
   assert.ok(res);
 
-  // Verify default high_fps args: 1s time-limit, 1200x1920, 10Mbps, frameCount 6, tileMaxDim 480, scaled crop 120,192,600,960
+  // Verify default high_fps args: 1s time-limit, 1792x2880, 20Mbps, frameCount 6, tileMaxDim 720, scaled crop 179,288,896,1440
   const recCmd = commands.find(c => c.includes('screenrecord --time-limit'));
   assert.ok(recCmd);
-  assert.match(recCmd, /screenrecord --time-limit 1 --size 1200x1920 --bit-rate 10000000 \/data\/local\/tmp\/devgen_reel_.*\.mp4/);
+  assert.match(recCmd, /screenrecord --time-limit 1 --size 1792x2880 --bit-rate 20000000 \/data\/local\/tmp\/devgen_reel_.*\.mp4/);
   assert.match(recCmd, /devgen_reel_.*\.pid/);
   const sliceCmd = commands.find(c => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
-  assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 480 120,192,600,960 autoTrim=true maxPerSheet=9$/);
+  assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 720 179,288,896,1440 autoTrim=true maxPerSheet=9$/);
 
   // Verify cleanup ran for .mp4, .png, .pid, and any multi-sheet glob
   const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && c.includes('.mp4') && !c.includes('screenrecord'));
@@ -1478,7 +1480,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
 
   const sc = res.structuredContent as Record<string, unknown>;
   assert.equal(sc.mode, 'high_fps');
-  assert.deepEqual(sc.recordingSize, { width: 1200, height: 1920 });
+  assert.deepEqual(sc.recordingSize, { width: 1792, height: 2880 });
   assert.equal(sc.videoDurationMs, 1000);
   assert.equal(sc.frameCount, 6);
   assert.equal(sc.emittedImageCount, 1);
@@ -1508,7 +1510,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1550,10 +1552,11 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     /screenrecord failed.*MediaCodec encoder unavailable/
   );
 
-  // Confirm durationMs clamped to 5000ms -> --time-limit 5 and 1080x2400 -> 864x1920
-  const recCmd = commands.find(c => c.includes('screenrecord --time-limit'));
-  assert.ok(recCmd);
-  assert.match(recCmd, /--time-limit 5 --size 864x1920 --bit-rate 10000000/);
+  // Confirm durationMs clamped to 5000ms -> --time-limit 5, native 1072x2400 @ 20Mbps first, then fallback 864x1920 @ 10Mbps
+  const recCmds = commands.filter(c => c.includes('screenrecord --time-limit'));
+  assert.equal(recCmds.length, 2);
+  assert.match(recCmds[0], /--time-limit 5 --size 1072x2400 --bit-rate 20000000/);
+  assert.match(recCmds[1], /--time-limit 5 --size 864x1920 --bit-rate 10000000/);
 
   // Confirm cleanup ran even after screenrecord threw
   const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && c.includes('.mp4') && !c.includes('screenrecord'));
@@ -1572,7 +1575,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1642,7 +1645,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
   assert.equal(images[1].data, sheet1.toString('base64'));
 
   const sc = res.structuredContent as Record<string, unknown>;
-  assert.deepEqual(sc.recordingSize, { width: 1920, height: 1200 });
+  assert.deepEqual(sc.recordingSize, { width: 2880, height: 1792 });
   assert.equal(sc.emittedImageCount, 2);
   assert.equal(sc.effectiveIntervalMs, 50);
   assert.equal(sc.autoTrimApplied, true);
@@ -1803,7 +1806,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1886,7 +1889,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1933,7 +1936,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1998,7 +2001,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3  /data/local/tmp/devgen-lite-slice-cleanroom-fa1f2b6a75f0.dex';
+        return '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a  /data/local/tmp/devgen-lite-slice-cleanroom-5e1a86260826.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;

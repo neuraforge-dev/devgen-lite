@@ -30,8 +30,8 @@ import java.io.RandomAccessFile;
  *
  * Constraints:
  * - frameCount: integer clamped to [2, 24] (default 6 if empty).
- * - tileMaxDim: integer clamped to [120, 720] (default 480).
- * - crop: optional x,y,w,h in video pixel coordinates, clamped safely to frame bounds.
+ * - tileMaxDim: integer clamped to [120, 1080] (default 720).
+ * - crop: optional x,y,w,h in video pixel coordinates, clamped safely to frame bounds (never upscaled).
  *
  * Privacy and safety invariants:
  * - Zero network, subprocess, VMRuntime, or hidden-API operations.
@@ -44,8 +44,8 @@ public final class DevGenSlice {
     private static final int DEFAULT_FRAME_COUNT = 6;
 
     private static final int MIN_TILE_MAX_DIM = 120;
-    private static final int MAX_TILE_MAX_DIM = 720;
-    private static final int DEFAULT_TILE_MAX_DIM = 480;
+    private static final int MAX_TILE_MAX_DIM = 1080;
+    private static final int DEFAULT_TILE_MAX_DIM = 720;
 
     private static final int MIN_INTERVAL_MS = 33;
     private static final int MAX_INTERVAL_MS = 500;

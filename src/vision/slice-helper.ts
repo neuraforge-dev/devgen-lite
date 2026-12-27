@@ -12,10 +12,12 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3';
+const SLICE_DEX_SHA256 = '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
-const SLICE_BIT_RATE = 10_000_000;
-const MAX_RECORDING_LONG_EDGE = 1920;
+const SLICE_BIT_RATE = 20_000_000;
+const MAX_RECORDING_LONG_EDGE = 2880;
+const FALLBACK_SLICE_BIT_RATE = 10_000_000;
+const FALLBACK_RECORDING_LONG_EDGE = 1920;
 const MIN_RECORDING_DIM = 160;
 
 const DEFAULT_HIGH_FPS_DURATION_MS = 1000;
@@ -24,9 +26,9 @@ const MAX_HIGH_FPS_DURATION_MS = 5000;
 const DEFAULT_HIGH_FPS_FRAME_COUNT = 6;
 const MIN_HIGH_FPS_FRAME_COUNT = 2;
 const MAX_HIGH_FPS_FRAME_COUNT = 24;
-const DEFAULT_TILE_MAX_DIM = 480;
+const DEFAULT_TILE_MAX_DIM = 720;
 const MIN_TILE_MAX_DIM = 120;
-const MAX_TILE_MAX_DIM = 720;
+const MAX_TILE_MAX_DIM = 1080;
 const MIN_INTERVAL_MS = 33;
 const MAX_INTERVAL_MS = 500;
 const MAX_TILES_PER_SHEET = 9;
@@ -113,16 +115,17 @@ export function resolveSliceDisplaySize(
 }
 
 /**
- * Computes safe multiple-of-16 recording dimensions capping the long edge at 1920px
- * while preserving aspect ratio (each rounded down to a multiple of 16, minimum 160).
+ * Computes safe multiple-of-16 recording dimensions preserving native resolution
+ * up to `maxLongEdge` (default 2880px), rounding each dimension down to a multiple of 16 (min 160).
  */
 export function computeRecordingSize(
   physicalWidth: number,
-  physicalHeight: number
+  physicalHeight: number,
+  maxLongEdge: number = MAX_RECORDING_LONG_EDGE
 ): { width: number; height: number } {
   const roundDown16 = (dim: number) => Math.max(MIN_RECORDING_DIM, Math.floor(dim / 16) * 16);
   const longEdge = Math.max(physicalWidth, physicalHeight);
-  const scale = longEdge > MAX_RECORDING_LONG_EDGE ? MAX_RECORDING_LONG_EDGE / longEdge : 1;
+  const scale = longEdge > maxLongEdge ? maxLongEdge / longEdge : 1;
   return {
     width: roundDown16(physicalWidth * scale),
     height: roundDown16(physicalHeight * scale),
@@ -400,8 +403,8 @@ export class SliceHelper {
     if (!physicalSize) {
       throw new Error(`Unable to determine physical display size from "wm size" output: ${wmOutput.trim() || '<empty>'}`);
     }
-    const recordingSize = computeRecordingSize(physicalSize.width, physicalSize.height);
-    const scaledCrop = options.crop
+    let recordingSize = computeRecordingSize(physicalSize.width, physicalSize.height);
+    let scaledCrop = options.crop
       ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
       : undefined;
 
@@ -412,44 +415,84 @@ export class SliceHelper {
     const pidPath = `/data/local/tmp/devgen_reel_${runId}.pid`;
     let recordHandle: { promise: Promise<string>; terminate: () => void } | undefined;
     let triggerResult: MotionTriggerResult | undefined;
+    let triggerFailed = false;
     const remoteSheetPaths: string[] = [];
 
-    try {
+    const startAndAwaitRecord = async (
+      targetSize: { width: number; height: number },
+      bitRate: number
+    ): Promise<void> => {
       const recordCmd =
-        `rm -f ${pidPath}; ` +
-        `screenrecord --time-limit ${timeLimitSec} --size ${recordingSize.width}x${recordingSize.height} --bit-rate ${SLICE_BIT_RATE} ${mp4Path} & ` +
+        `rm -f ${pidPath} ${mp4Path}; ` +
+        `screenrecord --time-limit ${timeLimitSec} --size ${targetSize.width}x${targetSize.height} --bit-rate ${bitRate} ${mp4Path} & ` +
         `SR_PID=$!; echo "$SR_PID" > ${pidPath}; wait "$SR_PID"; EXIT_CODE=$?; rm -f ${pidPath}; exit "$EXIT_CODE"`;
       const recordStart = Date.now();
       recordHandle = bridge.startShell(serial, recordCmd, (timeLimitSec + 15) * 1000, signal);
       // Prevent unhandled rejection if screenrecord fails while triggerAction is waiting/running.
       recordHandle.promise.catch(() => {});
 
-      if (options.triggerAction) {
+      if (options.triggerAction && !triggerResult) {
         const triggerDelayMs =
           options.triggerDelayMs !== undefined && Number.isFinite(options.triggerDelayMs)
             ? Math.max(MIN_HIGH_FPS_TRIGGER_DELAY_MS, Math.min(Math.round(options.triggerDelayMs), MAX_TRIGGER_DELAY_MS))
             : DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS;
         await sleepAbortable(triggerDelayMs, signal);
-        triggerResult = await executeMotionTrigger(
-          bridge,
-          serial,
-          options.triggerAction,
-          recordStart,
-          'screenrecord_spawn',
-          signal
-        );
+        try {
+          triggerResult = await executeMotionTrigger(
+            bridge,
+            serial,
+            options.triggerAction,
+            recordStart,
+            'screenrecord_spawn',
+            signal
+          );
+        } catch (triggerErr: unknown) {
+          triggerFailed = true;
+          throw triggerErr;
+        }
       }
 
       try {
         await recordHandle.promise;
+      } finally {
+        recordHandle = undefined;
+      }
+    };
+
+    try {
+      try {
+        await startAndAwaitRecord(recordingSize, SLICE_BIT_RATE);
       } catch (err: unknown) {
         if (signal?.aborted) {
           throw createAbortError('High-FPS motion reel aborted');
         }
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
-      } finally {
-        recordHandle = undefined;
+        if (triggerFailed) {
+          throw err;
+        }
+        const fallbackSize = computeRecordingSize(physicalSize.width, physicalSize.height, FALLBACK_RECORDING_LONG_EDGE);
+        const canFallback =
+          !triggerResult &&
+          (recordingSize.width !== fallbackSize.width ||
+            recordingSize.height !== fallbackSize.height ||
+            (SLICE_BIT_RATE as number) > FALLBACK_SLICE_BIT_RATE);
+        if (!canFallback) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+        }
+        // Retry once at 1920px long-edge / 10 Mbps if encoder rejected native resolution/bitrate.
+        recordingSize = fallbackSize;
+        scaledCrop = options.crop
+          ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
+          : undefined;
+        try {
+          await startAndAwaitRecord(recordingSize, FALLBACK_SLICE_BIT_RATE);
+        } catch (fallbackErr: unknown) {
+          if (signal?.aborted) {
+            throw createAbortError('High-FPS motion reel aborted');
+          }
+          const message = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+          throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+        }
       }
 
       if (signal?.aborted) {

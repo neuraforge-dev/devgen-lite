@@ -367,7 +367,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 downscaleFactor: { type: 'number', description: 'Legacy burst divisor (1-8); overrides maxDimension.' },
                 tileMaxDim: {
                   type: 'number',
-                  description: 'high_fps tile max px (default: 480, 120-720).',
+                  description: 'high_fps tile max px (default: 720, 120-1080).',
                 },
                 crop: {
                   type: 'object',
