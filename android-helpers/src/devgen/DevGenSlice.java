@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -27,7 +28,7 @@ import java.io.RandomAccessFile;
  *   DevGenSlice <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [cropX,cropY,cropW,cropH|none] [key=value...]
  *
  * Optional key=value flags:
- * - intervalMs=<33..500>: derive frame count dynamically across active window (up to 24).
+ * - intervalMs=<16..500>: derive frame count dynamically across active window (up to 24).
  * - autoTrim=<true|false>: trim static lead-in/lead-out frames while keeping anchor frames.
  * - autoCrop=<true|false>: crop to moving-region bounding box when no explicit crop is supplied.
  * - maxPerSheet=<1..9>: maximum tiles per PNG contact sheet (default 9, 3x3).
@@ -51,8 +52,10 @@ public final class DevGenSlice {
     private static final int MAX_TILE_MAX_DIM = 1080;
     private static final int DEFAULT_TILE_MAX_DIM = 720;
 
-    private static final int MIN_INTERVAL_MS = 33;
+    private static final int MIN_INTERVAL_MS = 16;
     private static final int MAX_INTERVAL_MS = 500;
+    private static final long SHORT_ANIM_WINDOW_MS = 400L;
+    private static final int ADAPTIVE_SHORT_MAX_FRAMES = 9;
 
     private static final int MIN_PER_SHEET = 1;
     private static final int MAX_PER_SHEET = 9;
@@ -66,7 +69,8 @@ public final class DevGenSlice {
     private static final int PROBE_MIN_COUNT = 10;
     private static final int PROBE_MAX_COUNT = 28;
     private static final int DIFF_CHANNEL_THRESHOLD = 18;
-    private static final double ACTIVE_DIFF_RATIO_THRESHOLD = 0.005;
+    private static final int MIN_CLUSTER_PIXELS = 6;
+    private static final int MIN_CLUSTER_NEIGHBORS = 2;
     private static final int AUTO_CROP_MIN_PAD_PX = 64;
     private static final double AUTO_CROP_PAD_RATIO = 0.20;
     private static final double AUTO_CROP_MAX_AREA_RATIO = 0.85;
@@ -91,6 +95,36 @@ public final class DevGenSlice {
             this.y = y;
             this.w = w;
             this.h = h;
+        }
+    }
+
+    private static final class DiffResult {
+        final int filteredCount;
+        final int minX;
+        final int minY;
+        final int maxX;
+        final int maxY;
+
+        DiffResult(int filteredCount, int minX, int minY, int maxX, int maxY) {
+            this.filteredCount = filteredCount;
+            this.minX = minX;
+            this.minY = minY;
+            this.maxX = maxX;
+            this.maxY = maxY;
+        }
+    }
+
+    private static final class CandidatePlan {
+        final long[] timestamps;
+        final int droppedDuplicates;
+        final boolean autoCropApplied;
+        final CropSpec autoCrop;
+
+        CandidatePlan(long[] timestamps, int droppedDuplicates, boolean autoCropApplied, CropSpec autoCrop) {
+            this.timestamps = timestamps;
+            this.droppedDuplicates = droppedDuplicates;
+            this.autoCropApplied = autoCropApplied;
+            this.autoCrop = autoCrop;
         }
     }
 
@@ -262,24 +296,51 @@ public final class DevGenSlice {
             }
 
             long windowSpanMs = Math.max(0L, windowEndMs - windowStartMs);
-            int finalFrameCount = frameCount;
+            int candidateFrameCount = frameCount;
             if (intervalMs > 0 && windowSpanMs > 0L) {
                 int derived = (int) Math.floor((double) windowSpanMs / (double) intervalMs) + 1;
-                finalFrameCount = clamp(derived, MIN_FRAME_COUNT, MAX_FRAME_COUNT);
+                candidateFrameCount = clamp(derived, MIN_FRAME_COUNT, MAX_FRAME_COUNT);
+            } else if (autoTrimApplied && windowSpanMs > 0L && windowSpanMs <= SHORT_ANIM_WINDOW_MS
+                    && frameCount <= DEFAULT_FRAME_COUNT) {
+                // Automatically tighten short active animations down to 16ms (up to a single 3x3 sheet).
+                int derived = (int) Math.floor((double) windowSpanMs / (double) MIN_INTERVAL_MS) + 1;
+                candidateFrameCount = clamp(derived, MIN_FRAME_COUNT, ADAPTIVE_SHORT_MAX_FRAMES);
             }
 
-            long[] requestedTimestamps = new long[finalFrameCount];
-            for (int i = 0; i < finalFrameCount; i++) {
-                if (windowSpanMs == 0L || finalFrameCount <= 1) {
-                    requestedTimestamps[i] = windowStartMs;
+            long[] candidateTimestamps = new long[candidateFrameCount];
+            for (int i = 0; i < candidateFrameCount; i++) {
+                if (windowSpanMs == 0L || candidateFrameCount <= 1) {
+                    candidateTimestamps[i] = windowStartMs;
                 } else {
-                    requestedTimestamps[i] = windowStartMs
-                            + Math.round(((double) windowSpanMs * (double) i) / (double) (finalFrameCount - 1));
+                    candidateTimestamps[i] = windowStartMs
+                            + Math.round(((double) windowSpanMs * (double) i) / (double) (candidateFrameCount - 1));
                 }
             }
 
+            int droppedDuplicates = 0;
+            long[] requestedTimestamps = candidateTimestamps;
+            if (durationMs > 0L && (autoTrim || (autoCrop && cropSpec == null))) {
+                CandidatePlan plan = refineCandidatesAndCrop(
+                        retriever,
+                        candidateTimestamps,
+                        autoTrim,
+                        autoCrop && cropSpec == null);
+                if (autoTrim && plan.timestamps.length >= 1) {
+                    requestedTimestamps = plan.timestamps;
+                    droppedDuplicates = plan.droppedDuplicates;
+                }
+                if (autoCrop && cropSpec == null && plan.autoCropApplied && plan.autoCrop != null) {
+                    effectiveCrop = plan.autoCrop;
+                    autoCropApplied = true;
+                }
+            }
+
+            int finalFrameCount = requestedTimestamps.length;
+            long finalSpanMs = finalFrameCount > 1
+                    ? Math.max(0L, requestedTimestamps[finalFrameCount - 1] - requestedTimestamps[0])
+                    : 0L;
             int effectiveIntervalMs = finalFrameCount > 1
-                    ? (int) Math.round((double) windowSpanMs / (double) (finalFrameCount - 1))
+                    ? (int) Math.round((double) finalSpanMs / (double) (finalFrameCount - 1))
                     : 0;
 
             int sheetCount = (finalFrameCount + maxPerSheet - 1) / maxPerSheet;
@@ -290,7 +351,7 @@ public final class DevGenSlice {
             int tileWidth = 0;
             int tileHeight = 0;
             int syncFallbackCount = 0;
-            int duplicateFrameCount = 0;
+            int duplicateFrameCount = droppedDuplicates;
 
             StringBuilder framesJson = new StringBuilder();
             framesJson.append('[');
@@ -525,6 +586,254 @@ public final class DevGenSlice {
         }
     }
 
+    private static int parseVideoDimMetadata(MediaMetadataRetriever retriever, int key) {
+        String raw = retriever.extractMetadata(key);
+        if (raw == null || raw.length() == 0) {
+            return 0;
+        }
+        try {
+            int val = Integer.parseInt(raw.trim());
+            return val > 0 ? val : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static Bitmap fetchProbeFrame(MediaMetadataRetriever retriever, long timeUs) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            Bitmap scaled = retriever.getScaledFrameAtTime(
+                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST, PROBE_MAX_DIM, PROBE_MAX_DIM);
+            if (scaled != null) {
+                return scaled;
+            }
+            return retriever.getScaledFrameAtTime(
+                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PROBE_MAX_DIM, PROBE_MAX_DIM);
+        }
+        Bitmap raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST);
+        if (raw == null) {
+            raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+        }
+        return raw;
+    }
+
+    private static DiffResult computeClusterDiff(
+            int[] prevPixels,
+            int[] currPixels,
+            int width,
+            int height,
+            boolean[] rawDiff) {
+        int total = width * height;
+        for (int i = 0; i < total; i++) {
+            int p0 = prevPixels[i];
+            int p1 = currPixels[i];
+            int dr = Math.abs(Color.red(p1) - Color.red(p0));
+            int dg = Math.abs(Color.green(p1) - Color.green(p0));
+            int db = Math.abs(Color.blue(p1) - Color.blue(p0));
+            rawDiff[i] = Math.max(dr, Math.max(dg, db)) >= DIFF_CHANNEL_THRESHOLD;
+        }
+
+        int filtered = 0;
+        int minX = width;
+        int minY = height;
+        int maxX = -1;
+        int maxY = -1;
+        for (int y = 0; y < height; y++) {
+            int y0 = Math.max(0, y - 1);
+            int y1 = Math.min(height - 1, y + 1);
+            int rowOffset = y * width;
+            for (int x = 0; x < width; x++) {
+                if (!rawDiff[rowOffset + x]) {
+                    continue;
+                }
+                int x0 = Math.max(0, x - 1);
+                int x1 = Math.min(width - 1, x + 1);
+                int neighbors = 0;
+                for (int ny = y0; ny <= y1; ny++) {
+                    int nRow = ny * width;
+                    for (int nx = x0; nx <= x1; nx++) {
+                        if (nx == x && ny == y) {
+                            continue;
+                        }
+                        if (rawDiff[nRow + nx]) {
+                            neighbors++;
+                        }
+                    }
+                }
+                if (neighbors >= MIN_CLUSTER_NEIGHBORS) {
+                    filtered++;
+                    if (x < minX) minX = x;
+                    if (y < minY) minY = y;
+                    if (x > maxX) maxX = x;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        return new DiffResult(filtered, minX, minY, maxX, maxY);
+    }
+
+    private static CropSpec buildPaddedCrop(
+            int rawW,
+            int rawH,
+            int thumbW,
+            int thumbH,
+            int unionMinX,
+            int unionMinY,
+            int unionMaxX,
+            int unionMaxY) {
+        if (rawW <= 0 || rawH <= 0 || thumbW <= 0 || thumbH <= 0 || unionMaxX < unionMinX || unionMaxY < unionMinY) {
+            return null;
+        }
+        double sx = (double) rawW / (double) thumbW;
+        double sy = (double) rawH / (double) thumbH;
+        int boxLeft = (int) Math.floor(unionMinX * sx);
+        int boxTop = (int) Math.floor(unionMinY * sy);
+        int boxRight = (int) Math.ceil((unionMaxX + 1) * sx);
+        int boxBottom = (int) Math.ceil((unionMaxY + 1) * sy);
+        int boxW = Math.max(1, boxRight - boxLeft);
+        int boxH = Math.max(1, boxBottom - boxTop);
+        int padX = Math.max(AUTO_CROP_MIN_PAD_PX, (int) Math.ceil((double) boxW * AUTO_CROP_PAD_RATIO));
+        int padY = Math.max(AUTO_CROP_MIN_PAD_PX, (int) Math.ceil((double) boxH * AUTO_CROP_PAD_RATIO));
+        int cx = clamp(boxLeft - padX, 0, Math.max(0, rawW - 1));
+        int cy = clamp(boxTop - padY, 0, Math.max(0, rawH - 1));
+        int rx = clamp(boxRight + padX, cx + 1, rawW);
+        int ry = clamp(boxBottom + padY, cy + 1, rawH);
+        int cw = Math.max(1, rx - cx);
+        int ch = Math.max(1, ry - cy);
+        double areaRatio = ((double) cw * (double) ch) / ((double) rawW * (double) rawH);
+        if (areaRatio < AUTO_CROP_MAX_AREA_RATIO) {
+            return new CropSpec(cx, cy, cw, ch);
+        }
+        return null;
+    }
+
+    private static CandidatePlan refineCandidatesAndCrop(
+            MediaMetadataRetriever retriever,
+            long[] candidateTimestamps,
+            boolean dropSettledDuplicates,
+            boolean wantAutoCrop) {
+        int count = candidateTimestamps.length;
+        if (count == 0) {
+            return new CandidatePlan(candidateTimestamps, 0, false, null);
+        }
+        int rawW = parseVideoDimMetadata(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+        int rawH = parseVideoDimMetadata(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+        int thumbW = 0;
+        int thumbH = 0;
+        int[] prevKeptPixels = null;
+        int[] currPixels = null;
+        boolean[] rawDiff = null;
+
+        boolean[] keep = new boolean[count];
+        int keptCount = 0;
+        int lastKeptIdx = -1;
+        int lastIdxWithActiveDiff = -1;
+        int unionMinX = Integer.MAX_VALUE;
+        int unionMinY = Integer.MAX_VALUE;
+        int unionMaxX = -1;
+        int unionMaxY = -1;
+
+        for (int i = 0; i < count; i++) {
+            Bitmap raw = fetchProbeFrame(retriever, candidateTimestamps[i] * 1000L);
+            if (raw == null) {
+                keep[i] = true;
+                keptCount++;
+                continue;
+            }
+            Bitmap thumb = null;
+            try {
+                if (thumbW == 0) {
+                    if (rawW == 0) rawW = raw.getWidth();
+                    if (rawH == 0) rawH = raw.getHeight();
+                    double maxDim = (double) Math.max(raw.getWidth(), raw.getHeight());
+                    double scale = maxDim > (double) PROBE_MAX_DIM ? ((double) PROBE_MAX_DIM / maxDim) : 1.0;
+                    thumbW = Math.max(1, (int) Math.round((double) raw.getWidth() * scale));
+                    thumbH = Math.max(1, (int) Math.round((double) raw.getHeight() * scale));
+                    prevKeptPixels = new int[thumbW * thumbH];
+                    currPixels = new int[thumbW * thumbH];
+                    rawDiff = new boolean[thumbW * thumbH];
+                }
+                if (raw.getWidth() == thumbW && raw.getHeight() == thumbH) {
+                    thumb = raw;
+                } else {
+                    thumb = Bitmap.createScaledBitmap(raw, thumbW, thumbH, false);
+                }
+                thumb.getPixels(currPixels, 0, thumbW, 0, 0, thumbW, thumbH);
+
+                if (lastKeptIdx < 0) {
+                    keep[i] = true;
+                    keptCount++;
+                    lastKeptIdx = i;
+                    int[] swap = prevKeptPixels;
+                    prevKeptPixels = currPixels;
+                    currPixels = swap;
+                } else {
+                    DiffResult diff = computeClusterDiff(prevKeptPixels, currPixels, thumbW, thumbH, rawDiff);
+                    boolean isActive = diff.filteredCount >= MIN_CLUSTER_PIXELS;
+                    if (isActive) {
+                        keep[i] = true;
+                        keptCount++;
+                        lastKeptIdx = i;
+                        lastIdxWithActiveDiff = i;
+                        if (wantAutoCrop && diff.maxX >= diff.minX && diff.maxY >= diff.minY) {
+                            if (diff.minX < unionMinX) unionMinX = diff.minX;
+                            if (diff.minY < unionMinY) unionMinY = diff.minY;
+                            if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
+                            if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
+                        }
+                        int[] swap = prevKeptPixels;
+                        prevKeptPixels = currPixels;
+                        currPixels = swap;
+                    } else if (!dropSettledDuplicates) {
+                        keep[i] = true;
+                        keptCount++;
+                    }
+                }
+            } finally {
+                if (thumb != null && thumb != raw) {
+                    thumb.recycle();
+                }
+                raw.recycle();
+            }
+        }
+
+        // Preserve at most one final settled anchor frame when trailing frames collapsed.
+        if (dropSettledDuplicates && lastIdxWithActiveDiff >= 0 && lastIdxWithActiveDiff < count - 1) {
+            int anchorIdx = lastIdxWithActiveDiff + 1;
+            if (!keep[anchorIdx]) {
+                keep[anchorIdx] = true;
+                keptCount++;
+            }
+        }
+        // Guarantee at least 2 timestamps when the input had >= 2 frames so the sheet remains comparable.
+        if (keptCount < 2 && count >= 2) {
+            if (!keep[0]) {
+                keep[0] = true;
+                keptCount++;
+            }
+            if (!keep[count - 1]) {
+                keep[count - 1] = true;
+                keptCount++;
+            }
+        }
+
+        long[] keptTimestamps = new long[keptCount];
+        int outIdx = 0;
+        for (int i = 0; i < count; i++) {
+            if (keep[i]) {
+                keptTimestamps[outIdx++] = candidateTimestamps[i];
+            }
+        }
+        int dropped = Math.max(0, count - keptCount);
+
+        CropSpec refinedCrop = null;
+        boolean cropApplied = false;
+        if (wantAutoCrop) {
+            refinedCrop = buildPaddedCrop(rawW, rawH, thumbW, thumbH, unionMinX, unionMinY, unionMaxX, unionMaxY);
+            cropApplied = (refinedCrop != null);
+        }
+        return new CandidatePlan(keptTimestamps, dropped, cropApplied, refinedCrop);
+    }
+
     private static MotionAnalysis analyzeMotion(
             MediaMetadataRetriever retriever,
             long durationMs,
@@ -536,12 +845,13 @@ public final class DevGenSlice {
             probeMs[i] = Math.round(((double) durationMs * (double) i) / (double) (probeCount - 1));
         }
 
-        int rawW = 0;
-        int rawH = 0;
+        int rawW = parseVideoDimMetadata(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+        int rawH = parseVideoDimMetadata(retriever, MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
         int thumbW = 0;
         int thumbH = 0;
         int[] prevPixels = null;
         int[] currPixels = null;
+        boolean[] rawDiff = null;
 
         int firstActiveIdx = -1;
         int lastActiveIdx = -1;
@@ -552,24 +862,22 @@ public final class DevGenSlice {
 
         for (int i = 0; i < probeCount; i++) {
             long us = probeMs[i] * 1000L;
-            Bitmap raw = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST);
-            if (raw == null) {
-                raw = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            }
+            Bitmap raw = fetchProbeFrame(retriever, us);
             if (raw == null) {
                 continue;
             }
             Bitmap thumb = null;
             try {
-                if (rawW == 0) {
-                    rawW = raw.getWidth();
-                    rawH = raw.getHeight();
-                    double maxDim = (double) Math.max(rawW, rawH);
+                if (thumbW == 0) {
+                    if (rawW == 0) rawW = raw.getWidth();
+                    if (rawH == 0) rawH = raw.getHeight();
+                    double maxDim = (double) Math.max(raw.getWidth(), raw.getHeight());
                     double scale = maxDim > (double) PROBE_MAX_DIM ? ((double) PROBE_MAX_DIM / maxDim) : 1.0;
-                    thumbW = Math.max(1, (int) Math.round((double) rawW * scale));
-                    thumbH = Math.max(1, (int) Math.round((double) rawH * scale));
+                    thumbW = Math.max(1, (int) Math.round((double) raw.getWidth() * scale));
+                    thumbH = Math.max(1, (int) Math.round((double) raw.getHeight() * scale));
                     prevPixels = new int[thumbW * thumbH];
                     currPixels = new int[thumbW * thumbH];
+                    rawDiff = new boolean[thumbW * thumbH];
                 }
                 if (raw.getWidth() == thumbW && raw.getHeight() == thumbH) {
                     thumb = raw;
@@ -579,46 +887,17 @@ public final class DevGenSlice {
                 thumb.getPixels(currPixels, 0, thumbW, 0, 0, thumbW, thumbH);
 
                 if (i > 0) {
-                    int total = thumbW * thumbH;
-                    int changed = 0;
-                    int pairMinX = thumbW;
-                    int pairMinY = thumbH;
-                    int pairMaxX = -1;
-                    int pairMaxY = -1;
-
-                    for (int y = 0; y < thumbH; y++) {
-                        int rowOffset = y * thumbW;
-                        for (int x = 0; x < thumbW; x++) {
-                            int idx = rowOffset + x;
-                            int p0 = prevPixels[idx];
-                            int p1 = currPixels[idx];
-                            int dr = Math.abs(Color.red(p1) - Color.red(p0));
-                            int dg = Math.abs(Color.green(p1) - Color.green(p0));
-                            int db = Math.abs(Color.blue(p1) - Color.blue(p0));
-                            int maxDelta = Math.max(dr, Math.max(dg, db));
-                            if (maxDelta >= DIFF_CHANNEL_THRESHOLD) {
-                                changed++;
-                                if (wantAutoCrop) {
-                                    if (x < pairMinX) pairMinX = x;
-                                    if (y < pairMinY) pairMinY = y;
-                                    if (x > pairMaxX) pairMaxX = x;
-                                    if (y > pairMaxY) pairMaxY = y;
-                                }
-                            }
-                        }
-                    }
-
-                    double ratio = total > 0 ? ((double) changed / (double) total) : 0.0;
-                    if (ratio >= ACTIVE_DIFF_RATIO_THRESHOLD) {
+                    DiffResult diff = computeClusterDiff(prevPixels, currPixels, thumbW, thumbH, rawDiff);
+                    if (diff.filteredCount >= MIN_CLUSTER_PIXELS) {
                         if (firstActiveIdx < 0) {
                             firstActiveIdx = i;
                         }
                         lastActiveIdx = i;
-                        if (wantAutoCrop && pairMaxX >= pairMinX && pairMaxY >= pairMinY) {
-                            if (pairMinX < unionMinX) unionMinX = pairMinX;
-                            if (pairMinY < unionMinY) unionMinY = pairMinY;
-                            if (pairMaxX > unionMaxX) unionMaxX = pairMaxX;
-                            if (pairMaxY > unionMaxY) unionMaxY = pairMaxY;
+                        if (wantAutoCrop && diff.maxX >= diff.minX && diff.maxY >= diff.minY) {
+                            if (diff.minX < unionMinX) unionMinX = diff.minX;
+                            if (diff.minY < unionMinY) unionMinY = diff.minY;
+                            if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
+                            if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
                         }
                     }
                 }
@@ -656,28 +935,9 @@ public final class DevGenSlice {
 
         CropSpec autoCropSpec = null;
         boolean cropApplied = false;
-        if (wantAutoCrop && rawW > 0 && rawH > 0 && unionMaxX >= unionMinX && unionMaxY >= unionMinY) {
-            double sx = (double) rawW / (double) thumbW;
-            double sy = (double) rawH / (double) thumbH;
-            int boxLeft = (int) Math.floor(unionMinX * sx);
-            int boxTop = (int) Math.floor(unionMinY * sy);
-            int boxRight = (int) Math.ceil((unionMaxX + 1) * sx);
-            int boxBottom = (int) Math.ceil((unionMaxY + 1) * sy);
-            int boxW = Math.max(1, boxRight - boxLeft);
-            int boxH = Math.max(1, boxBottom - boxTop);
-            int padX = Math.max(AUTO_CROP_MIN_PAD_PX, (int) Math.ceil((double) boxW * AUTO_CROP_PAD_RATIO));
-            int padY = Math.max(AUTO_CROP_MIN_PAD_PX, (int) Math.ceil((double) boxH * AUTO_CROP_PAD_RATIO));
-            int cx = clamp(boxLeft - padX, 0, Math.max(0, rawW - 1));
-            int cy = clamp(boxTop - padY, 0, Math.max(0, rawH - 1));
-            int rx = clamp(boxRight + padX, cx + 1, rawW);
-            int ry = clamp(boxBottom + padY, cy + 1, rawH);
-            int cw = Math.max(1, rx - cx);
-            int ch = Math.max(1, ry - cy);
-            double areaRatio = ((double) cw * (double) ch) / ((double) rawW * (double) rawH);
-            if (areaRatio < AUTO_CROP_MAX_AREA_RATIO) {
-                autoCropSpec = new CropSpec(cx, cy, cw, ch);
-                cropApplied = true;
-            }
+        if (wantAutoCrop) {
+            autoCropSpec = buildPaddedCrop(rawW, rawH, thumbW, thumbH, unionMinX, unionMinY, unionMaxX, unionMaxY);
+            cropApplied = (autoCropSpec != null);
         }
 
         return new MotionAnalysis(winStart, winEnd, trimApplied, cropApplied, autoCropSpec);
