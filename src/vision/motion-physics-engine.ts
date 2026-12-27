@@ -1,3 +1,4 @@
+import type { PNG } from 'pngjs';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { ScreenCaptureService } from './screen-capture.js';
 import { TouchEngine } from '../touch/touch-engine.js';
@@ -21,6 +22,16 @@ const MOTION_SAMPLE_WINDOW_MS = { min: 250, max: 1500, default: 600 } as const;
  * Threshold (%) above which a sampled frame is reported as having measurable pixel change.
  */
 const CHANGE_THRESHOLD_PERCENT = 0.1;
+
+/**
+ * Allowed swipe directions for motion sampling gestures.
+ */
+export const MOTION_SWIPE_DIRECTIONS = ['up', 'down', 'left', 'right'] as const;
+const ALLOWED_SWIPE_DIRECTIONS = new Set<string>(MOTION_SWIPE_DIRECTIONS);
+
+function roundPercent(value: number): number {
+  return Number(value.toFixed(3));
+}
 
 /**
  * Samples raw framebuffer pixel-diff percentages and host wall-clock timestamps around an
@@ -50,6 +61,13 @@ export class MotionPhysicsEngine {
     if (!Number.isFinite(requestedSampleWindowMs)) {
       throw new Error('Motion sampleWindowMs must be finite.');
     }
+    const action = options.action ?? 'tap';
+    if (options.swipeDirection !== undefined && !ALLOWED_SWIPE_DIRECTIONS.has(options.swipeDirection)) {
+      throw new Error(
+        `Invalid swipeDirection "${String(options.swipeDirection)}". Allowed: ${MOTION_SWIPE_DIRECTIONS.map((d) => `"${d}"`).join(', ')}.`
+      );
+    }
+
     const serial = await this.bridge.resolveActiveSerial(options.serial);
     const windowMs = Math.max(
       MOTION_SAMPLE_WINDOW_MS.min,
@@ -57,7 +75,6 @@ export class MotionPhysicsEngine {
     );
 
     // 1. Resolve Interaction Coordinates if Action is Specified
-    const action = options.action ?? 'tap';
     let interactionTarget: string | undefined;
     let resolved: { x: number; y: number } | undefined;
 
@@ -91,21 +108,66 @@ export class MotionPhysicsEngine {
 
     const originAt = Date.now();
     const captures: MotionTemporalEvidence['captures'] = [];
+    let blankFrameCount = 0;
+
+    // Retain only baseline + most recent decoded frame to stay single-pass without buffering every PNG.
+    let baselineRef: { rawHash?: string; png: PNG; isBlank: boolean } | undefined;
+    let lastRawHash: string | undefined;
+    let lastPng: PNG | undefined;
+    let lastIsBlank = false;
+
+    const decodeAndInspect = (
+      stage: 'BASELINE' | 'INTERMEDIATE' | 'LAST',
+      frame: Awaited<ReturnType<ScreenCaptureService['captureFrame']>>
+    ): { png: PNG; isBlank: boolean } => {
+      if (frame.shortCircuited === true && lastPng) {
+        return { png: lastPng, isBlank: lastIsBlank };
+      }
+      if (frame.rawHash !== undefined && baselineRef?.rawHash !== undefined && frame.rawHash === baselineRef.rawHash) {
+        return { png: baselineRef.png, isBlank: baselineRef.isBlank };
+      }
+      const png = frame.decodedPng ?? decodePng(frame.buffer);
+      if (!png) {
+        const label = stage === 'BASELINE' ? 'baseline' : stage === 'LAST' ? 'final' : 'intermediate';
+        throw new Error(`Motion profiling unavailable: ${label} PNG could not be decoded.`);
+      }
+      const isBlank = frame.isBlank ?? ScreenCaptureService.isBufferBlank(png);
+      return { png, isBlank };
+    };
+
     const capture = async (stage: 'BASELINE' | 'INTERMEDIATE' | 'LAST') => {
-      const requestStartedOffsetMs = Date.now() - originAt;
-      const frame = await this.captureService.captureFrame({ serial, skipBase64: true });
+      const requestStartedOffsetMs = Math.max(0, Date.now() - originAt);
+      const frame = await this.captureService.captureFrame({
+        serial,
+        skipBase64: true,
+        checkBlank: true,
+        includeDecodedPng: true,
+        ...(lastRawHash !== undefined ? { rawHashMatch: lastRawHash } : {}),
+      });
+      const responseCompletedOffsetMs = Math.max(requestStartedOffsetMs, Date.now() - originAt);
+      const decoded = decodeAndInspect(stage, frame);
+      if (decoded.isBlank) {
+        blankFrameCount++;
+      }
+      lastRawHash = frame.rawHash;
+      lastPng = decoded.png;
+      lastIsBlank = decoded.isBlank;
+
       captures.push({
         stage,
         requestStartedOffsetMs,
-        responseCompletedOffsetMs: Date.now() - originAt,
-        ...(frame.captureStartedAt !== undefined ? { rawCaptureStartedOffsetMs: frame.captureStartedAt - originAt } : {}),
-        ...(frame.captureCompletedAt !== undefined ? { rawCaptureCompletedOffsetMs: frame.captureCompletedAt - originAt } : {}),
+        responseCompletedOffsetMs,
+        ...(frame.captureStartedAt !== undefined ? { rawCaptureStartedOffsetMs: Math.max(0, frame.captureStartedAt - originAt) } : {}),
+        ...(frame.captureCompletedAt !== undefined ? { rawCaptureCompletedOffsetMs: Math.max(0, frame.captureCompletedAt - originAt) } : {}),
+        isBlank: decoded.isBlank,
       });
-      return frame;
+      return { frame, png: decoded.png, isBlank: decoded.isBlank };
     };
 
     // 2. Capture Baseline Frame
-    const baseFrame = await capture('BASELINE');
+    const baseline = await capture('BASELINE');
+    const baseFrame = baseline.frame;
+    baselineRef = { rawHash: baseFrame.rawHash, png: baseline.png, isBlank: baseline.isBlank };
 
     // 3. Initiate Interaction
     const interactionStartedAt = action !== 'none' ? Date.now() : undefined;
@@ -135,6 +197,15 @@ export class MotionPhysicsEngine {
     // 4. Sample Temporal Sequence across Animation Window with Latency-Aware Adaptive Sampling
     // Observation begins after gesture completion/release.
     const startTime = Date.now();
+    let maxElapsedMs = 0;
+    const monotonicElapsedMs = () => {
+      const raw = Date.now() - startTime;
+      if (raw > maxElapsedMs) {
+        maxElapsedMs = raw;
+      }
+      return Math.max(0, maxElapsedMs);
+    };
+
     const transportLatencyMs = Math.max(25, baseFrame.latencyMs ?? 80);
     const availableSamplingBudgetMs = Math.max(windowMs - 60, transportLatencyMs);
     const feasibleSamples = Math.max(
@@ -142,11 +213,18 @@ export class MotionPhysicsEngine {
       Math.min(5, Math.floor(availableSamplingBudgetMs / (transportLatencyMs + 15)))
     );
 
-    const rawFrames: Array<{ timestampMs: number; buffer: Buffer }> = [];
+    const diffFromBaseline = (sampleFrame: Awaited<ReturnType<ScreenCaptureService['captureFrame']>>, samplePng: PNG): number => {
+      if (baselineRef?.rawHash !== undefined && sampleFrame.rawHash === baselineRef.rawHash) {
+        return 0;
+      }
+      return MotionTracker.comparePixelBuffers(baselineRef!.png, samplePng);
+    };
+
+    const intermediateDiffs: Array<{ timestampMs: number; difference: number }> = [];
 
     for (let i = 0; i < feasibleSamples; i++) {
-      const elapsedBefore = Date.now() - startTime;
-      if (elapsedBefore >= windowMs && rawFrames.length > 0) {
+      const elapsedBefore = monotonicElapsedMs();
+      if (elapsedBefore >= windowMs && intermediateDiffs.length > 0) {
         break;
       }
       const targetTime = Math.round(((i + 1) / (feasibleSamples + 1)) * windowMs);
@@ -154,63 +232,49 @@ export class MotionPhysicsEngine {
       if (waitMs > 0) {
         await new Promise((r) => setTimeout(r, waitMs));
       }
-      const frame = await capture('INTERMEDIATE');
-      rawFrames.push({
-        timestampMs: Date.now() - startTime,
-        buffer: frame.buffer,
+      const sample = await capture('INTERMEDIATE');
+      intermediateDiffs.push({
+        timestampMs: monotonicElapsedMs(),
+        difference: diffFromBaseline(sample.frame, sample.png),
       });
     }
 
     // 5. Capture Final Frame (a fixed wait does not verify settled state)
-    const settleElapsed = Date.now() - startTime;
+    const settleElapsed = monotonicElapsedMs();
     const settleTarget = Math.max(settleElapsed + 40, windowMs + 60);
     const finalWaitMs = Math.max(0, Math.min(settleTarget - settleElapsed, 1500));
     if (finalWaitMs > 0) {
       await new Promise((r) => setTimeout(r, finalWaitMs));
     }
-    const finalFrame = await capture('LAST');
-    const finalTimeMs = Date.now() - startTime;
+    const finalSample = await capture('LAST');
+    const finalTimeMs = monotonicElapsedMs();
+    const finalTotalDiff = diffFromBaseline(finalSample.frame, finalSample.png);
 
-    // 6. Compute Raw Frame-Diff Percentages (decode baseline once and reuse)
-    const basePng = decodePng(baseFrame.buffer);
-    if (!basePng) {
-      throw new Error('Motion profiling unavailable: baseline PNG could not be decoded.');
-    }
-    const finalPng = decodePng(finalFrame.buffer);
-    if (!finalPng) {
-      throw new Error('Motion profiling unavailable: final PNG could not be decoded.');
-    }
-    const finalTotalDiff = MotionTracker.comparePixelBuffers(basePng, finalPng);
-    const intermediateDiffs = rawFrames.map((sample) => {
-      const samplePng = decodePng(sample.buffer);
-      if (!samplePng) {
-        throw new Error('Motion profiling unavailable: intermediate PNG could not be decoded.');
-      }
-      return {
-        timestampMs: sample.timestampMs,
-        difference: MotionTracker.comparePixelBuffers(basePng, samplePng),
-      };
-    });
+    // Release decoded PNG references explicitly before returning.
+    baselineRef = undefined;
+    lastPng = undefined;
 
     const samplePoints: MotionSamplePoint[] = [
       { timestampMs: 0, pixelDeviation: 0 },
       ...intermediateDiffs.map((sample) => ({
         timestampMs: sample.timestampMs,
-        pixelDeviation: Number(sample.difference.toFixed(2)),
+        pixelDeviation: roundPercent(sample.difference),
       })),
-      { timestampMs: finalTimeMs, pixelDeviation: Number(finalTotalDiff.toFixed(2)) },
+      { timestampMs: finalTimeMs, pixelDeviation: roundPercent(finalTotalDiff) },
     ];
 
+    // Evaluate threshold on unrounded values; emit consistent 3-decimal precision in both arrays.
     const peakDiff = Math.max(finalTotalDiff, ...intermediateDiffs.map((sample) => sample.difference));
     const changeSampled = peakDiff > CHANGE_THRESHOLD_PERCENT;
-    const frameLabel = `${rawFrames.length} intermediate frame${rawFrames.length === 1 ? '' : 's'}`;
+    const frameLabel = `${intermediateDiffs.length} intermediate frame${intermediateDiffs.length === 1 ? '' : 's'}`;
+    const blankSuffix = blankFrameCount > 0 ? `, blankFrames: ${blankFrameCount}` : '';
     const summary =
       `Sampled ${frameLabel} over ${finalTimeMs}ms (peak pixel change ${peakDiff.toFixed(2)}%, ` +
-      `final pixel change ${finalTotalDiff.toFixed(2)}%, settledState: NOT_VERIFIED).`;
+      `final pixel change ${finalTotalDiff.toFixed(2)}%, settledState: NOT_VERIFIED${blankSuffix}).`;
 
     return {
       durationMs: finalTimeMs,
-      sampledFrames: rawFrames.length,
+      sampledFrames: intermediateDiffs.length,
       sampleWindowMs: windowMs,
       interactionTarget,
       samplePoints,
@@ -220,20 +284,29 @@ export class MotionPhysicsEngine {
         originAt,
         requestedSampleWindowMs,
         appliedSampleWindowMs: windowMs,
-        samplingStartedOffsetMs: startTime - originAt,
+        samplingStartedOffsetMs: Math.max(0, startTime - originAt),
         observedSamplingDurationMs: finalTimeMs,
         action,
         ...(interactionStartedAt !== undefined && interactionCompletedAt !== undefined
-          ? { interaction: { startedOffsetMs: interactionStartedAt - originAt, completedOffsetMs: interactionCompletedAt - originAt } }
+          ? {
+              interaction: {
+                startedOffsetMs: Math.max(0, interactionStartedAt - originAt),
+                completedOffsetMs: Math.max(0, interactionCompletedAt - originAt),
+              },
+            }
           : {}),
         captures,
         pixelDifferences: [
           { captureIndex: 0, changedPixelPercent: 0 },
-          ...intermediateDiffs.map((sample, index) => ({ captureIndex: index + 1, changedPixelPercent: sample.difference })),
-          { captureIndex: captures.length - 1, changedPixelPercent: finalTotalDiff },
+          ...intermediateDiffs.map((sample, index) => ({
+            captureIndex: index + 1,
+            changedPixelPercent: roundPercent(sample.difference),
+          })),
+          { captureIndex: captures.length - 1, changedPixelPercent: roundPercent(finalTotalDiff) },
         ],
         classification: changeSampled ? 'CHANGE_SAMPLED' : 'NO_CHANGE_SAMPLED',
         settledState: 'NOT_VERIFIED',
+        blankFrameCount,
         limitations: [
           'Host wall-clock intervals include transport and processing; clock adjustments can affect offsets. Device render timestamps are unavailable.',
           'Intermediate captures start after gesture completion; animation during dispatch and changes between samples can be missed.',

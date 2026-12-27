@@ -68,6 +68,8 @@ export interface CapturedFrame {
   rawHash?: string;
   /** True when a matching rawHashMatch allowed skipping PNG decode, resize, blank scan, and re-encode */
   shortCircuited?: boolean;
+  /** Already-decoded PNG instance, populated only when includeDecodedPng is true */
+  decodedPng?: PNG;
 }
 
 export interface CaptureOptions {
@@ -83,6 +85,8 @@ export interface CaptureOptions {
   skipBase64?: boolean;
   /** Optional previous raw PNG hash; when matched after IHDR validation, skips decode/resize/blank-check */
   rawHashMatch?: string;
+  /** Optional internal hint to attach the decoded PNG object on CapturedFrame (avoids redundant re-decode) */
+  includeDecodedPng?: boolean;
 }
 
 export interface RegionCaptureOptions {
@@ -414,10 +418,12 @@ export interface MotionTemporalEvidence {
     responseCompletedOffsetMs: number;
     rawCaptureStartedOffsetMs?: number;
     rawCaptureCompletedOffsetMs?: number;
+    isBlank?: boolean;
   }>;
   pixelDifferences: Array<{ captureIndex: number; changedPixelPercent: number }>;
   classification: 'CHANGE_SAMPLED' | 'NO_CHANGE_SAMPLED';
   settledState: 'NOT_VERIFIED';
+  blankFrameCount?: number;
   limitations: string[];
 }
 

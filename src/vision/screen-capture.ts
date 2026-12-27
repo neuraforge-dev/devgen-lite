@@ -211,6 +211,7 @@ export class ScreenCaptureService {
       captureCompletedAt,
       rawHash,
       ...(isBlank !== undefined ? { isBlank } : {}),
+      ...(options.includeDecodedPng === true && parsedPng ? { decodedPng: parsedPng } : {}),
     };
 
     // Cache the full unscaled raw frame so subsequent micro-cropping and optical shift comparisons

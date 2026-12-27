@@ -68,7 +68,7 @@ Claim Audit: every number must name the field it came from; otherwise remove the
 
 ## Cloning boundaries
 
-Study reference evidence, obtain separate explicit approval for target-source implementation, then evaluate selected evidence. Reference/target visibility is independent. Optical capture and hierarchy inspection observe live layout without recovering source design tokens. Motion profiles classify pixel changes against presets, not original animation parameters.
+Study reference evidence, obtain separate explicit approval for target-source implementation, then evaluate selected evidence. Reference/target visibility is independent. Optical capture and hierarchy inspection observe live layout without recovering source design tokens. Motion timelines emit factual pixel-change percentages (`CHANGE_SAMPLED` / `NO_CHANGE_SAMPLED`) with no preset, easing, or spring recovery and unverified settling.
 
 Read `evidenceBoundary` and provenance. Correspondence, build freshness and visual/behavioral parity remain unverified. Explicit evidence selection identifies observed facts, not equivalent states. Inspection is not clone certification.
 

@@ -601,7 +601,11 @@ test('motion handler retains returned measurements when screen provenance is abs
   const { text, profile, structuredContent } = await motionHandlerFixture();
   assert.ok(text.includes(profile.summary));
   assert.equal((structuredContent as Record<string, unknown>).confidenceSummary, undefined);
-  assert.match(text, /Sampling: 1 sampled frame \(requested 250ms, applied 250ms; settledState: NOT_VERIFIED\)/);
+  assert.match(text, /Sampling: 1 intermediate frame \(requested 250ms, applied 250ms; settledState: NOT_VERIFIED\)/);
+  assert.match(text, /Provenance: classification=NOT_REPORTED \| clock=HOST_WALL_CLOCK_MS/);
+  assert.match(text, /baseline 0ms is a compatibility convention/);
+  assert.doesNotMatch(text, /\bundefined\b/);
+  assert.doesNotMatch(text, /FLAG_SECURE/);
   for (const timestamp of [0, 50, 100]) assert.ok(text.includes(`${timestamp}ms:`));
   assert.equal(profile.samplePoints[1].pixelDeviation, 25);
   assert.equal(profile.samplePoints[2].pixelDeviation, undefined);
@@ -622,9 +626,9 @@ test('motion engine reports raw zero pixel change and NOT_VERIFIED settled state
 
 test('motion handler distinguishes requested, applied, and actual elapsed durations across 0, 1, and 3 frames', async () => {
   const cases = [
-    { sampledFrames: 0, expected: /Sampling: 0 sampled frames \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
-    { sampledFrames: 1, expected: /Sampling: 1 sampled frame \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
-    { sampledFrames: 3, expected: /Sampling: 3 sampled frames \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
+    { sampledFrames: 0, expected: /Sampling: 0 intermediate frames \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
+    { sampledFrames: 1, expected: /Sampling: 1 intermediate frame \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
+    { sampledFrames: 3, expected: /Sampling: 3 intermediate frames \(requested 400ms, applied 400ms, actual elapsed 1573ms; settledState: NOT_VERIFIED\)/ },
   ] as const;
 
   for (const c of cases) {
@@ -678,6 +682,196 @@ test('motion engine captures multiple intermediate frames and preserves measured
   assert.equal(profile.temporalEvidence?.observedSamplingDurationMs, profile.durationMs);
   assert.equal(profile.temporalEvidence?.classification, 'NO_CHANGE_SAMPLED');
   assert.ok(profile.durationMs >= profile.sampleWindowMs);
+});
+
+function solidFrameBuffer(r: number, g: number, b: number, width = 100, height = 100): Buffer {
+  const png = new PNG({ width, height });
+  for (let i = 0; i < png.data.length; i += 4) {
+    png.data[i] = r;
+    png.data[i + 1] = g;
+    png.data[i + 2] = b;
+    png.data[i + 3] = 255;
+  }
+  return PNG.sync.write(png);
+}
+
+test('extract_motion_physics flags blank/FLAG_SECURE frames, emits warning only when blank, and keeps text provenance compact', async () => {
+  const black = blackFrameBuffer();
+  const lit = frameBuffer();
+
+  const runWithBuffer = async (buf: Buffer) => {
+    const bridge = {
+      resolveActiveSerial: async () => 'motion-blank-fixture',
+      captureRawFrame: async () => ({ buffer: buf, latencyMs: 200 }),
+    } as unknown as AdbBridge;
+    const captureService = new ScreenCaptureService(bridge);
+    const engine = new MotionPhysicsEngine(bridge, captureService);
+    const ctx = {
+      motionPhysicsEngine: engine,
+      bridge,
+    } as unknown as ServerContext;
+    const result = await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', {
+      action: 'none',
+      sampleWindowMs: 250,
+    });
+    assert.ok(result);
+    const text = result.content.find((item) => item.type === 'text')?.text ?? '';
+    const profile = (result.structuredContent as { profile: MotionPhysicsProfile }).profile;
+    return { text, profile };
+  };
+
+  const blankRun = await runWithBuffer(black);
+  assert.equal(blankRun.profile.temporalEvidence?.blankFrameCount, blankRun.profile.temporalEvidence?.captures.length);
+  assert.ok(blankRun.profile.temporalEvidence?.captures.every((c) => c.isBlank === true));
+  assert.match(blankRun.profile.summary, /1 intermediate frame/);
+  assert.match(blankRun.profile.summary, /blankFrames: 3/);
+  assert.match(blankRun.text, /Sampling: 1 intermediate frame/);
+  assert.match(blankRun.text, /Provenance: classification=NO_CHANGE_SAMPLED \| clock=HOST_WALL_CLOCK_MS/);
+  assert.match(blankRun.text, /baseline 0ms is a compatibility convention/);
+  assert.match(blankRun.text, /FLAG_SECURE/);
+  assert.match(blankRun.text, /3 capture\(s\) flagged/);
+  assert.doesNotMatch(blankRun.text, /\bundefined\b/);
+
+  const litRun = await runWithBuffer(lit);
+  assert.equal(litRun.profile.temporalEvidence?.blankFrameCount, 0);
+  assert.ok(litRun.profile.temporalEvidence?.captures.every((c) => c.isBlank === false));
+  assert.doesNotMatch(litRun.profile.summary, /blankFrames:/);
+  assert.doesNotMatch(litRun.text, /FLAG_SECURE/);
+  assert.match(litRun.text, /Provenance: classification=NO_CHANGE_SAMPLED \| clock=HOST_WALL_CLOCK_MS/);
+  assert.doesNotMatch(litRun.text, /\bundefined\b/);
+});
+
+test('extract_motion_physics decodes each unique native frame once and short-circuits identical frames', async () => {
+  const framesUnique = [
+    solidFrameBuffer(10, 20, 30),
+    solidFrameBuffer(100, 120, 140),
+    solidFrameBuffer(200, 210, 220),
+  ];
+  const framesIdentical = [framesUnique[0], framesUnique[0], framesUnique[0]];
+
+  const runDecodeCount = async (frames: Buffer[]) => {
+    let idx = 0;
+    const bridge = {
+      resolveActiveSerial: async () => 'decode-count-fixture',
+      captureRawFrame: async () => ({ buffer: frames[idx++], latencyMs: 200 }),
+    } as unknown as AdbBridge;
+    const captureService = new ScreenCaptureService(bridge);
+    const engine = new MotionPhysicsEngine(bridge, captureService);
+
+    const origRead = PNG.sync.read;
+    let decodeCount = 0;
+    PNG.sync.read = ((buf: Buffer, opts?: unknown) => {
+      decodeCount++;
+      return origRead.call(PNG.sync, buf, opts as never);
+    }) as typeof PNG.sync.read;
+    try {
+      const profile = await engine.extractMotionPhysics({ action: 'none', sampleWindowMs: 250 });
+      return { decodeCount, profile };
+    } finally {
+      PNG.sync.read = origRead;
+    }
+  };
+
+  const uniqueRes = await runDecodeCount(framesUnique);
+  assert.equal(uniqueRes.decodeCount, 3, `Expected 3 single-pass decodes for 3 unique frames, got ${uniqueRes.decodeCount}`);
+  assert.equal(uniqueRes.profile.temporalEvidence?.classification, 'CHANGE_SAMPLED');
+
+  const identicalRes = await runDecodeCount(framesIdentical);
+  assert.equal(identicalRes.decodeCount, 1, `Expected 1 decode for 3 identical frames, got ${identicalRes.decodeCount}`);
+  assert.equal(identicalRes.profile.temporalEvidence?.classification, 'NO_CHANGE_SAMPLED');
+});
+
+test('extract_motion_physics aligns samplePoints and pixelDifferences precision while evaluating threshold unrounded', async () => {
+  // Flip 1 pixel on a 200x100 frame = 0.005% to ensure 3-decimal consistency (not rounded away to 0),
+  // and 21 pixels = 0.105% (> 0.1% threshold).
+  const wideBase = solidFrameBuffer(10, 10, 10, 200, 100);
+  const wideOnePx = PNG.sync.read(wideBase);
+  wideOnePx.data[0] = 250;
+  wideOnePx.data[1] = 250;
+  wideOnePx.data[2] = 250;
+  const wideChanged = PNG.sync.read(wideBase);
+  for (let p = 0; p < 21; p++) {
+    wideChanged.data[p * 4] = 250;
+    wideChanged.data[p * 4 + 1] = 250;
+    wideChanged.data[p * 4 + 2] = 250;
+  }
+  const profile = await profileMotionFrames([wideBase, PNG.sync.write(wideOnePx), PNG.sync.write(wideChanged)]);
+  assert.equal(profile.samplePoints[1].pixelDeviation, 0.005);
+  assert.equal(profile.temporalEvidence?.pixelDifferences[1].changedPixelPercent, 0.005);
+  assert.equal(profile.samplePoints[2].pixelDeviation, 0.105);
+  assert.equal(profile.temporalEvidence?.pixelDifferences[2].changedPixelPercent, 0.105);
+  assert.equal(profile.temporalEvidence?.classification, 'CHANGE_SAMPLED');
+});
+
+test('extract_motion_physics rejects invalid swipeDirection in both handler and engine before dispatching', async () => {
+  let swipes = 0;
+  const touch = {
+    normalizePoint: async (x: number, y: number) => ({ x, y }),
+    swipe: async () => { swipes++; },
+  } as unknown as import('../touch/touch-engine.js').TouchEngine;
+  const bridge = { resolveActiveSerial: async () => 'dir-fixture' } as unknown as AdbBridge;
+  const engine = new MotionPhysicsEngine(bridge, new ScreenCaptureService(bridge), touch);
+
+  await assert.rejects(
+    () => engine.extractMotionPhysics({
+      action: 'swipe',
+      x: 50,
+      y: 50,
+      swipeDirection: 'diagonal' as unknown as 'up',
+    }),
+    /Invalid swipeDirection/
+  );
+
+  const ctx = {
+    motionPhysicsEngine: engine,
+    bridge,
+  } as unknown as ServerContext;
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', {
+      action: 'swipe',
+      x: 50,
+      y: 50,
+      swipeDirection: 'diagonal',
+    }),
+    /Invalid swipeDirection/
+  );
+  assert.equal(swipes, 0);
+});
+
+test('extract_motion_physics clamps backward host clock jumps so elapsed deltas stay monotonic and non-negative', async () => {
+  const buf = frameBuffer();
+  const bridge = {
+    resolveActiveSerial: async () => 'clock-jump-fixture',
+    captureRawFrame: async () => ({ buffer: buf, latencyMs: 200 }),
+  } as unknown as AdbBridge;
+  const captureService = new ScreenCaptureService(bridge);
+  const engine = new MotionPhysicsEngine(bridge, captureService);
+
+  const origNow = Date.now;
+  let fakeNow = 1_000_000;
+  let call = 0;
+  Date.now = () => {
+    call++;
+    // Jump clock backward mid-run after sampling begins
+    if (call >= 8 && call <= 12) {
+      return fakeNow - 5000;
+    }
+    fakeNow += 5;
+    return fakeNow;
+  };
+  try {
+    const profile = await engine.extractMotionPhysics({ action: 'none', sampleWindowMs: 250 });
+    assert.ok(profile.durationMs >= 0, `Expected non-negative durationMs, got ${profile.durationMs}`);
+    for (let i = 0; i < profile.samplePoints.length; i++) {
+      assert.ok(profile.samplePoints[i].timestampMs >= 0);
+      if (i > 0) {
+        assert.ok(profile.samplePoints[i].timestampMs >= profile.samplePoints[i - 1].timestampMs);
+      }
+    }
+    assert.ok((profile.temporalEvidence?.observedSamplingDurationMs ?? -1) >= 0);
+  } finally {
+    Date.now = origNow;
+  }
 });
 
 function blackFrameBuffer(width = 100, height = 100): Buffer {
