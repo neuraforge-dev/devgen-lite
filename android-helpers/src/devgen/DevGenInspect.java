@@ -48,9 +48,7 @@ public final class DevGenInspect {
 
     public static void main(String[] args) {
         int code = run(args);
-        if (code != 0) {
-            System.exit(code);
-        }
+        System.exit(code);
     }
 
     private static int run(String[] args) {
