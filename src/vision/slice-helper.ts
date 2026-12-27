@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { AdbBridge } from '../device/adb-bridge.js';
+import { createAbortError, sleepAbortable } from '../device/runtime-constants.js';
 import { DexDeployer, DexDeploymentError } from '../touch/dex-deployer.js';
 import { CLEAN_ROOM_SLICE_DEX_BASE64 } from '../touch/clean-room-slice-dex.js';
 import type {
@@ -63,10 +64,10 @@ function hasValidPngSignature(buffer: Buffer): boolean {
 }
 
 function parseWmSize(output: string): { width: number; height: number } | undefined {
-  const physicalMatch = output.match(/Physical size:\s*(\d+)x(\d+)/i);
   const overrideMatch = output.match(/Override size:\s*(\d+)x(\d+)/i);
+  const physicalMatch = output.match(/Physical size:\s*(\d+)x(\d+)/i);
   const genericMatch = output.match(/size:\s*(\d+)x(\d+)/i);
-  const match = physicalMatch || overrideMatch || genericMatch;
+  const match = overrideMatch || physicalMatch || genericMatch;
   if (!match) return undefined;
   const width = parseInt(match[1], 10);
   const height = parseInt(match[2], 10);
@@ -74,6 +75,36 @@ function parseWmSize(output: string): { width: number; height: number } | undefi
     return undefined;
   }
   return { width, height };
+}
+
+/**
+ * Resolves active orientation-aware display dimensions from `dumpsys window displays`,
+ * falling back to `wm size` (preferring Override over Physical) plus active rotation.
+ */
+export function resolveSliceDisplaySize(
+  displayOut: string,
+  wmOutput: string,
+  rotOutput = ''
+): { width: number; height: number } | undefined {
+  const curMatch = displayOut.match(/cur=(\d+)x(\d+)/);
+  if (curMatch) {
+    const width = parseInt(curMatch[1], 10);
+    const height = parseInt(curMatch[2], 10);
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+      return { width, height };
+    }
+  }
+  const baseSize = parseWmSize(wmOutput);
+  if (!baseSize) return undefined;
+  const isRotated90or270 =
+    rotOutput.includes('ROTATION_90') ||
+    rotOutput.includes('ROTATION_270') ||
+    /\bmRotation=(?:1|3)\b/.test(rotOutput) ||
+    /\bmCurrentRotation=(?:1|3)\b/.test(rotOutput);
+  if (isRotated90or270) {
+    return { width: baseSize.height, height: baseSize.width };
+  }
+  return baseSize;
 }
 
 /**
@@ -214,8 +245,12 @@ export async function executeMotionTrigger(
   serial: string,
   action: MotionTriggerAction,
   originTimestampMs: number,
-  offsetReference: 'frame_0_timestamp' | 'screenrecord_spawn'
+  offsetReference: 'frame_0_timestamp' | 'screenrecord_spawn',
+  signal?: AbortSignal
 ): Promise<MotionTriggerResult> {
+  if (signal?.aborted) {
+    throw createAbortError('Motion trigger aborted');
+  }
   const triggerStart = Date.now();
   const offsetMs = Math.max(0, triggerStart - originTimestampMs);
   let cmd: string;
@@ -242,7 +277,7 @@ export async function executeMotionTrigger(
     throw new Error(`Invalid triggerAction type "${String((action as { type?: unknown }).type)}".`);
   }
 
-  await bridge.executeShell(serial, cmd, 10_000);
+  await bridge.executeShell(serial, cmd, 10_000, false, signal);
   return {
     action,
     offsetMs,
@@ -260,6 +295,7 @@ export interface SliceCaptureOptions {
   crop?: MotionReelCrop;
   triggerAction?: MotionTriggerAction;
   triggerDelayMs?: number;
+  signal?: AbortSignal;
 }
 
 /**
@@ -276,9 +312,19 @@ export class SliceHelper {
     options: SliceCaptureOptions = {}
   ): Promise<HighFpsMotionReelResult> {
     const start = Date.now();
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw createAbortError('High-FPS motion reel aborted');
+    }
     const serial = await bridge.resolveActiveSerial(options.serial);
+    if (signal?.aborted) {
+      throw createAbortError('High-FPS motion reel aborted');
+    }
     const deployer = getOrCreateSliceDeployer();
     await deployer.ensureDeployed(bridge, serial);
+    if (signal?.aborted) {
+      throw createAbortError('High-FPS motion reel aborted');
+    }
 
     const durationMs =
       options.durationMs !== undefined && Number.isFinite(options.durationMs)
@@ -294,8 +340,28 @@ export class SliceHelper {
         ? Math.max(MIN_TILE_MAX_DIM, Math.min(Math.round(options.tileMaxDim), MAX_TILE_MAX_DIM))
         : DEFAULT_TILE_MAX_DIM;
 
-    const wmOutput = await bridge.executeShell(serial, 'wm size', 6000);
-    const physicalSize = parseWmSize(wmOutput);
+    const displayOut = await bridge
+      .executeShell(serial, "dumpsys window displays | grep -E 'cur=[0-9]+x[0-9]+'", 4000, false, signal)
+      .catch(() => '');
+    if (signal?.aborted) {
+      throw createAbortError('High-FPS motion reel aborted');
+    }
+    let wmOutput = '';
+    let rotOutput = '';
+    let physicalSize = resolveSliceDisplaySize(displayOut, '');
+    if (!physicalSize) {
+      wmOutput = await bridge.executeShell(serial, 'wm size', 6000, false, signal);
+      if (signal?.aborted) {
+        throw createAbortError('High-FPS motion reel aborted');
+      }
+      rotOutput = await bridge
+        .executeShell(serial, "dumpsys window | grep -E 'mCurrentRotation|mDisplayRotation|mRotation'", 4000, false, signal)
+        .catch(() => '');
+      if (signal?.aborted) {
+        throw createAbortError('High-FPS motion reel aborted');
+      }
+      physicalSize = resolveSliceDisplaySize('', wmOutput, rotOutput);
+    }
     if (!physicalSize) {
       throw new Error(`Unable to determine physical display size from "wm size" output: ${wmOutput.trim() || '<empty>'}`);
     }
@@ -317,7 +383,7 @@ export class SliceHelper {
         `screenrecord --time-limit ${timeLimitSec} --size ${recordingSize.width}x${recordingSize.height} --bit-rate ${SLICE_BIT_RATE} ${mp4Path} & ` +
         `SR_PID=$!; echo "$SR_PID" > ${pidPath}; wait "$SR_PID"; EXIT_CODE=$?; rm -f ${pidPath}; exit "$EXIT_CODE"`;
       const recordStart = Date.now();
-      recordHandle = bridge.startShell(serial, recordCmd, (timeLimitSec + 15) * 1000);
+      recordHandle = bridge.startShell(serial, recordCmd, (timeLimitSec + 15) * 1000, signal);
       // Prevent unhandled rejection if screenrecord fails while triggerAction is waiting/running.
       recordHandle.promise.catch(() => {});
 
@@ -326,23 +392,31 @@ export class SliceHelper {
           options.triggerDelayMs !== undefined && Number.isFinite(options.triggerDelayMs)
             ? Math.max(MIN_HIGH_FPS_TRIGGER_DELAY_MS, Math.min(Math.round(options.triggerDelayMs), MAX_TRIGGER_DELAY_MS))
             : DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS;
-        await new Promise((r) => setTimeout(r, triggerDelayMs));
+        await sleepAbortable(triggerDelayMs, signal);
         triggerResult = await executeMotionTrigger(
           bridge,
           serial,
           options.triggerAction,
           recordStart,
-          'screenrecord_spawn'
+          'screenrecord_spawn',
+          signal
         );
       }
 
       try {
         await recordHandle.promise;
       } catch (err: unknown) {
+        if (signal?.aborted) {
+          throw createAbortError('High-FPS motion reel aborted');
+        }
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
       } finally {
         recordHandle = undefined;
+      }
+
+      if (signal?.aborted) {
+        throw createAbortError('High-FPS motion reel aborted');
       }
 
       const cropArg = scaledCrop
@@ -351,14 +425,22 @@ export class SliceHelper {
       const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim}${cropArg}`;
       let sliceStdout: string;
       try {
-        sliceStdout = await bridge.executeShell(serial, sliceCmd, 30_000);
+        sliceStdout = await bridge.executeShell(serial, sliceCmd, 30_000, false, signal);
       } catch (err: unknown) {
+        if (signal?.aborted) {
+          throw createAbortError('High-FPS motion reel aborted');
+        }
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`DevGenSlice execution failed: ${message}`);
       }
 
       const meta = parseSliceOutput(sliceStdout);
-      const pngBuffer = await bridge.readBinaryStream(serial, ['exec-out', 'cat', pngPath], 15_000);
+      const pngBuffer = await bridge.readBinaryStream(
+        serial,
+        ['exec-out', 'cat', pngPath],
+        15_000,
+        signal ? { signal } : undefined
+      );
       if (!hasValidPngSignature(pngBuffer)) {
         throw new Error(`DevGenSlice output PNG failed 8-byte PNG signature validation (${pngBuffer.length} bytes).`);
       }

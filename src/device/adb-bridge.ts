@@ -382,7 +382,7 @@ export async function executeShellV2Process(
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       if (code !== 0) {
         const rawError = stderr || stdout || '';
-        if (/no devices\/emulators found|device '[^']+' not found|device offline|device unauthorized/i.test(rawError)) {
+        if (UNREACHABLE_DEVICE_REGEX.test(rawError)) {
           options.onUnreachable?.();
         }
       }
@@ -401,6 +401,9 @@ export async function executeShellV2Process(
   });
 }
 
+const UNREACHABLE_DEVICE_REGEX = /no devices\/emulators found|device '[^']+' not found|device offline|device unauthorized/i;
+const DEFAULT_MAX_BINARY_STREAM_BYTES = 16 * 1024 * 1024;
+
 export class AdbBridge {
   private adbPath: string;
   private defaultTimeoutMs: number;
@@ -411,10 +414,16 @@ export class AdbBridge {
   private shellV2Cache: Map<string, boolean> = new Map();
   private cachedActiveSerial?: string;
   private cachedHierarchy: Map<string, { xml: string; timestamp: number; dumpSource?: HierarchyDumpSource; fallbackReason?: string }> = new Map();
+  private devicePruneListener?: (activeSerials: ReadonlySet<string> | null) => void;
 
   constructor(options: AdbBridgeOptions = {}) {
     this.adbPath = resolveDefaultAdbPath(options.adbPath);
     this.defaultTimeoutMs = options.defaultTimeoutMs || 15000;
+  }
+
+  /** Registers a listener notified when disconnected serials are pruned (`Set`) or all caches are cleared (`null`). */
+  public setDevicePruneListener(listener: (activeSerials: ReadonlySet<string> | null) => void): void {
+    this.devicePruneListener = listener;
   }
 
   /**
@@ -424,7 +433,7 @@ export class AdbBridge {
     if (signal?.aborted) {
       throw createAbortError(`ADB command aborted [${sensitive ? 'sensitive payload omitted' : args.join(' ')}]`);
     }
-    const timeout = timeoutMs || this.defaultTimeoutMs;
+    const timeout = timeoutMs ?? this.defaultTimeoutMs;
     try {
       const { stdout } = await execFileAsync(this.adbPath, args, {
         windowsHide: true,
@@ -445,7 +454,7 @@ export class AdbBridge {
       // Drop the cached active serial when the target device becomes unreachable, so no later call spends a
       // round trip on an endpoint that is already gone. The failure itself is reported exactly as ADB worded
       // it: which endpoint is missing and why the command did not run is the caller's to reason about.
-      if (/no devices\/emulators found|device '[^']+' not found|device offline|device unauthorized/i.test(rawError)) {
+      if (UNREACHABLE_DEVICE_REGEX.test(rawError)) {
         this.clearDeviceCaches();
       }
       if (sensitive) {
@@ -479,18 +488,34 @@ export class AdbBridge {
   startShell(
     serial: string,
     command: string,
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    signal?: AbortSignal
   ): { promise: Promise<string>; terminate: () => void } {
     if (!serial) throw new Error('Target device serial is required to execute ADB shell command.');
+    if (signal?.aborted) {
+      return {
+        promise: Promise.reject(createAbortError(`ADB shell command aborted [${command}]`)),
+        terminate: () => {},
+      };
+    }
     const fullArgs = ['-s', serial, 'shell', command];
     const proc = spawn(this.adbPath, fullArgs, { windowsHide: true });
     let isSettled = false;
     let rejectPromise: ((err: Error) => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
+    const detachAbort = () => {
+      if (onAbort && signal) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = undefined;
+      }
+    };
+
     const cleanupProc = () => {
+      detachAbort();
       try {
         proc.stdout.destroy();
         proc.stderr.destroy();
@@ -513,6 +538,18 @@ export class AdbBridge {
         }
       }, timeoutMs);
 
+      if (signal) {
+        onAbort = () => {
+          if (!isSettled) {
+            isSettled = true;
+            if (timer !== undefined) clearTimeout(timer);
+            cleanupProc();
+            reject(createAbortError(`ADB shell command aborted [${command}]`));
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
       proc.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
       proc.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
       proc.on('error', (err) => {
@@ -527,6 +564,7 @@ export class AdbBridge {
         if (isSettled) return;
         isSettled = true;
         if (timer !== undefined) clearTimeout(timer);
+        detachAbort();
         proc.removeAllListeners();
         if (code === 0) {
           resolve(stripDaemonBanner(Buffer.concat(stdoutChunks).toString('utf8')));
@@ -555,11 +593,13 @@ export class AdbBridge {
     this.resolutionCache.clear();
     this.deviceMetadataCache.clear();
     this.refreshRateCache.clear();
+    this.lastObservedRotation.clear();
     this.shellV2Cache.clear();
     ClipboardHelper.clearDeploymentCache();
     PinchHelper.clearDeploymentCache();
     InspectHelper.clearDeploymentCache();
     SliceHelper.clearDeploymentCache();
+    this.devicePruneListener?.(null);
   }
 
   /**
@@ -646,9 +686,10 @@ export class AdbBridge {
     command: string,
     stdinData: Buffer | string,
     timeoutMs?: number,
-    sensitive = false
+    sensitive = false,
+    signal?: AbortSignal
   ): Promise<string> {
-    const result = await this.executeShellWithStdinResult(serial, command, stdinData, timeoutMs, sensitive);
+    const result = await this.executeShellWithStdinResult(serial, command, stdinData, timeoutMs, sensitive, signal);
     if (result.exitCode === 0) {
       return result.stdout;
     }
@@ -754,19 +795,29 @@ export class AdbBridge {
       devices.push(info);
     }
 
-    // Prune disconnected devices from cache
-    for (const cachedSerial of this.deviceMetadataCache.keys()) {
+    // Prune disconnected devices across all per-serial caches
+    const allCachedSerials = new Set<string>([
+      ...this.deviceMetadataCache.keys(),
+      ...this.refreshRateCache.keys(),
+      ...this.resolutionCache.keys(),
+      ...this.lastObservedRotation.keys(),
+      ...this.shellV2Cache.keys(),
+      ...this.cachedHierarchy.keys(),
+    ]);
+    for (const cachedSerial of allCachedSerials) {
       if (!currentSerials.has(cachedSerial)) {
         this.deviceMetadataCache.delete(cachedSerial);
         this.refreshRateCache.delete(cachedSerial);
         this.resolutionCache.delete(cachedSerial);
         this.lastObservedRotation.delete(cachedSerial);
         this.shellV2Cache.delete(cachedSerial);
+        this.cachedHierarchy.delete(cachedSerial);
         ClipboardHelper.clearDeploymentCache(cachedSerial);
         PinchHelper.clearDeploymentCache(cachedSerial);
         InspectHelper.clearDeploymentCache(cachedSerial);
       }
     }
+    this.devicePruneListener?.(currentSerials);
 
     if (this.cachedActiveSerial && !currentSerials.has(this.cachedActiveSerial)) {
       this.cachedActiveSerial = undefined;
@@ -987,9 +1038,15 @@ export class AdbBridge {
   async readBinaryStream(
     serial: string,
     commandArgs: string[],
-    timeoutMs: number = 10000
+    timeoutMs: number = 10000,
+    options?: { signal?: AbortSignal; maxBytes?: number }
   ): Promise<Buffer> {
     const fullArgs = ['-s', serial, ...commandArgs];
+    const signal = options?.signal;
+    const maxBytes = options?.maxBytes ?? DEFAULT_MAX_BINARY_STREAM_BYTES;
+    if (signal?.aborted) {
+      throw createAbortError(`ADB binary stream aborted [${fullArgs.join(' ')}]`);
+    }
     return new Promise((resolve, reject) => {
       const proc = spawn(this.adbPath, fullArgs, {
         windowsHide: true,
@@ -997,7 +1054,16 @@ export class AdbBridge {
 
       const chunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
+      let totalBytes = 0;
       let isSettled = false;
+      let onAbort: (() => void) | undefined;
+
+      const detachAbort = () => {
+        if (onAbort && signal) {
+          signal.removeEventListener('abort', onAbort);
+          onAbort = undefined;
+        }
+      };
 
       /**
        * Cleanly detach and terminate child process:
@@ -1006,6 +1072,7 @@ export class AdbBridge {
        * 3. Terminate child process and unref
        */
       const cleanupProc = () => {
+        detachAbort();
         try {
           proc.stdout.destroy();
           proc.stderr.destroy();
@@ -1026,7 +1093,30 @@ export class AdbBridge {
         }
       }, timeoutMs);
 
-      proc.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      if (signal) {
+        onAbort = () => {
+          if (!isSettled) {
+            isSettled = true;
+            clearTimeout(timer);
+            cleanupProc();
+            reject(createAbortError(`ADB binary stream aborted [${fullArgs.join(' ')}]`));
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      proc.stdout.on('data', (chunk: Buffer) => {
+        if (isSettled) return;
+        totalBytes += chunk.length;
+        if (totalBytes > maxBytes) {
+          isSettled = true;
+          clearTimeout(timer);
+          cleanupProc();
+          reject(new Error(`ADB binary stream exceeded maximum buffer size (${maxBytes} bytes) [${fullArgs.join(' ')}]`));
+          return;
+        }
+        chunks.push(chunk);
+      });
       proc.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
 
       proc.on('error', (err) => {
@@ -1042,10 +1132,14 @@ export class AdbBridge {
         if (isSettled) return;
         isSettled = true;
         clearTimeout(timer);
+        detachAbort();
         proc.removeAllListeners();
 
         if (code !== 0) {
-          const stderrMsg = Buffer.concat(stderrChunks).toString('utf8').trim();
+          const stderrMsg = stripDaemonBanner(Buffer.concat(stderrChunks).toString('utf8')).trim();
+          if (UNREACHABLE_DEVICE_REGEX.test(stderrMsg)) {
+            this.clearDeviceCaches();
+          }
           return reject(
             new Error(`ADB stream exited with code ${code}${stderrMsg ? `: ${stderrMsg}` : ''}`)
           );
@@ -1062,10 +1156,20 @@ export class AdbBridge {
    */
   async captureRawFrame(
     serial: string,
-    timeoutMs: number = 10000
+    timeoutMs: number = 10000,
+    signal?: AbortSignal,
+    maxBytes?: number
   ): Promise<{ buffer: Buffer; latencyMs: number }> {
     const startTime = Date.now();
-    const buffer = await this.readBinaryStream(serial, ['exec-out', 'screencap', '-p'], timeoutMs);
+    const buffer = await this.readBinaryStream(
+      serial,
+      ['exec-out', 'screencap', '-p'],
+      timeoutMs,
+      {
+        ...(signal ? { signal } : {}),
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+      }
+    );
     if (buffer.length === 0) {
       throw new Error('ADB screencap returned empty output');
     }

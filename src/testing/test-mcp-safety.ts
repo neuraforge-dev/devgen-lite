@@ -7473,3 +7473,154 @@ test('DevGenLiteMcpServer observation helpers propagate DexDeploymentError and A
     assert.equal(outcome.driftAlert, 'health-checked');
   }
 });
+
+test('FrictionLogger.sanitizeArgs preserves newer numeric parameters and omits strings', () => {
+  const sanitized = FrictionLogger.sanitizeArgs({
+    maxWaitMs: 1500,
+    frameCount: 6,
+    tileMaxDim: 360,
+    maxDimension: 1024,
+    iterations: 2,
+    keyCode: 4,
+    text: 'secret',
+    targetPackage: 'com.example.secret',
+  });
+  assert.deepEqual(sanitized, {
+    maxWaitMs: 1500,
+    frameCount: 6,
+    tileMaxDim: 360,
+    maxDimension: 1024,
+    iterations: 2,
+    keyCode: 4,
+  });
+});
+
+test('AdbBridge enforces timeoutMs=0, stream maxBytes, AbortSignal, banner stripping, and cache pruning', async (t) => {
+  // 1. exec() respects explicit timeoutMs: 0 (does not coerce to defaultTimeoutMs)
+  const shortDefaultBridge = new AdbBridge({ adbPath: process.execPath, defaultTimeoutMs: 50 });
+  const zeroTimeoutOut = await shortDefaultBridge.exec(
+    ['-e', "setTimeout(() => console.log('ok-zero'), 140)"],
+    0
+  );
+  assert.equal(zeroTimeoutOut.trim(), 'ok-zero');
+
+  // 2. Cache pruning across AdbBridge + DevGenLiteMcpServer listener
+  const bridge = new AdbBridge({ adbPath: process.execPath, defaultTimeoutMs: 15000 });
+  const server = Object.create(DevGenLiteMcpServer.prototype) as DevGenLiteMcpServer;
+  const dummyContext = {
+    xml: '<hierarchy/>',
+    consistent: true,
+    settled: true,
+    foregroundPackage: 'a',
+    foregroundActivity: 'b',
+    treePackage: 'a',
+    isBlank: false,
+  } as unknown as import('../types/device.js').ScreenContext;
+  server.settledFreshnessMap = new Map([
+    ['keep-serial', { context: dummyContext, timestamp: Date.now() }],
+    ['gone-serial', { context: dummyContext, timestamp: Date.now() }],
+  ]);
+  server.lastScreenVisualHash = new Map([
+    ['keep-serial', { hash: 'h1', timestamp: Date.now() }],
+    ['gone-serial', { hash: 'h2', timestamp: Date.now() }],
+  ]);
+  bridge.setDevicePruneListener((active) => server.pruneDeviceCaches(active));
+
+  const internal = bridge as unknown as {
+    cachedHierarchy: Map<string, { xml: string; timestamp: number }>;
+    lastObservedRotation: Map<string, number>;
+    clearDeviceCaches: () => void;
+  };
+  internal.cachedHierarchy.set('keep-serial', { xml: '<h/>', timestamp: Date.now() });
+  internal.cachedHierarchy.set('gone-serial', { xml: '<h/>', timestamp: Date.now() });
+  internal.lastObservedRotation.set('keep-serial', 1);
+  internal.lastObservedRotation.set('gone-serial', 0);
+
+  // Pre-aborted readBinaryStream and startShell reject immediately with AbortError
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => bridge.readBinaryStream('s1', ['exec-out', 'screencap', '-p'], 5000, { signal: preAborted.signal }),
+    (err: unknown) => isAbortError(err)
+  );
+  const startPreAborted = bridge.startShell('s1', 'echo hi', 5000, preAborted.signal);
+  await assert.rejects(
+    () => startPreAborted.promise,
+    (err: unknown) => isAbortError(err)
+  );
+
+  // clearDeviceCaches must clear lastObservedRotation and server maps
+  internal.clearDeviceCaches();
+  assert.equal(internal.lastObservedRotation.size, 0);
+  assert.equal(internal.cachedHierarchy.size, 0);
+  assert.equal(server.settledFreshnessMap.size, 0);
+  assert.equal(server.lastScreenVisualHash.size, 0);
+
+  // listDevices prunes cachedHierarchy + server maps for disconnected serials while keeping active ones
+  internal.cachedHierarchy.set('keep-serial', { xml: '<h/>', timestamp: Date.now() });
+  internal.cachedHierarchy.set('gone-serial', { xml: '<h/>', timestamp: Date.now() });
+  server.settledFreshnessMap.set('keep-serial', { context: dummyContext, timestamp: Date.now() });
+  server.settledFreshnessMap.set('gone-serial', { context: dummyContext, timestamp: Date.now() });
+  server.lastScreenVisualHash.set('keep-serial', { hash: 'h1', timestamp: Date.now() });
+  server.lastScreenVisualHash.set('gone-serial', { hash: 'h2', timestamp: Date.now() });
+  bridge.exec = async () => 'List of devices attached\nkeep-serial\tdevice\n';
+  const devices = await bridge.listDevices();
+  assert.deepEqual(devices.map((d) => d.serial), ['keep-serial']);
+  assert.equal(internal.cachedHierarchy.has('keep-serial'), true);
+  assert.equal(internal.cachedHierarchy.has('gone-serial'), false);
+  assert.equal(server.settledFreshnessMap.has('keep-serial'), true);
+  assert.equal(server.settledFreshnessMap.has('gone-serial'), false);
+  assert.equal(server.lastScreenVisualHash.has('keep-serial'), true);
+  assert.equal(server.lastScreenVisualHash.has('gone-serial'), false);
+
+  // 3. Live fake-adb subprocess checks for readBinaryStream & startShell (POSIX executable shim)
+  if (process.platform !== 'win32') {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-bridge-safety-'));
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const fakeScript = path.join(tmpDir, 'fake-adb.mjs');
+    fs.writeFileSync(fakeScript, `
+const args = process.argv.slice(2);
+if (args.includes('big')) {
+  process.stdout.write(Buffer.alloc(2048, 0x41));
+  process.exit(0);
+} else if (args.includes('offline')) {
+  process.stderr.write('* daemon started successfully\\nerror: device offline\\n');
+  process.exit(1);
+} else if (args.includes('sleep')) {
+  setTimeout(() => process.exit(0), 5000);
+} else {
+  process.exit(0);
+}
+`, 'utf8');
+    const shimPath = path.join(tmpDir, 'fake-adb.sh');
+    fs.writeFileSync(shimPath, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, 'utf8');
+    fs.chmodSync(shimPath, 0o755);
+
+    const shimBridge = new AdbBridge({ adbPath: shimPath, defaultTimeoutMs: 5000 });
+    let cleared = false;
+    shimBridge.setDevicePruneListener((active) => { if (active === null) cleared = true; });
+
+    await assert.rejects(
+      () => shimBridge.readBinaryStream('s1', ['big'], 5000, { maxBytes: 512 }),
+      /exceeded maximum buffer size \(512 bytes\)/
+    );
+    await assert.rejects(
+      () => shimBridge.readBinaryStream('s1', ['offline'], 5000),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        return /device offline/.test(msg) && !/daemon started successfully/.test(msg);
+      }
+    );
+    assert.equal(cleared, true, 'readBinaryStream offline stderr must clear device caches');
+
+    const streamAbort = new AbortController();
+    const streamPromise = shimBridge.readBinaryStream('s1', ['sleep'], 5000, { signal: streamAbort.signal });
+    setTimeout(() => streamAbort.abort(), 30);
+    await assert.rejects(() => streamPromise, (err: unknown) => isAbortError(err));
+
+    const shellAbort = new AbortController();
+    const shellHandle = shimBridge.startShell('s1', 'sleep', 5000, shellAbort.signal);
+    setTimeout(() => shellAbort.abort(), 30);
+    await assert.rejects(() => shellHandle.promise, (err: unknown) => isAbortError(err));
+  }
+});

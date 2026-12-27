@@ -83,7 +83,11 @@ export class FrictionLogger {
   static sanitizeArgs(args: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
     if (!args || typeof args !== 'object') return undefined;
     const sanitized: Record<string, unknown> = {};
-    const numericKeys = new Set(['x', 'y', 'startX', 'startY', 'endX', 'endY', 'durationMs', 'timeoutMs', 'sampleWindowMs', 'radius', 'limit', 'refreshRateHz', 'distanceFactor']);
+    const numericKeys = new Set([
+      'x', 'y', 'startX', 'startY', 'endX', 'endY', 'durationMs', 'timeoutMs',
+      'maxWaitMs', 'sampleWindowMs', 'radius', 'limit', 'refreshRateHz', 'distanceFactor',
+      'frameCount', 'tileMaxDim', 'maxDimension', 'iterations', 'keyCode',
+    ]);
     const booleanKeys = new Set(['settle', 'inspectFeedback', 'dismissKeyboard', 'curved']);
     for (const [k, v] of Object.entries(args)) {
       if ((numericKeys.has(k) && typeof v === 'number' && Number.isFinite(v)) ||
