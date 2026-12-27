@@ -7583,16 +7583,14 @@ const args = process.argv.slice(2);
 if (args.includes('big')) {
   process.stdout.write(Buffer.alloc(2048, 0x41));
   process.exit(0);
-}
-if (args.includes('offline')) {
+} else if (args.includes('offline')) {
   process.stderr.write('* daemon started successfully\\nerror: device offline\\n');
   process.exit(1);
-}
-if (args.includes('sleep')) {
+} else if (args.includes('sleep')) {
   setTimeout(() => process.exit(0), 5000);
-  return;
+} else {
+  process.exit(0);
 }
-process.exit(0);
 `, 'utf8');
     const shimPath = path.join(tmpDir, 'fake-adb.sh');
     fs.writeFileSync(shimPath, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, 'utf8');
