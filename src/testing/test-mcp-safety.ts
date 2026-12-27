@@ -6183,14 +6183,14 @@ test('PR #27 support boundary: clean-room enforces Android 14 (API 34) fail-clos
   }
 });
 
-test('DevGenInspect is promoted cleanRoom while DevGenPinch stays on legacyEmbedded and validates artifacts strictly', async () => {
+test('DevGenInspect and DevGenPinch are promoted cleanRoom on API 34 and validate artifacts strictly', async () => {
   assert.equal(InspectHelper.isCleanRoomTargetActive(), true);
-  assert.equal(PinchHelper.isCleanRoomTargetActive(), false);
+  assert.equal(PinchHelper.isCleanRoomTargetActive(), true);
 
-  // Promoted DevGenInspect artifact passes allowlist validation; inactive DevGenPinch stays unallowlisted
+  // Promoted DevGenInspect and DevGenPinch artifacts pass allowlist validation
   assert.doesNotThrow(() => InspectHelper.validateCleanRoomArtifact());
-  assert.throws(() => PinchHelper.validateCleanRoomArtifact(), /not provisioned/);
-  // Packaged inactive clean-room Pinch DEX decodes to the exact manifest artifact
+  assert.doesNotThrow(() => PinchHelper.validateCleanRoomArtifact());
+  // Packaged clean-room Pinch DEX decodes to the exact manifest artifact
   const pinchBytes = Buffer.from(CLEAN_ROOM_PINCH_DEX_BASE64, 'base64');
   const pinchSha = crypto.createHash('sha256').update(pinchBytes).digest('hex');
   assert.equal(pinchBytes.subarray(0, 8).toString('ascii'), 'dex\n038\0');
@@ -6362,8 +6362,8 @@ test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity
   // 1. Production module exposes NO caller-supplied config/allowlist execution override
   assert.equal('pinchWithConfig' in PinchHelper, false);
   assert.equal('getPreparedCleanRoomConfig' in PinchHelper, false);
-  assert.equal(PinchHelper.isCleanRoomTargetActive(), false);
-  assert.throws(() => PinchHelper.validateCleanRoomArtifact(), /not provisioned/);
+  assert.equal(PinchHelper.isCleanRoomTargetActive(), true);
+  assert.doesNotThrow(() => PinchHelper.validateCleanRoomArtifact());
   assert.doesNotThrow(() => PinchHelper.validatePreparedCleanRoomArtifact());
 
   // Source-patched loader matching ClipboardHelper's test pattern (zero test backdoors in shipped code)
@@ -6373,8 +6373,8 @@ test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity
   const dexDeployerUrl = pathToFileURL(path.join(srcRoot, 'touch', 'dex-deployer.ts')).href;
   const cleanRoomDexUrl = pathToFileURL(path.join(srcRoot, 'touch', 'clean-room-pinch-dex.ts')).href;
   const gestureTypesUrl = pathToFileURL(path.join(srcRoot, 'types', 'gesture.ts')).href;
-  const ACTIVE_DECL_REGEX = /const ACTIVE_PINCH_TARGET: 'legacyEmbedded' \| 'cleanRoom' = 'legacyEmbedded';/;
-  const ALLOWLIST_DECL_REGEX = /const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string\[\] = Object\.freeze\(\[\]\);/;
+  const ACTIVE_DECL_REGEX = /const ACTIVE_PINCH_TARGET: 'legacyEmbedded' \| 'cleanRoom' = 'cleanRoom';/;
+  const ALLOWLIST_DECL_REGEX = /const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string\[\] = Object\.freeze\(\[[\s\S]*?\]\);/;
   type PinchModule = typeof import('../touch/pinch-helper.js');
 
   const loadPinchModuleForTest = async (
@@ -6409,13 +6409,33 @@ test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity
   };
 
   try {
-    // 1b. Normal production PinchHelper.pinch() routes strictly to legacyEmbedded without SDK probe
+    // 1b. Production PinchHelper.pinch() routes API 34 directly to clean-room DEX and non-API-34 to legacyEmbedded
     {
-      const serial = 'pinch-prod-legacy';
+      const serial = 'pinch-prod-api34';
       let sdkProbed = false;
       const cmds: string[] = [];
       const bridge = {
         getSdkVersion: async () => { sdkProbed = true; return 34; },
+        executeShell: async (_s: string, cmd: string) => {
+          cmds.push(cmd);
+          if (cmd.startsWith(`sha256sum ${cleanRemotePath}`)) {
+            return `${cleanSha}  ${cleanRemotePath}\n`;
+          }
+          if (cmd.includes('devgen.DevGenPinch')) return 'DEVGEN_PINCH_OK\n';
+          return '';
+        },
+      } as unknown as AdbBridge;
+      assert.equal(await PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250), true);
+      assert.equal(sdkProbed, true, 'Active clean-room PinchHelper.pinch() must probe device SDK before deploy');
+      assert.equal(cmds.some((c) => c.includes(cleanRemotePath)), true);
+      assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-pinch.dex')), false);
+      PinchHelper.clearDeploymentCache(serial);
+    }
+    {
+      const serial = 'pinch-prod-api35-fallback';
+      const cmds: string[] = [];
+      const bridge = {
+        getSdkVersion: async () => 35,
         executeShell: async (_s: string, cmd: string) => {
           cmds.push(cmd);
           if (cmd.startsWith('sha256sum /data/local/tmp/devgen-lite-pinch.dex')) {
@@ -6426,7 +6446,6 @@ test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity
         },
       } as unknown as AdbBridge;
       assert.equal(await PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250), true);
-      assert.equal(sdkProbed, false, 'Inactive production PinchHelper.pinch() must not probe clean-room SDK');
       assert.equal(cmds.some((c) => c.includes('cleanroom-')), false);
       assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-pinch.dex')), true);
       PinchHelper.clearDeploymentCache(serial);

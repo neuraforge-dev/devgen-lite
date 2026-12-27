@@ -117,17 +117,19 @@ const LEGACY_PINCH_DEX_SHA256 = crypto
 
 /**
  * Internal target selector for devgen.DevGenPinch.
- * MUST remain 'legacyEmbedded' until the clean-room DEX passes CI reproducibility and
- * physical-device validation and is explicitly promoted.
- * Checked statically by `scripts/verify-dex.mjs`.
+ * Set to 'cleanRoom' for promoted Android 14 (API 34) execution; non-API-34 and unknown SDK
+ * levels continue routing safely to `legacyEmbedded`.
+ * Checked structurally by `scripts/verify-dex.mjs`.
  */
-const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';
+const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'cleanRoom';
 
 /**
  * Immutable, module-private allowlist of trusted clean-room DevGenPinch SHA-256 digests.
- * Empty while ACTIVE_PINCH_TARGET is 'legacyEmbedded'.
+ * Pinned strictly to the CI-reproducible DEX 038 artifact.
  */
-const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);
+const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([
+  '54536cf5f1655c0319bb068f7744d7477bc524e11e01b306194c10f89c5fae00',
+]);
 
 /**
  * Pre-staged, immutable, module-private exact-hash allowlist for a future explicit clean-room
