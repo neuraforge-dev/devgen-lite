@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-27
+
+### Added
+- `devgen_lite_inspect_screen` / `devgen.DevGenInspect`: exported `visible-to-user` via `AccessibilityNodeInfo.isVisibleToUser()`, added exception-only `[hidden]` tags and selector deprioritization (preserving lone hidden matches), and replaced hardcoded `rotation="0"` with real display rotation via `IWindowManager.getDefaultDisplayRotation()` (omitting `rotation` when unavailable). Reproducibly rebuilt `DEX 038` (`9,200` B, SHA-256 `d17e6caada528d1d8573b4e1748977f9f9dbe3c6fbc5268420814bff379901b5`) (#62).
+- `devgen_lite_inspect_screen`: surfaced `dumpSource` (`devgen_inspect` | `uiautomator_compressed` | `uiautomator`) and `fallbackReason` provenance with an exception-only text notice on fallback, plus exception-only `[disabled]`/`[checked]`/`[selected]` clickable state tags (#61).
+
+### Fixed
+- `devgen_lite_extract_motion_physics`: single-pass native PNG decode (reusing decoded buffer + `rawHashMatch`), blank/`FLAG_SECURE` detection (`checkBlank: true` + exception-only notice), runtime `swipeDirection` validation, monotonic non-negative elapsed-time guard, aligned 3-decimal rounding and `"intermediate frame(s)"` labels, compact `Provenance:` line, and removed stale preset wording from `SKILL.md` (#60).
+- UI inspection & `UiNodeFinder`: package-scoped `scrollAreas`, `getDiagnosticHint`, `computeTreeComplexity`, and `computeHierarchyDelta`; fixed multi-root sibling handling in `buildHierarchyTree`; honest default `getKeyboardState()` probe failures (`probeSucceeded: false`, `keyboardVisible: undefined`, `occludedY: null`); anchored attribute/bounds parsing; exact-match preference for `targetText`/`targetDesc` and `findElement` tie rejection; removed duplicate count-only `reportSections` headers; and updated docs parity (`README.md` 4 DEX helpers, `SKILL.md` disabled-control rule) (#61).
+- Touch & gesture hardening: strict non-negative safe-integer `keyCode` validation + settled cache invalidation on `key`, safe `swipeCurve()` fallback with best-effort `CANCEL`/`UP` on post-`DOWN` error (never dispatching a duplicate `input swipe`), exception-only `[disabled]`/`[hidden]` resolved tap notices, `settle: false` honored on `flick`/`swipe` (omitting `revealsContent` when skipped), clamped `dwellMs`/`holdDurationMs` reporting, bounded `PinchHelper` timeout, zero-overhead rotation-change resolution cache invalidation, Unicode code-point counts for `input_text`, `tapElement` scoping, and docs parity (#63).
+
+### Changed
+- Bumped `package.json` and `package-lock.json` to `1.1.2` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
 ## [1.1.1] - 2026-12-27
 
 ### Added
