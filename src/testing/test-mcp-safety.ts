@@ -4869,7 +4869,10 @@ test('PR-B Stage 0 DEX deployer cancellation: abort verification/deploy, lock sa
     assert.equal(shaAborted, true, 'DexDeployer sha256sum inside Stage 0 must receive abort signal');
     assert.deepEqual(
       commands,
-      ['sha256sum /data/local/tmp/devgen-lite-inspect.dex 2>/dev/null'],
+      [
+        'getprop ro.build.version.sdk',
+        'sha256sum /data/local/tmp/devgen-lite-inspect.dex 2>/dev/null',
+      ],
       'no deploy, DevGenInspect, uiautomator, or rm -f command may start after Stage 0 deployment abort'
     );
     assert.equal(snapshotCalled, false);
@@ -6139,12 +6142,12 @@ test('PR #27 support boundary: clean-room enforces Android 14 (API 34) fail-clos
   }
 });
 
-test('DevGenInspect & DevGenPinch clean-room infrastructure stays on legacyEmbedded and validates artifacts strictly', async () => {
-  assert.equal(InspectHelper.isCleanRoomTargetActive(), false);
+test('DevGenInspect is promoted cleanRoom while DevGenPinch stays on legacyEmbedded and validates artifacts strictly', async () => {
+  assert.equal(InspectHelper.isCleanRoomTargetActive(), true);
   assert.equal(PinchHelper.isCleanRoomTargetActive(), false);
 
-  // Empty allowlists fail closed
-  assert.throws(() => InspectHelper.validateCleanRoomArtifact(), /not provisioned/);
+  // Promoted DevGenInspect artifact passes allowlist validation; unprovisioned Pinch fails closed
+  assert.doesNotThrow(() => InspectHelper.validateCleanRoomArtifact());
   assert.throws(() => PinchHelper.validateCleanRoomArtifact(), /not provisioned/);
 
   // Shared clean-room validator checks allowlist, legacy rejection, canonical Base64, magic, and digest
@@ -6430,8 +6433,8 @@ test('InspectHelper gates clean-room execution strictly to API 34 and routes non
       assert.equal(shellCalled, false);
     }
 
-    // 4. Production target remains strictly legacyEmbedded (never activates clean-room)
-    assert.equal(InspectHelper.isCleanRoomTargetActive(), false);
+    // 4. Production target is promoted to cleanRoom (gated strictly to API 34)
+    assert.equal(InspectHelper.isCleanRoomTargetActive(), true);
   } finally {
     InspectHelper.clearDeploymentCache();
   }
@@ -6787,5 +6790,67 @@ test('TouchEngine.inputText post-paste verification propagates DexDeploymentErro
     assert.equal(res.clipboardCleanup, 'CLEARED');
     assert.match(res.details, /hierarchy reading failed/);
     assert.deepEqual(events, ['set', 'paste', 'verify_throw_transient', 'clear']);
+  }
+});
+
+test('DevGenLiteMcpServer observation helpers propagate DexDeploymentError and AbortError while recovering from ordinary failures', async () => {
+  const integrityError = new DexDeploymentError(
+    'DEX_INTEGRITY_FAILED',
+    'sha256_mismatch',
+    'Clean-room DevGenInspect DEX digest mismatch.'
+  );
+  const abortError = createAbortError('observation aborted');
+
+  for (const [label, fn] of [
+    ['DexDeploymentError', () => integrityError],
+    ['AbortError', () => abortError],
+  ] as const) {
+    const server = Object.create(DevGenLiteMcpServer.prototype) as DevGenLiteMcpServer;
+    let healthCalled = false;
+    server.bridge = {
+      readScreenContext: async () => {
+        throw fn();
+      },
+    } as unknown as AdbBridge;
+    (server as unknown as { checkInteractionHealth: () => Promise<string> }).checkInteractionHealth = async () => {
+      healthCalled = true;
+      return 'health-checked';
+    };
+
+    await assert.rejects(
+      () => server.readInteractionSource('err-device', undefined, false),
+      (err: unknown) =>
+        label === 'DexDeploymentError'
+          ? err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED' && err.reason === 'sha256_mismatch'
+          : isAbortError(err)
+    );
+    await assert.rejects(
+      () => server.observeContactOutcome('err-device'),
+      (err: unknown) =>
+        label === 'DexDeploymentError'
+          ? err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED' && err.reason === 'sha256_mismatch'
+          : isAbortError(err)
+    );
+    assert.equal(healthCalled, false, `checkInteractionHealth must not run when ${label} propagates`);
+  }
+
+  // Ordinary observation error still degrades gracefully
+  {
+    const server = Object.create(DevGenLiteMcpServer.prototype) as DevGenLiteMcpServer;
+    let healthCalled = false;
+    server.bridge = {
+      readScreenContext: async () => {
+        throw new Error('transient observation read failure');
+      },
+    } as unknown as AdbBridge;
+    (server as unknown as { checkInteractionHealth: () => Promise<string> }).checkInteractionHealth = async () => {
+      healthCalled = true;
+      return 'health-checked';
+    };
+
+    assert.equal(await server.readInteractionSource('ordinary-device', undefined, false), undefined);
+    const outcome = await server.observeContactOutcome('ordinary-device');
+    assert.equal(healthCalled, true);
+    assert.equal(outcome.driftAlert, 'health-checked');
   }
 });

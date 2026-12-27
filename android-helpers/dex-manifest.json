@@ -32,7 +32,7 @@
       "source": "android-helpers/src/devgen/DevGenInspect.java",
       "tsWrapper": "src/touch/inspect-helper.ts",
       "base64Constant": "DEVGEN_LITE_INSPECT_DEX_BASE64",
-      "activeTarget": "legacyEmbedded",
+      "activeTarget": "cleanRoom",
       "legacyEmbedded": {
         "status": "pinned_legacy_no_source",
         "dexVersion": "035",
@@ -47,7 +47,7 @@
         "usesHiddenApiExemptions": true
       },
       "cleanRoom": {
-        "status": "ci_reproducible_device_verified_inactive",
+        "status": "promoted_android14_api34",
         "tsWrapper": "src/touch/clean-room-inspect-dex.ts",
         "base64Constant": "CLEAN_ROOM_INSPECT_DEX_BASE64",
         "dexVersion": "038",
