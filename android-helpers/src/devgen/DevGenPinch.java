@@ -49,9 +49,7 @@ public final class DevGenPinch {
 
     public static void main(String[] args) {
         int code = run(args);
-        if (code != 0) {
-            System.exit(code);
-        }
+        System.exit(code);
     }
 
     private static int run(String[] args) {
@@ -177,19 +175,30 @@ public final class DevGenPinch {
             copyCoords(coords2[1], lastAcceptedCoords2[1]);
 
             int steps = (int) Math.min(MAX_STEPS, Math.max(1L, durationMs / STEP_INTERVAL_MS));
-            long sleepPerStep = durationMs / steps;
+            long gestureStart = SystemClock.uptimeMillis();
             for (int step = 1; step <= steps; step++) {
-                if (sleepPerStep > 0L) {
-                    SystemClock.sleep(sleepPerStep);
+                long targetTime = gestureStart + (durationMs * (long) step) / (long) steps;
+                long now = SystemClock.uptimeMillis();
+                long remaining = targetTime - now;
+                if (remaining > 0L) {
+                    SystemClock.sleep(remaining);
+                    now = SystemClock.uptimeMillis();
                 }
-                float t = (float) step / (float) steps;
+                long elapsed = Math.max(0L, now - gestureStart);
+                boolean reachedDeadline = elapsed >= durationMs;
+                float t = (reachedDeadline || step == steps)
+                        ? 1.0f
+                        : Math.min(1.0f, (float) elapsed / (float) durationMs);
                 coords2[0].x = lerp(x1Start, x1End, t);
                 coords2[0].y = lerp(y1Start, y1End, t);
                 coords2[1].x = lerp(x2Start, x2End, t);
                 coords2[1].y = lerp(y2Start, y2End, t);
-                injectMotion(inputManager, injectMethod, downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, 2, props2, coords2);
+                injectMotion(inputManager, injectMethod, downTime, now, MotionEvent.ACTION_MOVE, 2, props2, coords2);
                 copyCoords(coords2[0], lastAcceptedCoords2[0]);
                 copyCoords(coords2[1], lastAcceptedCoords2[1]);
+                if (reachedDeadline) {
+                    break;
+                }
             }
 
             // Pointer 1 up

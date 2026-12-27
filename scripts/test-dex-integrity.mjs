@@ -691,6 +691,17 @@ test('DevGenPinch.java and DevGenInspect.java satisfy static hardening invariant
   const pinchJava = fs.readFileSync(path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenPinch.java'), 'utf8');
   assert.match(pinchJava, /DEVGEN_PINCH_ERR:INJECT_REJECTED/);
   assert.match(pinchJava, /Boolean\.TRUE\.equals\(injected\)/);
+  assert.match(pinchJava, /INJECT_MODE_WAIT_FOR_FINISH\s*=\s*2;/);
+  assert.match(pinchJava, /MAX_STEPS\s*=\s*600;/);
+  assert.match(pinchJava, /public static void main\(String\[\] args\)\s*\{\s*int code = run\(args\);\s*System\.exit\(code\);\s*\}/);
+  assert.doesNotMatch(pinchJava, /if\s*\(\s*code\s*!=\s*0\s*\)\s*\{\s*System\.exit\(code\);/);
+  assert.match(pinchJava, /long gestureStart = SystemClock\.uptimeMillis\(\);/);
+  assert.match(pinchJava, /long targetTime = gestureStart \+ \(durationMs \* \(long\) step\) \/ \(long\) steps;/);
+  assert.match(pinchJava, /long remaining = targetTime - now;/);
+  assert.match(pinchJava, /if \(remaining > 0L\)\s*\{\s*SystemClock\.sleep\(remaining\);/);
+  assert.match(pinchJava, /boolean reachedDeadline = elapsed >= durationMs;/);
+  assert.match(pinchJava, /Math\.min\(1\.0f, \(float\) elapsed \/ \(float\) durationMs\)/);
+  assert.match(pinchJava, /if \(reachedDeadline\)\s*\{\s*break;\s*\}/);
   assert.match(pinchJava, /throw new InjectionRejectedException\(\)/);
   assert.match(pinchJava, /catch \(InjectionRejectedException rejected\)\s*\{\s*emit\(ERR_INJECT_REJECTED\);\s*return 6;/);
   assert.doesNotMatch(pinchJava, /dalvik\.system\.VMRuntime|setHiddenApiExemptions/);
@@ -1024,4 +1035,129 @@ test('DevGenPinch lifecycle state-machine simulation covers cancellation on all 
     assert.equal(rCancel.events.at(-1).pointerCount, 2);
     assert.equal(rCancel.obtained, rCancel.recycled);
   }
+});
+
+test('DevGenPinch deadline-based pacing simulation handles fast/slow/very-slow IPC, boundary durations, and mid-loop rejection', () => {
+  const STEP_INTERVAL_MS = 10;
+  const MAX_STEPS = 600;
+
+  const simulatePacing = ({ durationMs, ipcMs, rejectMoveIndex = null }) => {
+    let clock = 10_000;
+    const moves = [];
+    const sleeps = [];
+    let activePointerCount = 2;
+    let lastAccepted = { x1: 100, y1: 200, x2: 300, y2: 200 };
+    let canceled = null;
+    let emitted = '';
+    let exitCode = 0;
+
+    const steps = Math.min(MAX_STEPS, Math.max(1, Math.floor(durationMs / STEP_INTERVAL_MS)));
+    const gestureStart = clock;
+
+    try {
+      for (let step = 1; step <= steps; step++) {
+        // Guard against unsafe integer precision drift (mirrors Java long arithmetic check)
+        const scaled = BigInt(durationMs) * BigInt(step);
+        assert.ok(scaled <= 9_223_372_036_854_775_807n, 'durationMs * step must fit in signed 64-bit long');
+        const targetTime = gestureStart + Number(scaled / BigInt(steps));
+        let now = clock;
+        const remaining = targetTime - now;
+        if (remaining > 0) {
+          sleeps.push(remaining);
+          clock += remaining;
+          now = clock;
+        }
+        const elapsed = Math.max(0, now - gestureStart);
+        const reachedDeadline = elapsed >= durationMs;
+        const t = reachedDeadline || step === steps ? 1.0 : Math.min(1.0, elapsed / durationMs);
+        assert.ok(t >= 0 && t <= 1, `interpolation t out of bounds: ${t}`);
+
+        const coords = {
+          x1: 100 + (50 - 100) * t,
+          y1: 200,
+          x2: 300 + (350 - 300) * t,
+          y2: 200,
+        };
+        const moveIndex = moves.length + 1;
+        clock += ipcMs;
+        if (rejectMoveIndex === moveIndex) {
+          throw new Error('INJECT_REJECTED');
+        }
+        moves.push({ step, eventTime: now - gestureStart, elapsed, t, coords });
+        lastAccepted = coords;
+        if (reachedDeadline) {
+          break;
+        }
+      }
+      activePointerCount = 0;
+      emitted = 'DEVGEN_PINCH_OK';
+      exitCode = 0;
+    } catch {
+      if (activePointerCount > 0) {
+        canceled = { pointerCount: activePointerCount, coords: { ...lastAccepted } };
+      }
+      emitted = 'DEVGEN_PINCH_ERR:INJECT_REJECTED';
+      exitCode = 6;
+    }
+
+    return { steps, moves, sleeps, totalElapsedMs: clock - gestureStart, canceled, emitted, exitCode };
+  };
+
+  // 1. Fast IPC (~2 ms) at 600 ms: full 60 steps, sleeps compensate to keep ~10 ms cadence
+  const fast = simulatePacing({ durationMs: 600, ipcMs: 2 });
+  assert.equal(fast.emitted, 'DEVGEN_PINCH_OK');
+  assert.equal(fast.exitCode, 0);
+  assert.equal(fast.steps, 60);
+  assert.equal(fast.moves.length, 60);
+  assert.ok(fast.totalElapsedMs >= 600 && fast.totalElapsedMs <= 610, `fast elapsed=${fast.totalElapsedMs}`);
+  assert.equal(fast.moves.at(-1).t, 1.0);
+  assert.deepEqual(fast.moves.at(-1).coords, { x1: 50, y1: 200, x2: 350, y2: 200 });
+  assert.ok(fast.sleeps.some((s) => s === 8), 'fast IPC should sleep remaining ~8 ms per step');
+
+  // 2. Slow IPC (~12 ms) at 600 ms: skips sleeps, scales t by elapsed time, terminates near 600 ms (not ~1260 ms)
+  const slow = simulatePacing({ durationMs: 600, ipcMs: 12 });
+  assert.equal(slow.emitted, 'DEVGEN_PINCH_OK');
+  assert.equal(slow.moves.length < 60, true, 'slow IPC should stop at deadline without stale MOVE bursts');
+  assert.ok(slow.totalElapsedMs >= 600 && slow.totalElapsedMs <= 640, `slow elapsed=${slow.totalElapsedMs}`);
+  assert.equal(slow.moves.at(-1).t, 1.0);
+  assert.deepEqual(slow.moves.at(-1).coords, { x1: 50, y1: 200, x2: 350, y2: 200 });
+  for (let i = 1; i < slow.moves.length; i++) {
+    assert.ok(slow.moves[i].t >= slow.moves[i - 1].t, 'interpolation t must be monotonically non-decreasing');
+  }
+  assert.equal(slow.sleeps.length, 1, 'slow IPC should sleep only before the first step deadline');
+
+  // 3. Very slow IPC (~25 ms) at 600 ms: skips subsequent sleeps, bounds total time, delivers final endpoint once
+  const verySlow = simulatePacing({ durationMs: 600, ipcMs: 25 });
+  assert.equal(verySlow.emitted, 'DEVGEN_PINCH_OK');
+  assert.ok(verySlow.moves.length <= 26, `expected <=26 moves under 25 ms IPC, got ${verySlow.moves.length}`);
+  assert.ok(verySlow.totalElapsedMs >= 600 && verySlow.totalElapsedMs <= 665, `verySlow elapsed=${verySlow.totalElapsedMs}`);
+  assert.equal(verySlow.moves.at(-1).t, 1.0);
+  assert.equal(verySlow.moves.filter((m) => m.t === 1.0).length, 1, 'no stale duplicate endpoint MOVE burst');
+
+  // 4. Boundary durations: 1 ms, 10 ms, 600 ms, 60,000 ms
+  const d1 = simulatePacing({ durationMs: 1, ipcMs: 2 });
+  assert.equal(d1.steps, 1);
+  assert.equal(d1.moves.length, 1);
+  assert.equal(d1.moves[0].t, 1.0);
+  assert.equal(d1.emitted, 'DEVGEN_PINCH_OK');
+
+  const d10 = simulatePacing({ durationMs: 10, ipcMs: 2 });
+  assert.equal(d10.steps, 1);
+  assert.equal(d10.moves.length, 1);
+  assert.equal(d10.moves[0].t, 1.0);
+  assert.equal(d10.emitted, 'DEVGEN_PINCH_OK');
+
+  const dMax = simulatePacing({ durationMs: 60_000, ipcMs: 12 });
+  assert.equal(dMax.steps, MAX_STEPS);
+  assert.equal(dMax.moves.length, MAX_STEPS);
+  assert.equal(dMax.moves.at(-1).t, 1.0);
+  assert.ok(dMax.totalElapsedMs >= 60_000 && dMax.totalElapsedMs <= 60_050, `dMax elapsed=${dMax.totalElapsedMs}`);
+
+  // 5. Mid-loop rejection triggers ACTION_CANCEL at last accepted coords and never emits DEVGEN_PINCH_OK
+  const rejected = simulatePacing({ durationMs: 600, ipcMs: 12, rejectMoveIndex: 5 });
+  assert.equal(rejected.emitted, 'DEVGEN_PINCH_ERR:INJECT_REJECTED');
+  assert.equal(rejected.exitCode, 6);
+  assert.ok(rejected.canceled !== null, 'ACTION_CANCEL must be sent on mid-loop rejection');
+  assert.equal(rejected.canceled.pointerCount, 2);
+  assert.deepEqual(rejected.canceled.coords, rejected.moves.at(-1).coords);
 });
