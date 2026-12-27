@@ -365,8 +365,8 @@ check('Chaining invariants are documented in the skill and runtime guidance', ()
   }
 });
 
-// 12. Quick Matrix Schema Parity: SKILL.md tool contract must match registered inputSchema
-check('SKILL.md Quick Matrix parameter contract matches registered inputSchema properties', () => {
+// 12. Tool Routing Cheat Sheet Parity: SKILL.md lists all registered tools without duplicating schemas
+check('SKILL.md Tool Routing Cheat Sheet covers all registered tools cleanly', () => {
   const readIfPresent = (relative) => {
     const file = path.resolve(relative);
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
@@ -375,46 +375,32 @@ check('SKILL.md Quick Matrix parameter contract matches registered inputSchema p
   if (!skill) return;
 
   const tools = readTools();
-  const toolSchemas = new Map();
-  for (const t of tools) {
-    const name = literal(property(t, 'name'), 'Tool name');
-    const schema = property(t, 'inputSchema');
-    const props = property(schema, 'properties');
-    const propNames = new Set(props.properties.map(p =>
-      (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : ''));
-    toolSchemas.set(name, propNames);
-  }
+  const toolNames = new Set(tools.map(t => literal(property(t, 'name'), 'Tool name')));
 
-  const matrixMatch = skill.match(/## Atomic Tool Quick Matrix[^\n]*\n\n([\s\S]*?)(?=\n##|$)/);
+  const matrixMatch = skill.match(/## Tool Routing Cheat Sheet[^\n]*\n([\s\S]*?)(?=\n##|$)/);
   if (!matrixMatch) {
-    throw new Error('SKILL.md is missing the "## Atomic Tool Quick Matrix" section');
+    throw new Error('SKILL.md is missing the "## Tool Routing Cheat Sheet" section');
   }
 
   const lines = matrixMatch[1].split('\n').filter(line => line.trim().startsWith('- `'));
-  if (lines.length !== toolSchemas.size) {
-    throw new Error(`SKILL.md Quick Matrix must document all ${toolSchemas.size} registered tools (found ${lines.length})`);
+  if (lines.length !== toolNames.size) {
+    throw new Error(`SKILL.md Tool Routing Cheat Sheet must document all ${toolNames.size} registered tools (found ${lines.length})`);
   }
 
+  const seen = new Set();
   for (const line of lines) {
-    const match = line.match(/^-\s*`([a-z0-9_]+)`:\s*`\{([\s\S]*?)\}`/);
+    const match = line.match(/^-\s*`([a-z0-9_]+)`:\s*\S+/);
     if (!match) {
-      throw new Error(`SKILL.md Quick Matrix has malformed tool entry: "${line}"`);
+      throw new Error(`SKILL.md Tool Routing Cheat Sheet has malformed tool entry: "${line}"`);
     }
-    const [, toolName, rawParams] = match;
-    const declaredProps = toolSchemas.get(toolName);
-    if (!declaredProps) {
-      throw new Error(`SKILL.md Quick Matrix documents unregistered tool: "${toolName}"`);
+    const toolName = match[1];
+    if (!toolNames.has(toolName)) {
+      throw new Error(`SKILL.md Tool Routing Cheat Sheet documents unregistered tool: "${toolName}"`);
     }
-
-    // Strip nested object definitions so inner properties (like crop.x) don't get matched as top-level params
-    const strippedParams = rawParams.replace(/\{[^{}]*\}/g, 'object');
-    const paramNames = [...strippedParams.matchAll(/([a-zA-Z0-9_]+)\?:/g)].map(m => m[1]);
-
-    for (const param of paramNames) {
-      if (!declaredProps.has(param)) {
-        throw new Error(`SKILL.md Quick Matrix documents undeclared parameter "${param}" for tool "${toolName}"`);
-      }
-    }
+    seen.add(toolName);
+  }
+  if (seen.size !== toolNames.size) {
+    throw new Error(`SKILL.md Tool Routing Cheat Sheet must cover all ${toolNames.size} unique registered tools`);
   }
 });
 

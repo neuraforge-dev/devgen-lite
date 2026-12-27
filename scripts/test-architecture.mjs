@@ -96,9 +96,9 @@ const failures = [
     replaceOnce(server, 'setRequestHandler(ListToolsRequestSchema', 'setRequestHandler(OtherSchema')), /Expected exactly one ListTools/],
   ['syntax error', files => fs.writeFileSync(files.server, server + '\nconst broken = ;'), /Invalid TypeScript syntax/],
   ['missing description', files => fs.writeFileSync(files.server,
-    replaceOnce(server, "description: 'Capture the active screen", "removedDescription: 'Capture the active screen")), /literal property: description/],
+    replaceOnce(server, "description: 'Use when inspecting visual layout", "removedDescription: 'Use when inspecting visual layout")), /literal property: description/],
   ['empty description', files => fs.writeFileSync(files.server,
-    server.replace(/description: 'PRIMARY PHYSICAL TOUCH & INPUT:[^\n]+/, "description: '',")), /must not be empty/],
+    server.replace(/description: 'Use for touch, scroll\/fling[^\n]+/, "description: '',")), /must not be empty/],
   ['missing input schema', files => fs.writeFileSync(files.server,
     server.replace('inputSchema: {', 'removedSchema: {')), /literal property: inputSchema/],
   ['invalid schema type', files => fs.writeFileSync(files.server,
@@ -155,20 +155,20 @@ const failures = [
     fs.writeFileSync(path.join(dir, 'telemetry-handlers.ts'),
       "export async function handleTelemetryTool(_ctx, name, args) {\n  switch (name) {\n    case 'devgen_lite_get_app_telemetry': {\n      const { serial, ...rest } = args;\n      return serial;\n    }\n  }\n}\n");
   }, /destructuring "args" is prohibited/],
-  ['Quick Matrix undeclared parameter', (_files, root) => {
+  ['Router Cheat Sheet unregistered tool', (_files, root) => {
     const skillDir = path.join(root, '.agents', 'skills', 'devgen-app-learning');
     fs.mkdirSync(skillDir, { recursive: true });
     const realSkill = fs.readFileSync(new URL('../.agents/skills/devgen-app-learning/SKILL.md', import.meta.url), 'utf8');
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
-      realSkill.replace('devgen_lite_extract_motion_physics`: `{', 'devgen_lite_extract_motion_physics`: `{ samplingWindowMs?: number, '));
-  }, /SKILL.md Quick Matrix documents undeclared parameter "samplingWindowMs"/],
-  ['Quick Matrix missing tool', (_files, root) => {
+      realSkill.replace('- `devgen_lite_get_app_telemetry`:', '- `devgen_lite_fake_tool`:'));
+  }, /SKILL.md Tool Routing Cheat Sheet documents unregistered tool: "devgen_lite_fake_tool"/],
+  ['Router Cheat Sheet missing tool', (_files, root) => {
     const skillDir = path.join(root, '.agents', 'skills', 'devgen-app-learning');
     fs.mkdirSync(skillDir, { recursive: true });
     const realSkill = fs.readFileSync(new URL('../.agents/skills/devgen-app-learning/SKILL.md', import.meta.url), 'utf8');
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
       realSkill.replace(/- `devgen_lite_get_app_telemetry`:[^\n]+\n/, ''));
-  }, /SKILL.md Quick Matrix must document all 7 registered tools/],
+  }, /SKILL.md Tool Routing Cheat Sheet must document all 7 registered tools/],
 ];
 
 for (const directory of ['report', 'audit', 'gui', 'dashboard', 'export']) {
