@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-27
+
+### Added
+- `devgen_lite_capture_motion_reel`: synchronized `triggerAction` (`tap` | `swipe` | `key`) and `triggerDelayMs` support for both `burst` and `high_fps` modes, with strict input validation (preventing shell injection on keycodes), `AdbBridge.startShell` async process handle, and explicit host-side timing provenance (`timingSource: "host_adb_dispatch"`, `offsetReference: "frame_0_timestamp" | "screenrecord_spawn"`) (#56).
+- `devgen.DevGenSlice` honesty upgrade: per-frame `usedSyncFallback` + top-level `syncFallbackCount` (`OPTION_CLOSEST` → `OPTION_CLOSEST_SYNC`), exact pixel-identical `isDuplicateOfPrevious` + top-level `duplicateFrameCount` (via public `Bitmap.sameAs`), factual notices when either count is `> 0`, compact `[sync-fallback]` / `[dup]` tile tags, and reproducibly rebuilt DEX (`DEX 038`, `10,772` bytes, SHA-256 `00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6`) (#58).
+
+### Fixed
+- `devgen_lite_get_app_telemetry`: formatted missing (`undefined`) RAM, CPU, and frame/jank metrics explicitly as `"not measured"` while preserving genuine numeric `0` readings, and added a warning when `gfxinfo` reports `0` total frames rendered (#57).
+- `high_fps` teardown safety: replaced local-only `adb` kill with scoped CSPRNG pidfile tracking stopping only this invocation's remote `screenrecord` PID (`kill -INT`, bounded poll, `kill -KILL` fallback — never global `pkill`/`killall`), awaiting handle exit before deleting `.mp4`, `.png`, and `.pid` (#57).
+- Anti-hallucination notices & timing honesty: emitted `zeroDurationNotice` when `screenrecord` reports `videoDurationMs === 0`, changed `burst` `effectiveFps` to `null` (`"not measured"`) when timestamps do not advance, and clarified host-side ADB dispatch timing in `formatTriggerActionSummary` (#57).
+- Documentation parity across `instructions.md`, `AGENTS.md`, `README.md`, `SKILL.md`, and `src/mcp/server.ts` covering `burst` / `high_fps`, `DevGenSlice`, `triggerAction`, `triggerDelayMs`, `isBlank`, `usedSyncFallback`, `isDuplicateOfPrevious`, `videoDurationMs === 0`, and `effectiveFps: null` (#57, #58).
+
+### Changed
+- Bumped `package.json` and `package-lock.json` to `1.1.1` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
+### Live Hardware Verification
+- Validated on Xiaomi Pad 6 (`73de4a97`, Android 14 / API 34): dynamic `high_fps` + `triggerAction` (`KEYCODE_APP_SWITCH`, `videoDurationMs: 1313ms`, 6 unique tiles, `syncFallbackCount: 0`, `duplicateFrameCount: 0`, `timingSource: "host_adb_dispatch"`), forced mid-record abort terminating active `screenrecord` PID `2897` in `417ms` with zero leftovers, and telemetry `"not measured"` check with zero `"undefined"` strings.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
