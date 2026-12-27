@@ -9,7 +9,7 @@ import { MotionPhysicsEngine } from '../vision/motion-physics-engine.js';
 import { ScreenCaptureService } from '../vision/screen-capture.js';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { MotionTracker } from '../vision/motion-tracker.js';
-import { SliceHelper, computeRecordingSize, scaleCropToRecordingSize } from '../vision/slice-helper.js';
+import { SliceHelper, computeRecordingSize, scaleCropToRecordingSize, resolveSliceDisplaySize } from '../vision/slice-helper.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
 
 async function compactInspectionFixture(xmlOverride?: string): Promise<string> {
@@ -1970,5 +1970,154 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
     /invalid non-negative integer field "duplicateFrameCount"/
   );
+});
+
+test('resolveSliceDisplaySize prefers cur=, Override over Physical, and swaps on ROTATION_90/270', () => {
+  assert.deepEqual(
+    resolveSliceDisplaySize('mCurrentDisplayRect=... cur=2880x1800 app=...', 'Physical size: 1800x2880', 'mCurrentRotation=ROTATION_0'),
+    { width: 2880, height: 1800 }
+  );
+  assert.deepEqual(
+    resolveSliceDisplaySize('', 'Physical size: 1800x2880\nOverride size: 1200x2000', 'mCurrentRotation=ROTATION_90'),
+    { width: 2000, height: 1200 }
+  );
+  assert.deepEqual(
+    resolveSliceDisplaySize('', 'Physical size: 1800x2880', 'mRotation=3'),
+    { width: 2880, height: 1800 }
+  );
+  assert.deepEqual(
+    resolveSliceDisplaySize('', 'Physical size: 1800x2880', ''),
+    { width: 1800, height: 2880 }
+  );
+  assert.equal(resolveSliceDisplaySize('', 'invalid'), undefined);
+});
+
+test('handleMotionTool invalidates settled freshness only for mutating calls and propagates AbortSignal', async () => {
+  const invalidated: string[] = [];
+  const buf = coloredFrameBuffer(64, 64, 40, 80, 120);
+  const bridge = {
+    resolveActiveSerial: async () => 'motion-fresh-serial',
+    executeShell: async () => '',
+  } as unknown as AdbBridge;
+  const capture = {
+    captureFrame: async () => ({
+      buffer: buf, base64: '', rawHash: 'mh1', shortCircuited: false,
+      width: 64, height: 64, scale: 1, orientation: 'portrait' as const,
+      aspectRatio: 1, byteLength: buf.length, latencyMs: 2, timestamp: Date.now(), isBlank: false,
+    }),
+  } as unknown as ScreenCaptureService;
+  const touch = {
+    normalizePoint: async (x: number, y: number) => ({ x, y }),
+    tap: async () => ({ success: true }),
+    swipe: async () => ({ success: true }),
+  } as unknown as import('../touch/touch-engine.js').TouchEngine;
+
+  const ctx = {
+    bridge,
+    motionTracker: new MotionTracker(bridge, capture, touch),
+    motionPhysicsEngine: new MotionPhysicsEngine(bridge, capture, touch),
+    invalidateSettledFreshness: (serial: string) => { invalidated.push(serial); },
+  } as unknown as ServerContext;
+
+  // Non-mutating calls must NOT invalidate settled freshness
+  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'burst', frameCount: 2, durationMs: 100 });
+  await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { action: 'none', sampleWindowMs: 250 });
+  assert.deepEqual(invalidated, []);
+
+  // Mutating burst triggerAction MUST invalidate
+  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    mode: 'burst',
+    frameCount: 2,
+    durationMs: 100,
+    triggerAction: { type: 'tap', x: 10, y: 10 },
+  });
+  assert.deepEqual(invalidated, ['motion-fresh-serial']);
+
+  // Mutating extract_motion_physics (default action = tap) MUST invalidate
+  await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { x: 10, y: 10, sampleWindowMs: 250 });
+  assert.deepEqual(invalidated, ['motion-fresh-serial', 'motion-fresh-serial']);
+
+  // AbortSignal propagation (pre-aborted)
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'burst', frameCount: 2, durationMs: 100 }, controller.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { action: 'none', sampleWindowMs: 250 }, controller.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+});
+
+test('ScreenCaptureService retries only on stale-device errors, not timeouts, aborts, or invalid PNGs', async () => {
+  const validBuf = frameBuffer();
+  for (const [label, firstErr, shouldRetry] of [
+    ['stale device', new Error("ADB command failed: device 'old' not found"), true],
+    ['timeout', new Error('ADB binary stream timed out after 10000ms'), false],
+    ['maxBytes', new Error('ADB binary stream exceeded maximum buffer size (100 bytes)'), false],
+    ['empty output', new Error('ADB screencap returned empty output'), false],
+    ['abort', Object.assign(new Error('ADB binary stream aborted'), { name: 'AbortError', code: 'ABORT_ERR' }), false],
+  ] as const) {
+    let calls = 0;
+    let invalidations = 0;
+    const bridge = {
+      resolveActiveSerial: async () => 'retry-test-serial',
+      invalidateActiveSerial: () => { invalidations++; },
+      captureRawFrame: async () => {
+        calls++;
+        if (calls === 1) throw firstErr;
+        return { buffer: validBuf, latencyMs: 5 };
+      },
+    } as unknown as AdbBridge;
+    const svc = new ScreenCaptureService(bridge);
+    if (shouldRetry) {
+      const frame = await svc.captureFrame();
+      assert.equal(frame.width, 100, label);
+      assert.equal(calls, 2, label);
+      assert.equal(invalidations, 1, label);
+    } else {
+      await assert.rejects(() => svc.captureFrame(), label);
+      assert.equal(calls, 1, `${label} must not retry`);
+      assert.equal(invalidations, 0, `${label} must not invalidate active serial`);
+    }
+  }
+});
+
+test('detectLayoutShift beforeXml and extractMotionPhysics selector lookup pass forceFresh: true', async () => {
+  const dumpOptions: Array<{ forceFresh?: boolean } | undefined> = [];
+  const xml = `<hierarchy>${node('Play', '[10,10][90,90]')}</hierarchy>`;
+  const buf = frameBuffer();
+  const bridge = {
+    resolveActiveSerial: async () => 'fresh-vision-serial',
+    dumpUiHierarchy: async (_serial: string, opts?: { forceFresh?: boolean }) => {
+      dumpOptions.push(opts);
+      return xml;
+    },
+  } as unknown as AdbBridge;
+  const capture = {
+    captureFrame: async () => ({
+      buffer: buf, base64: '', width: 100, height: 100, scale: 1,
+      orientation: 'portrait' as const, aspectRatio: 1, byteLength: buf.length, latencyMs: 2, timestamp: Date.now(),
+    }),
+  } as unknown as ScreenCaptureService;
+  const touch = {
+    tap: async () => ({ success: true }),
+    swipe: async () => ({ success: true }),
+  } as unknown as import('../touch/touch-engine.js').TouchEngine;
+
+  await new MotionTracker(bridge, capture, touch).detectLayoutShift({ sampleWindowMs: 50 });
+  assert.equal(dumpOptions.length, 2);
+  assert.equal(dumpOptions[0]?.forceFresh, true, 'detectLayoutShift beforeXml must forceFresh');
+  assert.equal(dumpOptions[1]?.forceFresh, true, 'detectLayoutShift afterXml must forceFresh');
+
+  dumpOptions.length = 0;
+  await new MotionPhysicsEngine(bridge, capture, touch).extractMotionPhysics({
+    targetText: 'Play',
+    action: 'tap',
+    sampleWindowMs: 250,
+  });
+  assert.equal(dumpOptions.length, 1);
+  assert.equal(dumpOptions[0]?.forceFresh, true, 'extractMotionPhysics selector lookup must forceFresh');
 });
 

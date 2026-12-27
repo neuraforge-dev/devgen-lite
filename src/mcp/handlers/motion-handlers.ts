@@ -55,7 +55,8 @@ function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
 export async function handleMotionTool(
   ctx: ServerContext,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<ToolResult | undefined> {
   switch (name) {
     case 'devgen_capture_motion_reel':
@@ -73,6 +74,10 @@ export async function handleMotionTool(
       const triggerAction = parseTriggerAction(args.triggerAction);
       const triggerDelayMs = args.triggerDelayMs !== undefined ? parseNumeric(args.triggerDelayMs, 'triggerDelayMs') : undefined;
       const serial = args.serial as string | undefined;
+
+      const targetSerialForInvalidation = triggerAction
+        ? (serial ?? (ctx.bridge?.resolveActiveSerial ? await ctx.bridge.resolveActiveSerial(undefined).catch(() => undefined) : undefined))
+        : undefined;
 
       if (mode === 'high_fps') {
         let crop: { x: number; y: number; width: number; height: number } | undefined;
@@ -94,16 +99,24 @@ export async function handleMotionTool(
           crop = { x, y, width, height };
         }
 
-        const sheet = await ctx.motionTracker.captureHighFpsMotionReel({
-          mode: 'high_fps',
-          durationMs,
-          frameCount,
-          tileMaxDim,
-          crop,
-          triggerAction,
-          triggerDelayMs,
-          serial,
-        });
+        let sheet;
+        try {
+          sheet = await ctx.motionTracker.captureHighFpsMotionReel({
+            mode: 'high_fps',
+            durationMs,
+            frameCount,
+            tileMaxDim,
+            crop,
+            triggerAction,
+            triggerDelayMs,
+            serial,
+            ...(signal ? { signal } : {}),
+          });
+        } finally {
+          if (targetSerialForInvalidation) {
+            ctx.invalidateSettledFreshness?.(targetSerialForInvalidation);
+          }
+        }
 
         const hasBlankTile = sheet.frames.some((f) => f.isBlank);
         const zeroDurationNotice = sheet.zeroDurationNotice ?? (
@@ -169,15 +182,23 @@ export async function handleMotionTool(
         };
       }
 
-      const reel = await ctx.motionTracker.captureMotionReel({
-        durationMs,
-        frameCount,
-        maxDimension,
-        downscaleFactor,
-        triggerAction,
-        triggerDelayMs,
-        serial,
-      });
+      let reel;
+      try {
+        reel = await ctx.motionTracker.captureMotionReel({
+          durationMs,
+          frameCount,
+          maxDimension,
+          downscaleFactor,
+          triggerAction,
+          triggerDelayMs,
+          serial,
+          ...(signal ? { signal } : {}),
+        });
+      } finally {
+        if (targetSerialForInvalidation) {
+          ctx.invalidateSettledFreshness?.(targetSerialForInvalidation);
+        }
+      }
 
       const hasBlankFrame = reel.keyframes.some((k) => k.isBlank);
       const payload = {
@@ -263,17 +284,31 @@ export async function handleMotionTool(
         ? parseNumeric(args.sampleWindowMs, 'sampleWindowMs')
         : undefined;
 
-      const profile = await ctx.motionPhysicsEngine.extractMotionPhysics({
-        targetText: args.targetText as string | undefined,
-        targetDesc: args.targetDesc as string | undefined,
-        targetResourceId: args.targetResourceId as string | undefined,
-        x,
-        y,
-        action: rawAction as 'tap' | 'swipe' | 'none' | undefined,
-        swipeDirection: rawSwipeDirection as 'up' | 'down' | 'left' | 'right' | undefined,
-        sampleWindowMs,
-        serial: args.serial as string | undefined,
-      });
+      const serial = args.serial as string | undefined;
+      const effectiveAction = (rawAction ?? 'tap') as 'tap' | 'swipe' | 'none';
+      const targetSerialForInvalidation = effectiveAction !== 'none'
+        ? (serial ?? (ctx.bridge?.resolveActiveSerial ? await ctx.bridge.resolveActiveSerial(undefined).catch(() => undefined) : undefined))
+        : undefined;
+
+      let profile;
+      try {
+        profile = await ctx.motionPhysicsEngine.extractMotionPhysics({
+          targetText: args.targetText as string | undefined,
+          targetDesc: args.targetDesc as string | undefined,
+          targetResourceId: args.targetResourceId as string | undefined,
+          x,
+          y,
+          action: rawAction as 'tap' | 'swipe' | 'none' | undefined,
+          swipeDirection: rawSwipeDirection as 'up' | 'down' | 'left' | 'right' | undefined,
+          sampleWindowMs,
+          serial,
+          ...(signal ? { signal } : {}),
+        });
+      } finally {
+        if (targetSerialForInvalidation) {
+          ctx.invalidateSettledFreshness?.(targetSerialForInvalidation);
+        }
+      }
 
       const samplePointsSummary = profile.samplePoints.map(
         (p) => `  • ${p.timestampMs}ms: Changed pixels: ${p.pixelDeviation === undefined ? 'unavailable' : `${p.pixelDeviation}%`}`

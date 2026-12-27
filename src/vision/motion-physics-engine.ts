@@ -1,5 +1,6 @@
 import type { PNG } from 'pngjs';
 import { AdbBridge } from '../device/adb-bridge.js';
+import { createAbortError, sleepAbortable } from '../device/runtime-constants.js';
 import { ScreenCaptureService } from './screen-capture.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
@@ -57,6 +58,10 @@ export class MotionPhysicsEngine {
    * Collects a raw pixel-change timeline triggered by an optional user interaction on the active display.
    */
   async extractMotionPhysics(options: MotionPhysicsOptions = {}): Promise<MotionPhysicsProfile> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw createAbortError('Motion physics sampling aborted');
+    }
     const requestedSampleWindowMs = options.sampleWindowMs ?? MOTION_SAMPLE_WINDOW_MS.default;
     if (!Number.isFinite(requestedSampleWindowMs)) {
       throw new Error('Motion sampleWindowMs must be finite.');
@@ -90,7 +95,10 @@ export class MotionPhysicsEngine {
           );
         }
 
-        const xml = await this.bridge.dumpUiHierarchy(serial);
+        const xml = await this.bridge.dumpUiHierarchy(serial, {
+          forceFresh: true,
+          ...(signal ? { signal } : {}),
+        });
         const match = UiNodeFinder.findElement(xml, {
           text: options.targetText,
           desc: options.targetDesc,
@@ -136,6 +144,9 @@ export class MotionPhysicsEngine {
     };
 
     const capture = async (stage: 'BASELINE' | 'INTERMEDIATE' | 'LAST') => {
+      if (signal?.aborted) {
+        throw createAbortError('Motion physics sampling aborted');
+      }
       const requestStartedOffsetMs = Math.max(0, Date.now() - originAt);
       const frame = await this.captureService.captureFrame({
         serial,
@@ -143,6 +154,7 @@ export class MotionPhysicsEngine {
         checkBlank: true,
         includeDecodedPng: true,
         ...(lastRawHash !== undefined ? { rawHashMatch: lastRawHash } : {}),
+        ...(signal ? { signal } : {}),
       });
       const responseCompletedOffsetMs = Math.max(requestStartedOffsetMs, Date.now() - originAt);
       const decoded = decodeAndInspect(stage, frame);
@@ -172,7 +184,7 @@ export class MotionPhysicsEngine {
     // 3. Initiate Interaction
     const interactionStartedAt = action !== 'none' ? Date.now() : undefined;
     if (action === 'tap' && resolved) {
-      await this.touchEngine.tap(resolved.x, resolved.y, 50, serial);
+      await this.touchEngine.tap(resolved.x, resolved.y, 50, serial, signal);
     } else if (action === 'swipe' && resolved) {
       const startX = resolved.x;
       const startY = resolved.y;
@@ -190,7 +202,7 @@ export class MotionPhysicsEngine {
         toX = Math.max(Math.min(baseFrame.width - 20, startX + 400), Math.min(baseFrame.width - 10, startX + 30));
       }
 
-      await this.touchEngine.swipe(startX, startY, toX, toY, 200, serial);
+      await this.touchEngine.swipe(startX, startY, toX, toY, 200, serial, signal);
     }
     const interactionCompletedAt = action !== 'none' ? Date.now() : undefined;
 
@@ -223,6 +235,9 @@ export class MotionPhysicsEngine {
     const intermediateDiffs: Array<{ timestampMs: number; difference: number }> = [];
 
     for (let i = 0; i < feasibleSamples; i++) {
+      if (signal?.aborted) {
+        throw createAbortError('Motion physics sampling aborted');
+      }
       const elapsedBefore = monotonicElapsedMs();
       if (elapsedBefore >= windowMs && intermediateDiffs.length > 0) {
         break;
@@ -230,7 +245,7 @@ export class MotionPhysicsEngine {
       const targetTime = Math.round(((i + 1) / (feasibleSamples + 1)) * windowMs);
       const waitMs = Math.max(0, targetTime - elapsedBefore);
       if (waitMs > 0) {
-        await new Promise((r) => setTimeout(r, waitMs));
+        await sleepAbortable(waitMs, signal);
       }
       const sample = await capture('INTERMEDIATE');
       intermediateDiffs.push({
@@ -244,7 +259,7 @@ export class MotionPhysicsEngine {
     const settleTarget = Math.max(settleElapsed + 40, windowMs + 60);
     const finalWaitMs = Math.max(0, Math.min(settleTarget - settleElapsed, 1500));
     if (finalWaitMs > 0) {
-      await new Promise((r) => setTimeout(r, finalWaitMs));
+      await sleepAbortable(finalWaitMs, signal);
     }
     const finalSample = await capture('LAST');
     const finalTimeMs = monotonicElapsedMs();

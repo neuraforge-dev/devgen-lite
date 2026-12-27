@@ -87,6 +87,8 @@ export interface CaptureOptions {
   rawHashMatch?: string;
   /** Optional internal hint to attach the decoded PNG object on CapturedFrame (avoids redundant re-decode) */
   includeDecodedPng?: boolean;
+  /** Optional AbortSignal for cancelling the underlying capture */
+  signal?: AbortSignal;
 }
 
 export interface RegionCaptureOptions {
@@ -102,6 +104,8 @@ export interface RegionCaptureOptions {
   height: number;
   /** Optional pre-captured frame (PNG or Buffer) to avoid redundant device screencap round-trips */
   sourceFrame?: PNG | Buffer;
+  /** Optional AbortSignal for cancelling the underlying capture */
+  signal?: AbortSignal;
 }
 
 export interface CroppedFrame {
@@ -250,6 +254,8 @@ export interface MotionReelOptions {
   triggerAction?: MotionTriggerAction;
   /** Optional delay in ms before firing triggerAction (burst: default 0 clamped 0..1000; high_fps: default 300 clamped 100..1000) */
   triggerDelayMs?: number;
+  /** Optional AbortSignal for cancelling the motion reel capture */
+  signal?: AbortSignal;
 }
 
 export interface ContactSheetFrameMetadata {
@@ -453,6 +459,8 @@ export interface MotionPhysicsOptions {
   /** Sampling window in ms; clamped to the engine's 250-1500ms bounds, and the window actually applied is reported in the profile */
   sampleWindowMs?: number;
   serial?: string;
+  /** Optional AbortSignal for cancelling motion sampling */
+  signal?: AbortSignal;
 }
 
 

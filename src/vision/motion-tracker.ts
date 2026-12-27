@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { PNG } from 'pngjs';
 import { AdbBridge } from '../device/adb-bridge.js';
+import { createAbortError, sleepAbortable } from '../device/runtime-constants.js';
 import { ScreenCaptureService } from './screen-capture.js';
 import { decodePng, type PngSource } from './png-codec.js';
 import { TouchEngine } from '../touch/touch-engine.js';
@@ -160,7 +161,11 @@ export class MotionTracker {
     radius?: number;
     durationMs?: number;
     serial?: string;
+    signal?: AbortSignal;
   }): Promise<TouchFeedbackResult> {
+    if (options.signal?.aborted) {
+      throw createAbortError('Tap with feedback aborted');
+    }
     const start = Date.now();
     const serial = await this.bridge.resolveActiveSerial(options.serial);
     const target = await this.touchEngine.normalizePoint(options.x, options.y, serial);
@@ -188,17 +193,25 @@ export class MotionTracker {
       }
     }
     if (!preFrame) {
-      preFrame = await this.captureService.captureRegion({ ...cropBox, serial });
+      preFrame = await this.captureService.captureRegion({
+        ...cropBox,
+        serial,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
     }
 
     // 2. Perform natural tap (default contact ~75ms)
-    await this.touchEngine.tap(target.x, target.y, options.durationMs ?? 75, serial);
+    await this.touchEngine.tap(target.x, target.y, options.durationMs ?? 75, serial, options.signal);
 
     // 3. Short micro-delay to catch active ripple / pressed tint (~25ms)
-    await new Promise((r) => setTimeout(r, 25));
+    await sleepAbortable(25, options.signal);
 
     // 4. Capture post-tap micro-crop
-    const postFrame = await this.captureService.captureRegion({ ...cropBox, serial });
+    const postFrame = await this.captureService.captureRegion({
+      ...cropBox,
+      serial,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
 
     // 5. Compute pixel difference score using parsed PNG objects if available (zero-copy fast path)
     const diffPercent = MotionTracker.comparePixelBuffers(
@@ -224,6 +237,10 @@ export class MotionTracker {
    * byte-length, blank-frame, and effective FPS metadata.
    */
   async captureMotionReel(options: MotionReelOptions = {}): Promise<MotionReelResult> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw createAbortError('Motion reel capture aborted');
+    }
     const start = Date.now();
     const serial = await this.bridge.resolveActiveSerial(options.serial);
     const frameCount =
@@ -265,6 +282,9 @@ export class MotionTracker {
     let triggerResult: MotionTriggerResult | undefined;
 
     for (let i = 0; i < frameCount; i++) {
+      if (signal?.aborted) {
+        throw createAbortError('Motion reel capture aborted');
+      }
       const stage = resolveReelStage(i, frameCount);
       const captureStart = Date.now();
 
@@ -275,6 +295,7 @@ export class MotionTracker {
         ...(explicitScale !== undefined ? { scale: explicitScale } : {}),
         ...(appliedMaxDimension !== undefined ? { maxDimension: appliedMaxDimension } : {}),
         ...(i > 0 && prevRawHash !== undefined ? { rawHashMatch: prevRawHash } : {}),
+        ...(signal ? { signal } : {}),
       });
       totalLatency += frame.latencyMs;
 
@@ -332,14 +353,15 @@ export class MotionTracker {
             ? Math.max(0, Math.min(Math.round(options.triggerDelayMs), 1000))
             : 0;
         if (triggerDelayMs > 0) {
-          await new Promise((r) => setTimeout(r, triggerDelayMs));
+          await sleepAbortable(triggerDelayMs, signal);
         }
         triggerResult = await executeMotionTrigger(
           this.bridge,
           serial,
           options.triggerAction,
           firstTimestampMs,
-          'frame_0_timestamp'
+          'frame_0_timestamp',
+          signal
         );
       }
 
@@ -347,7 +369,7 @@ export class MotionTracker {
         const elapsed = Date.now() - captureStart;
         const waitMs = Math.max(0, targetIntervalMs - elapsed);
         if (waitMs > 0) {
-          await new Promise((r) => setTimeout(r, waitMs));
+          await sleepAbortable(waitMs, signal);
         }
       }
     }
@@ -384,6 +406,7 @@ export class MotionTracker {
       crop: options.crop,
       triggerAction: options.triggerAction,
       triggerDelayMs: options.triggerDelayMs,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
   }
 
@@ -658,7 +681,12 @@ export class MotionTracker {
     thresholdPx?: number;
     serial?: string;
     forceOptical?: boolean;
+    signal?: AbortSignal;
   } = {}): Promise<LayoutShiftResult> {
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw createAbortError('Layout shift detection aborted');
+    }
     const serial = await this.bridge.resolveActiveSerial(options.serial);
     const windowMs =
       options.sampleWindowMs !== undefined && Number.isFinite(options.sampleWindowMs)
@@ -669,7 +697,10 @@ export class MotionTracker {
         ? Math.max(1, Math.min(options.thresholdPx, 500))
         : 15;
 
-    const beforeXml = await this.bridge.dumpUiHierarchy(serial);
+    const beforeXml = await this.bridge.dumpUiHierarchy(serial, {
+      forceFresh: true,
+      ...(signal ? { signal } : {}),
+    });
     const beforeNodes = UiNodeFinder.parseNodes(beforeXml);
     const hasSemanticNodes = beforeNodes.some(
       (n) => n.text || n.desc || n.clickable || n.resourceId
@@ -677,8 +708,11 @@ export class MotionTracker {
 
     // 1. Semantic Hierarchy Mode: Fast-path (<50ms) with zero image tokens when UI node tree is populated
     if (hasSemanticNodes && !options.forceOptical) {
-      await new Promise((r) => setTimeout(r, windowMs));
-      const afterXml = await this.bridge.dumpUiHierarchy(serial, { forceFresh: true });
+      await sleepAbortable(windowMs, signal);
+      const afterXml = await this.bridge.dumpUiHierarchy(serial, {
+        forceFresh: true,
+        ...(signal ? { signal } : {}),
+      });
       const shift = UiNodeFinder.detectLayoutShift(beforeXml, afterXml, thresholdPx);
       return {
         ...shift,
@@ -691,10 +725,18 @@ export class MotionTracker {
     // Use cached pre-tap frame if fresh, otherwise capture initial baseline
     const cachedBefore = this.captureService.getLastCapturedFrame(serial);
     const beforeFrame =
-      cachedBefore ?? (await this.captureService.captureFrame({ serial, skipBase64: true }));
+      cachedBefore ?? (await this.captureService.captureFrame({
+        serial,
+        skipBase64: true,
+        ...(signal ? { signal } : {}),
+      }));
 
-    await new Promise((r) => setTimeout(r, windowMs));
-    const afterFrame = await this.captureService.captureFrame({ serial, skipBase64: true });
+    await sleepAbortable(windowMs, signal);
+    const afterFrame = await this.captureService.captureFrame({
+      serial,
+      skipBase64: true,
+      ...(signal ? { signal } : {}),
+    });
 
     const beforePng = decodePng(beforeFrame.buffer);
     const afterPng = decodePng(afterFrame.buffer);

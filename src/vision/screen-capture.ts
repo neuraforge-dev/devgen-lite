@@ -1,6 +1,16 @@
 import crypto from 'node:crypto';
 import { AdbBridge } from '../device/adb-bridge.js';
+import { createAbortError, isAbortError } from '../device/runtime-constants.js';
 import type { CapturedFrame, CaptureOptions, RegionCaptureOptions, CroppedFrame, DownscaleOptions } from '../types/vision.js';
+
+function isRetryableStaleDeviceError(err: unknown): boolean {
+  if (isAbortError(err)) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/timed out|exceeded maximum buffer size|invalid|png|empty output/i.test(msg)) {
+    return false;
+  }
+  return /no devices\/emulators found|device '[^']+' not found|device offline|device unauthorized|closed|broken pipe/i.test(msg);
+}
 import { PNG } from 'pngjs';
 import { decodePng, type PngSource } from './png-codec.js';
 
@@ -88,6 +98,9 @@ export class ScreenCaptureService {
    * Parses dimensions directly from PNG header and formats it for multimodal AI in-memory.
    */
   async captureFrame(options: CaptureOptions = {}): Promise<CapturedFrame> {
+    if (options.signal?.aborted) {
+      throw createAbortError('Screen capture aborted');
+    }
     let serial: string;
     try {
       serial = await this.bridge.resolveActiveSerial(options.serial);
@@ -99,13 +112,19 @@ export class ScreenCaptureService {
     let captureResult: { buffer: Buffer; latencyMs: number };
     let captureStartedAt = Date.now();
     try {
-      captureResult = await this.bridge.captureRawFrame(serial);
-    } catch {
-      // Invalidate the shared serial cache and retry once if the device became stale
+      captureResult = await this.bridge.captureRawFrame(serial, undefined, options.signal);
+    } catch (err: unknown) {
+      if (!isRetryableStaleDeviceError(err) || options.signal?.aborted) {
+        throw err;
+      }
+      // Invalidate the shared serial cache and retry once only for stale-serial / disconnect errors
       this.bridge.invalidateActiveSerial();
       serial = await this.bridge.resolveActiveSerial(options.serial);
+      if (options.signal?.aborted) {
+        throw createAbortError('Screen capture aborted');
+      }
       captureStartedAt = Date.now();
-      captureResult = await this.bridge.captureRawFrame(serial);
+      captureResult = await this.bridge.captureRawFrame(serial, undefined, options.signal);
     }
     const captureCompletedAt = Date.now();
 
@@ -336,7 +355,11 @@ export class ScreenCaptureService {
       return cropped;
     }
 
-    const fullFrame = await this.captureFrame({ serial: options.serial, skipBase64: true });
+    const fullFrame = await this.captureFrame({
+      serial: options.serial,
+      skipBase64: true,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
     const cropped = ScreenCaptureService.cropRegionFromSource(
       this.lastCapturedFrame?.parsedPng ?? fullFrame.buffer,
       {

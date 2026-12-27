@@ -169,6 +169,7 @@ export class DevGenLiteMcpServer implements ServerContext {
     this.launchSpeedometer = new LaunchSpeedometer(this.bridge);
     this.motionTracker = new MotionTracker(this.bridge, this.captureService, this.touchEngine);
     this.motionPhysicsEngine = new MotionPhysicsEngine(this.bridge, this.captureService, this.touchEngine);
+    this.bridge.setDevicePruneListener((activeSerials) => this.pruneDeviceCaches(activeSerials));
 
     this.server = new Server(
       {
@@ -537,7 +538,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           const vision = await handleVisionTool(this, canonicalName, argsRecord, extra?.signal);
           if (vision) return vision;
 
-          const motion = await handleMotionTool(this, canonicalName, argsRecord);
+          const motion = await handleMotionTool(this, canonicalName, argsRecord, extra?.signal);
           if (motion) return motion;
 
           const telemetry = await handleTelemetryTool(this, canonicalName, argsRecord, extra?.signal);
@@ -669,6 +670,28 @@ export class DevGenLiteMcpServer implements ServerContext {
 
   public invalidateSettledFreshness(serial: string): void {
     this.getFreshnessMap().delete(serial);
+  }
+
+  public pruneDeviceCaches(activeSerials: ReadonlySet<string> | null): void {
+    if (activeSerials === null) {
+      this.settledFreshnessMap?.clear();
+      this.lastScreenVisualHash?.clear();
+      return;
+    }
+    if (this.settledFreshnessMap) {
+      for (const serial of this.settledFreshnessMap.keys()) {
+        if (!activeSerials.has(serial)) {
+          this.settledFreshnessMap.delete(serial);
+        }
+      }
+    }
+    if (this.lastScreenVisualHash) {
+      for (const serial of this.lastScreenVisualHash.keys()) {
+        if (!activeSerials.has(serial)) {
+          this.lastScreenVisualHash.delete(serial);
+        }
+      }
+    }
   }
 
   public getSettledFreshness(serial: string, targetPackage?: string): ScreenContext | undefined {
