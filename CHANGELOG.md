@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-27
+
+### Added
+- `devgen.DevGenInspect` multi-window split-pane support (`DEX 038`, `12,232` B, SHA-256 `5d4325000935f3cb9349ddb735b48a8aa42d49263e5539e4a6e47ec2d02c2195`): enabled `AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS` and public `UiAutomation.getWindows()` to serialize visible `TYPE_APPLICATION` split-pane / multi-window roots deterministically (excluding `TYPE_SYSTEM`, `TYPE_INPUT_METHOD`, and overlay windows, recycling nodes/windows in `finally`, and falling back cleanly to `getRootInActiveWindow()`) (#66).
+
+### Fixed
+- `UiNodeFinder.parseDisplayDimensions()`: fixed unscoped multi-root union bounds calculation across sibling top-level `<node>` roots so split-pane and side-by-side split-screen hierarchies are no longer clipped to the first `[0,0]` root, with unit tests covering both same-package split-pane and cross-package split-screen XML (#66).
+
+### Changed
+- Lean MCP startup context & tool routing: reduced `tools/list` footprint by 47.3% (`~6,287` → `~3,316` est. tokens) and worst-case combined startup context by 55.6% (`~13,682` → `~6,079` est. tokens) without breaking any tool names, parameter aliases, or `structuredContent` outputs; removed `outputSchema` registration overhead on `devgen_lite_inspect_screen` (still validated in tests), deduplicated `AGENTS.md` / `instructions.md` / `SKILL.md`, fixed stale `DEVGEN_SERVER_INSTRUCTIONS`, and sharpened `Use when / Skip when` routing across overlapping tools (#65).
+- Bumped `package.json` and `package-lock.json` to `1.1.3` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
 ## [1.1.2] - 2026-12-27
 
 ### Added
