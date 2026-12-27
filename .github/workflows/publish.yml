@@ -1,0 +1,195 @@
+name: Publish to npm
+
+# Note: npm requires a package to already exist on registry.npmjs.org before a Trusted Publisher
+# can be configured. Initial creation of the `devgen-lite` package (if still unpublished / 404)
+# requires a separately authorized bootstrap publication. Once the package and Trusted Publisher
+# (neuraforge-dev / devgen-lite / publish.yml) are configured, this workflow publishes subsequent
+# unpublished release tags via OIDC Trusted Publishing (no NPM_TOKEN / NODE_AUTH_TOKEN / secrets).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing unpublished Git tag to validate and publish after Trusted Publishing is configured (e.g., v1.0.3)'
+        required: true
+        type: string
+
+# Default deny; grant only the minimum permissions required inside the publish job.
+permissions: {}
+
+concurrency:
+  group: npm-publish-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Validate and resolve requested release tag
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="$INPUT_TAG"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            TAG_NAME="$REF_NAME"
+          else
+            echo "ERROR: Unsupported trigger event=$EVENT_NAME ref_type=$REF_TYPE" >&2
+            exit 1
+          fi
+
+          if ! [[ "$TAG_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "ERROR: Invalid release tag format: '$TAG_NAME' (expected strict semver tag like v1.0.2)" >&2
+            exit 1
+          fi
+
+          TAG_VERSION="${TAG_NAME#v}"
+
+          LS_OUT="$(git ls-remote --tags "$REPO_URL" "refs/tags/${TAG_NAME}" "refs/tags/${TAG_NAME}^{}")"
+          if [ -z "$LS_OUT" ]; then
+            echo "ERROR: Tag '$TAG_NAME' does not exist on origin." >&2
+            exit 1
+          fi
+
+          DIRECT_SHA="$(printf '%s\n' "$LS_OUT" | awk -v ref="refs/tags/${TAG_NAME}" '$2 == ref { print $1 }')"
+          PEELED_SHA="$(printf '%s\n' "$LS_OUT" | awk -v ref="refs/tags/${TAG_NAME}^{}" '$2 == ref { print $1 }')"
+          EXPECTED_SHA="${PEELED_SHA:-$DIRECT_SHA}"
+
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: Could not resolve a valid 40-char commit SHA for tag '$TAG_NAME'." >&2
+            exit 1
+          fi
+
+          {
+            echo "tag=${TAG_NAME}"
+            echo "version=${TAG_VERSION}"
+            echo "expected_sha=${EXPECTED_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved tag=${TAG_NAME} version=${TAG_VERSION} expected_sha=${EXPECTED_SHA}"
+
+      - name: Checkout exact release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.target.outputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify checked-out commit matches resolved tag commit
+        env:
+          TAG_NAME: ${{ steps.target.outputs.tag }}
+          EXPECTED_SHA: ${{ steps.target.outputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          echo "Checked out HEAD=${ACTUAL_SHA} (expected=${EXPECTED_SHA} for ${TAG_NAME})"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: Checked-out commit does not match resolved tag commit." >&2
+            exit 1
+          fi
+
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+
+      - name: Verify npm CLI supports Trusted Publishing (>= 11.5.1)
+        run: |
+          set -euo pipefail
+          NPM_VERSION="$(npm --version)"
+          echo "Detected npm version: ${NPM_VERSION}"
+          node -e '
+            const [maj, min, pat] = process.argv[1].split("-")[0].split(".").map(Number);
+            const ok =
+              Number.isInteger(maj) && Number.isInteger(min) && Number.isInteger(pat) &&
+              (maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))));
+            if (!ok) {
+              console.error(`ERROR: npm >= 11.5.1 is required for Trusted Publishing, got ${process.argv[1]}`);
+              process.exit(1);
+            }
+          ' "$NPM_VERSION"
+
+      - name: Verify package name and version match release tag
+        env:
+          TAG_NAME: ${{ steps.target.outputs.tag }}
+          TAG_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const expectedName = "devgen-lite";
+            const tagName = process.env.TAG_NAME;
+            const tagVersion = process.env.TAG_VERSION;
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+            const lockRootPkg = lock.packages && lock.packages[""];
+
+            if (pkg.name !== expectedName) {
+              throw new Error(`package.json name mismatch: expected "${expectedName}", got "${pkg.name}"`);
+            }
+            if (lock.name !== expectedName) {
+              throw new Error(`package-lock.json name mismatch: expected "${expectedName}", got "${lock.name}"`);
+            }
+            if (pkg.version !== tagVersion) {
+              throw new Error(`package.json version "${pkg.version}" does not match tag ${tagName} ("${tagVersion}")`);
+            }
+            if (lock.version !== tagVersion) {
+              throw new Error(`package-lock.json version "${lock.version}" does not match tag ${tagName} ("${tagVersion}")`);
+            }
+            if (!lockRootPkg || lockRootPkg.version !== tagVersion) {
+              throw new Error(`package-lock.json packages[""].version does not match tag ${tagName} ("${tagVersion}")`);
+            }
+            console.log(`Verified ${pkg.name}@${pkg.version} matches ${tagName} across package.json and package-lock.json.`);
+          '
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Privacy and secret scan
+        run: npm run check:privacy
+
+      - name: Quality gate and device-independent suites
+        run: npm run check
+
+      - name: Inspect package tarball contents
+        run: npm pack --dry-run
+
+      - name: Confirm version is not already published on npm
+        env:
+          TAG_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          set +e
+          VIEW_OUT="$(npm view "devgen-lite@${TAG_VERSION}" version --registry=https://registry.npmjs.org/ 2>&1)"
+          VIEW_EXIT=$?
+          set -e
+          if [ "$VIEW_EXIT" -eq 0 ]; then
+            echo "ERROR: devgen-lite@${TAG_VERSION} is already published on npm (got: ${VIEW_OUT})." >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$VIEW_OUT" | grep -q "E404"; then
+            echo "ERROR: Unexpected registry response while checking devgen-lite@${TAG_VERSION}:" >&2
+            printf '%s\n' "$VIEW_OUT" >&2
+            exit 1
+          fi
+          echo "Confirmed devgen-lite@${TAG_VERSION} is not yet published on npm."
+
+      - name: Publish to npm via OIDC Trusted Publishing
+        # Uses npm OIDC Trusted Publishing (no NPM_TOKEN / NODE_AUTH_TOKEN / secrets).
+        # Provenance is generated automatically by npm when publishing via Trusted Publishing.
+        # Lifecycle scripts are NOT suppressed; prepublishOnly re-runs npm run check cleanly.
+        run: npm publish --access public --registry=https://registry.npmjs.org/
