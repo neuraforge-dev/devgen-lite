@@ -941,3 +941,225 @@ test('capture_screen pre-decode raw hash short-circuits decode/resize/blank-scan
   }
 });
 
+function coloredFrameBuffer(width: number, height: number, r: number, g: number, b: number): Buffer {
+  const png = new PNG({ width, height });
+  for (let i = 0; i < png.data.length; i += 4) {
+    png.data[i] = r;
+    png.data[i + 1] = g;
+    png.data[i + 2] = b;
+    png.data[i + 3] = 255;
+  }
+  return PNG.sync.write(png);
+}
+
+test('capture_motion_reel supports configurable frameCount, clamping, and stage labels', async () => {
+  const frameA = coloredFrameBuffer(100, 100, 200, 100, 50);
+  const frameB = coloredFrameBuffer(100, 100, 50, 150, 220);
+  const makeCtx = () => {
+    let idx = 0;
+    const bridge = {
+      resolveActiveSerial: async () => 'reel-count-fixture',
+      captureRawFrame: async () => ({
+        buffer: idx++ % 2 === 0 ? frameA : frameB,
+        latencyMs: 5,
+      }),
+    } as unknown as AdbBridge;
+    const capture = new ScreenCaptureService(bridge);
+    const tracker = new MotionTracker(bridge, capture);
+    return { bridge, motionTracker: tracker } as unknown as ServerContext;
+  };
+
+  // Default frameCount = 3 -> ['start', 'mid', 'settled']
+  const def = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { durationMs: 100 });
+  assert.ok(def);
+  const scDef = def.structuredContent as Record<string, unknown>;
+  assert.equal(scDef.frameCount, 3);
+  assert.equal(scDef.appliedMaxDimension, 1024);
+  assert.deepEqual(
+    (scDef.keyframes as Array<{ stage: string }>).map(k => k.stage),
+    ['start', 'mid', 'settled']
+  );
+
+  // frameCount = 2 -> ['start', 'settled']
+  const two = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 100 });
+  assert.ok(two);
+  const scTwo = two.structuredContent as Record<string, unknown>;
+  assert.equal(scTwo.frameCount, 2);
+  assert.deepEqual(
+    (scTwo.keyframes as Array<{ stage: string }>).map(k => k.stage),
+    ['start', 'settled']
+  );
+
+  // frameCount = 5 -> ['start', 'frame_1', 'frame_2', 'frame_3', 'settled']
+  const five = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 5, durationMs: 100 });
+  assert.ok(five);
+  const scFive = five.structuredContent as Record<string, unknown>;
+  assert.equal(scFive.frameCount, 5);
+  assert.deepEqual(
+    (scFive.keyframes as Array<{ stage: string }>).map(k => k.stage),
+    ['start', 'frame_1', 'frame_2', 'frame_3', 'settled']
+  );
+
+  // Clamping: > 8 -> 8, < 2 -> 2
+  const over = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 15, durationMs: 100 });
+  assert.equal((over?.structuredContent as Record<string, unknown>).frameCount, 8);
+  const under = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 1, durationMs: 100 });
+  assert.equal((under?.structuredContent as Record<string, unknown>).frameCount, 2);
+});
+
+test('capture_motion_reel performs single-pass PNG decode, applies default maxDimension 1024, dedups consecutive frames, and reports factual metadata', async () => {
+  const bigA = coloredFrameBuffer(1200, 600, 240, 240, 240);
+  const bigBlack = blackFrameBuffer(1200, 600);
+  const sequence = [
+    { buffer: bigA, latencyMs: 10 },
+    { buffer: bigA, latencyMs: 18 },       // Duplicate of frame 0 (should short-circuit pre-decode)
+    { buffer: bigBlack, latencyMs: 25 },   // Distinct blank frame
+    { buffer: bigBlack, latencyMs: 31 },   // Duplicate blank frame (should short-circuit pre-decode & preserve isBlank)
+  ];
+  let callIdx = 0;
+  const seenCaptureOpts: Array<{ scale?: number; maxDimension?: number; checkBlank?: boolean; rawHashMatch?: string; skipBase64?: boolean }> = [];
+  const bridge = {
+    resolveActiveSerial: async () => 'reel-singlepass-fixture',
+    captureRawFrame: async () => sequence[callIdx++],
+  } as unknown as AdbBridge;
+  const realCapture = new ScreenCaptureService(bridge);
+  const wrappedCapture = {
+    captureFrame: async (opts: { serial?: string; scale?: number; maxDimension?: number; checkBlank?: boolean; rawHashMatch?: string; skipBase64?: boolean }) => {
+      seenCaptureOpts.push({
+        scale: opts.scale,
+        maxDimension: opts.maxDimension,
+        checkBlank: opts.checkBlank,
+        rawHashMatch: opts.rawHashMatch,
+        skipBase64: opts.skipBase64,
+      });
+      return realCapture.captureFrame(opts);
+    },
+  } as unknown as ScreenCaptureService;
+  const tracker = new MotionTracker(bridge, wrappedCapture);
+  const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
+
+  const origRead = PNG.sync.read;
+  let readCalls = 0;
+  PNG.sync.read = ((...args: Parameters<typeof PNG.sync.read>) => {
+    readCalls++;
+    return origRead(...args);
+  }) as typeof PNG.sync.read;
+
+  try {
+    const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      frameCount: 4,
+      durationMs: 450,
+    });
+    assert.ok(res);
+
+    // Only 2 unique frames (frame 0 and frame 2) should ever invoke PNG.sync.read — strictly 1 decode each!
+    assert.equal(readCalls, 2, `Expected exactly 2 single-pass PNG decodes across 2 unique + 2 duplicate frames, got ${readCalls}`);
+
+    // Verify options passed directly to captureFrame
+    for (let i = 0; i < 4; i++) {
+      assert.equal(seenCaptureOpts[i].checkBlank, true);
+      assert.equal(seenCaptureOpts[i].skipBase64, true);
+      assert.equal(seenCaptureOpts[i].maxDimension, 1024);
+      assert.equal(seenCaptureOpts[i].scale, undefined);
+    }
+    assert.equal(seenCaptureOpts[0].rawHashMatch, undefined);
+    assert.equal(typeof seenCaptureOpts[1].rawHashMatch, 'string');
+    assert.equal(typeof seenCaptureOpts[2].rawHashMatch, 'string');
+    assert.equal(typeof seenCaptureOpts[3].rawHashMatch, 'string');
+
+    const sc = res.structuredContent as Record<string, unknown>;
+    assert.equal(sc.frameCount, 4);
+    assert.equal(sc.keyframeCount, 4);
+    assert.equal(sc.emittedImageCount, 2);
+    assert.equal(sc.duplicateFrameCount, 2);
+    assert.equal(sc.appliedMaxDimension, 1024);
+    assert.equal(sc.avgLatencyMs, Math.round((10 + 18 + 25 + 31) / 4));
+    assert.equal(typeof sc.effectiveFps, 'number');
+    assert.ok((sc.effectiveFps as number) > 0);
+
+    // Only non-duplicate frames emit image blocks
+    const images = res.content.filter(item => item.type === 'image');
+    assert.equal(images.length, 2);
+
+    const kfs = sc.keyframes as Array<Record<string, unknown>>;
+    assert.equal(kfs.length, 4);
+    assert.equal(kfs[0].index, 0);
+    assert.equal(kfs[0].offsetMs, 0);
+    assert.equal(kfs[0].intervalMs, 0);
+    assert.equal(kfs[0].width, 1024);
+    assert.equal(kfs[0].height, 512);
+    assert.equal(kfs[0].isBlank, false);
+    assert.equal(kfs[0].isDuplicateOfPrevious, false);
+    assert.equal(kfs[0].latencyMs, 10);
+    assert.ok((kfs[0].byteLength as number) > 0);
+
+    // Frame 1: duplicate of frame 0 with fresh latencyMs & timestampMs
+    assert.equal(kfs[1].isDuplicateOfPrevious, true);
+    assert.equal(kfs[1].isBlank, false);
+    assert.equal(kfs[1].latencyMs, 18);
+    assert.equal(kfs[1].byteLength, kfs[0].byteLength);
+    assert.ok((kfs[1].timestampMs as number) > (kfs[0].timestampMs as number));
+    assert.equal(kfs[1].intervalMs, (kfs[1].timestampMs as number) - (kfs[0].timestampMs as number));
+
+    // Frame 2: blank frame
+    assert.equal(kfs[2].isDuplicateOfPrevious, false);
+    assert.equal(kfs[2].isBlank, true);
+    assert.equal(kfs[2].latencyMs, 25);
+    assert.equal(kfs[2].width, 1024);
+    assert.equal(kfs[2].height, 512);
+
+    // Frame 3: duplicate blank frame preserves isBlank: true
+    assert.equal(kfs[3].isDuplicateOfPrevious, true);
+    assert.equal(kfs[3].isBlank, true);
+    assert.equal(kfs[3].latencyMs, 31);
+    assert.equal(kfs[3].byteLength, kfs[2].byteLength);
+
+    const text = res.content.map(item => item.text ?? '').join('\n');
+    assert.match(text, /2 image\(s\) emitted, 2 duplicate\(s\) omitted/);
+    assert.match(text, /DUPLICATE \(image omitted\)/);
+    assert.match(text, /Blank\/black frame detected.*FLAG_SECURE/);
+    assert.match(text, /effective fps/);
+  } finally {
+    PNG.sync.read = origRead;
+  }
+});
+
+test('capture_motion_reel reports effectiveFps 0 when timestamps match and keeps downscaleFactor compatibility', async () => {
+  const fixedTs = 1700000000000;
+  const buf = coloredFrameBuffer(100, 100, 120, 120, 120);
+  const seenOpts: Array<{ scale?: number; maxDimension?: number }> = [];
+  const bridge = { resolveActiveSerial: async () => 'reel-compat-fixture' } as unknown as AdbBridge;
+  const capture = {
+    captureFrame: async (opts: { scale?: number; maxDimension?: number }) => {
+      seenOpts.push({ scale: opts.scale, maxDimension: opts.maxDimension });
+      return {
+        buffer: buf,
+        base64: '',
+        rawHash: 'abcd1234abcd1234',
+        shortCircuited: false,
+        width: 50,
+        height: 50,
+        scale: 0.5,
+        orientation: 'portrait' as const,
+        aspectRatio: 1,
+        byteLength: buf.length,
+        latencyMs: 9,
+        timestamp: fixedTs,
+        isBlank: false,
+      };
+    },
+  } as unknown as ScreenCaptureService;
+  const result = await new MotionTracker(bridge, capture).captureMotionReel({
+    frameCount: 2,
+    durationMs: 100,
+    downscaleFactor: 2,
+  });
+  assert.equal(result.effectiveFps, 0);
+  assert.equal(result.appliedMaxDimension, undefined);
+  assert.equal(seenOpts[0].scale, 0.5);
+  assert.equal(seenOpts[0].maxDimension, undefined);
+  assert.equal(result.keyframes[1].isDuplicateOfPrevious, true);
+  assert.equal(result.emittedImageCount, 1);
+  assert.equal(result.duplicateFrameCount, 1);
+});
+

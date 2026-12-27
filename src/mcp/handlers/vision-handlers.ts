@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { ServerContext, ToolResult } from './handler-context.js';
-import { parseNumeric } from './handler-context.js';
+import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { formatWindowTelemetry, describeScreenRead } from '../../device/adb-bridge.js';
 import type { ScreenContext } from '../../types/device.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
@@ -11,9 +11,6 @@ import { createInspectionEvidence, formatInspectionEvidence, type InspectionMeas
  * multi-megabyte payload, so the default stays reviewable while an explicit scale or maxDimension overrides it.
  */
 const DEFAULT_CAPTURE_MAX_DIMENSION = 1440;
-
-const BLANK_FRAME_NOTICE =
-  'Blank/black frame detected (all sampled visible pixels r,g,b <= 5; display may be off, black, or protected by FLAG_SECURE).';
 
 export async function handleVisionTool(
   ctx: ServerContext,
