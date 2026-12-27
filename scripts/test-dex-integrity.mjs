@@ -698,6 +698,80 @@ test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, select
       allowlistEmpty: false,
       allowlistCount: 1,
     });
+
+    // Enforce preparedAllowlistConst while legacyEmbedded (active allowlist stays empty)
+    const preparedSpec = {
+      ...spec,
+      preparedAllowlistConst: 'PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST',
+    };
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
+      `export const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), preparedSpec), {
+      activeTarget: 'legacyEmbedded',
+      allowlistEmpty: true,
+    });
+    for (const [label, body, pattern] of [
+      ['missing prepared allowlist', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nnew DexDeployer({ requireSha256: true });\n`, /PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST/],
+      ['wrong prepared hash', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nexport const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${'9'.repeat(64)}']);\nnew DexDeployer({ requireSha256: true });\n`, /must contain exactly/],
+      ['legacy hash in prepared allowlist', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nexport const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${legacySha}']);\nnew DexDeployer({ requireSha256: true });\n`, /legacyEmbedded SHA-256/],
+      ['extra hash in prepared allowlist', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nexport const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}', '${'9'.repeat(64)}']);\nnew DexDeployer({ requireSha256: true });\n`, /must contain exactly/],
+    ]) {
+      fs.writeFileSync(wrapperFile, body, 'utf8');
+      assert.throws(
+        () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), preparedSpec),
+        pattern,
+        `expected ${label} to fail`
+      );
+    }
+
+    // Enforce TouchEngine.pinch error propagation (DexDeploymentError, PinchHelperError, AbortError)
+    const errPropSpec = { ...spec, requirePinchErrorPropagation: true };
+    const engineFile = path.join(touchDir, 'touch-engine.ts');
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
+      `new DexDeployer({ requireSha256: true });\n`,
+      'utf8'
+    );
+    fs.writeFileSync(
+      engineFile,
+      '    try {\n' +
+      '      dispatchedViaDualPointer = await PinchHelper.pinch(this.bridge);\n' +
+      '    } catch (err) {\n' +
+      '      if (err instanceof DexDeploymentError || err instanceof PinchHelperError || isAbortError(err)) {\n' +
+      '        throw err;\n' +
+      '      }\n' +
+      '      dispatchedViaDualPointer = false;\n' +
+      '    }\n',
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), errPropSpec), {
+      activeTarget: 'legacyEmbedded',
+      allowlistEmpty: true,
+    });
+    fs.writeFileSync(
+      engineFile,
+      '    try {\n' +
+      '      dispatchedViaDualPointer = await PinchHelper.pinch(this.bridge);\n' +
+      '    } catch (err) {\n' +
+      '      if (err instanceof DexDeploymentError || isAbortError(err)) {\n' +
+      '        throw err;\n' +
+      '      }\n' +
+      '      dispatchedViaDualPointer = false;\n' +
+      '    }\n',
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), errPropSpec),
+      /TouchEngine\.pinch must propagate DexDeploymentError, PinchHelperError, and abort errors/
+    );
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

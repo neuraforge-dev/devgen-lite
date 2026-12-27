@@ -343,9 +343,11 @@ export function verifyEmbeddedDexManifest(options = {}) {
         name: 'DevGenPinch',
         activeConst: 'ACTIVE_PINCH_TARGET',
         allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
+        preparedAllowlistConst: 'PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST',
         cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
         cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
         requireSdkCheckBeforeDeploy: true,
+        requirePinchErrorPropagation: true,
       },
     ]) {
       const helperConsistency = verifyHelperTargetConsistency(rootDir, manifest, helperSpec);
@@ -416,11 +418,54 @@ export function verifyHelperTargetConsistency(rootDir, manifest, spec) {
       throw new Error(`Could not locate ${spec.cleanRoomConst} in ${spec.cleanRoomWrapper}.`);
     }
   }
+  if (spec.requirePinchErrorPropagation) {
+    const enginePath = path.join(rootDir, 'src', 'touch', 'touch-engine.ts');
+    if (!fs.existsSync(enginePath)) {
+      throw new Error(`Missing src/touch/touch-engine.ts for ${spec.name} error propagation verification.`);
+    }
+    const engineSource = fs.readFileSync(enginePath, 'utf8');
+    const pinchCatchMatch =
+      /PinchHelper\.pinch\([\s\S]*?catch\s*\(\s*err\s*\)\s*\{([\s\S]*?)\n\s{4}\}/.exec(engineSource);
+    if (
+      !pinchCatchMatch ||
+      !/err\s+instanceof\s+DexDeploymentError/.test(pinchCatchMatch[1]) ||
+      !/err\s+instanceof\s+PinchHelperError/.test(pinchCatchMatch[1]) ||
+      !/isAbortError\(\s*err\s*\)/.test(pinchCatchMatch[1])
+    ) {
+      throw new Error(
+        `Fail-closed policy violation: TouchEngine.pinch must propagate DexDeploymentError, PinchHelperError, and abort errors without falling back to parallel swipe.`
+      );
+    }
+  }
   if (helper.activeTarget === 'legacyEmbedded') {
     if (allowlistEntries.length !== 0) {
       throw new Error(
         `Helper target mismatch for ${spec.name}: activeTarget is "legacyEmbedded" but ${spec.allowlistConst} is non-empty.`
       );
+    }
+    if (spec.preparedAllowlistConst) {
+      const preparedRegex = new RegExp(
+        `const\\s+${spec.preparedAllowlistConst}(?:\\s*:[^=]+)?\\s*=\\s*Object\\.freeze\\(\\s*\\[([^\\]]*)\\]\\s*\\)`
+      );
+      const preparedMatch = preparedRegex.exec(source);
+      if (!preparedMatch) {
+        throw new Error(`Could not locate frozen ${spec.preparedAllowlistConst} in ${helper.tsWrapper}.`);
+      }
+      const preparedEntries = parseFrozenAllowlist(preparedMatch[1]);
+      const expectedCleanSha = helper.cleanRoom?.sha256;
+      if (!expectedCleanSha || !/^[0-9a-f]{64}$/.test(expectedCleanSha)) {
+        throw new Error(`Manifest cleanRoom.sha256 is missing or invalid for ${spec.name} prepared allowlist.`);
+      }
+      if (helper.legacyEmbedded?.sha256 && preparedEntries.includes(helper.legacyEmbedded.sha256)) {
+        throw new Error(
+          `Prepared allowlist mismatch for ${spec.name}: ${spec.preparedAllowlistConst} must never contain the legacyEmbedded SHA-256.`
+        );
+      }
+      if (preparedEntries.length !== 1 || preparedEntries[0] !== expectedCleanSha) {
+        throw new Error(
+          `Prepared allowlist mismatch for ${spec.name}: ${spec.preparedAllowlistConst} must contain exactly [${expectedCleanSha}], got [${preparedEntries.join(', ')}].`
+        );
+      }
     }
     return { activeTarget: 'legacyEmbedded', allowlistEmpty: true };
   }

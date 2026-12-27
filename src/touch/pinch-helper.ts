@@ -93,6 +93,17 @@ const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';
  */
 const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);
 
+/**
+ * Pre-staged, immutable exact-hash allowlist for a future explicit clean-room DevGenPinch
+ * activation (DEX 038, 7,396 bytes, CI run 52075156483, source commit
+ * 2dc030bb724d68ca91db9c56ed17b3b02d4b988a, reproduced post-PR #43 in run 52077047045).
+ * NOT wired into ACTIVE_PINCH_TARGET or TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST.
+ * Verified statically by `scripts/verify-dex.mjs` against `android-helpers/dex-manifest.json`.
+ */
+export const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([
+  '54536cf5f1655c0319bb068f7744d7477bc524e11e01b306194c10f89c5fae00',
+]);
+
 const legacyDeployer = new DexDeployer({ remotePath: REMOTE_PINCH_DEX_PATH, base64: DEVGEN_LITE_PINCH_DEX_BASE64 });
 const cleanRoomDeployers = new Map<string, DexDeployer>();
 
@@ -136,6 +147,30 @@ export class PinchHelper {
   }
 
   /**
+   * Returns a validated, inactive clean-room deployment configuration prepared for future
+   * explicit activation (and deterministic host-side testing). Never modifies production
+   * `ACTIVE_PINCH_TARGET` or `TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST`.
+   */
+  static getPreparedCleanRoomConfig(): PinchRuntimeTargetConfig {
+    const expectedSha256 = PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST[0];
+    const validated = validateCleanRoomHelperArtifact({
+      helperName: 'DevGenPinch',
+      remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
+      legacySha256: LEGACY_PINCH_DEX_SHA256,
+      artifact: { base64: CLEAN_ROOM_PINCH_DEX_BASE64, expectedSha256 },
+      allowlist: PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST,
+    });
+    return {
+      activeTarget: 'cleanRoom',
+      allowlist: PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST,
+      cleanRoomArtifact: {
+        base64: validated.base64,
+        expectedSha256: validated.expectedSha256,
+      },
+    };
+  }
+
+  /**
    * Probes the target device SDK version and returns it when supported for clean-room DevGenPinch
    * (`CLEAN_ROOM_SUPPORTED_SDK_LEVELS`, currently Android 14 / API 34). Unknown, malformed, or
    * failed SDK probes fail closed (returning `{ supported: false, sdkVersion: undefined }`).
@@ -166,8 +201,11 @@ export class PinchHelper {
       if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
         throw createAbortError('Pinch gesture deadline exceeded');
       }
-      const supported = sdkInt !== undefined && CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(sdkInt);
-      return { supported, sdkVersion: sdkInt };
+      const normalizedSdk =
+        typeof sdkInt === 'number' && Number.isInteger(sdkInt) && sdkInt > 0 ? sdkInt : undefined;
+      const supported =
+        normalizedSdk !== undefined && CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(normalizedSdk);
+      return { supported, sdkVersion: normalizedSdk };
     } catch (err) {
       if (signal?.aborted || isAbortError(err) || (deadlineAt !== undefined && Date.now() >= deadlineAt)) {
         throw isAbortError(err) ? err : createAbortError('Pinch gesture deadline exceeded');

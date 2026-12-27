@@ -34,7 +34,7 @@ import {
   ClipboardHelperError,
   type CleanRoomDexArtifact,
 } from './clipboard-helper.js';
-import { PinchHelper } from './pinch-helper.js';
+import { PinchHelper, PinchHelperError } from './pinch-helper.js';
 import { UiNodeFinder } from './ui-node-finder.js';
 
 const VERIFY_EMPTY_RETRY_DELAY_MS = 250;
@@ -591,7 +591,7 @@ export class TouchEngine {
         duration
       );
     } catch (err) {
-      if (err instanceof DexDeploymentError || isAbortError(err)) {
+      if (err instanceof DexDeploymentError || err instanceof PinchHelperError || isAbortError(err)) {
         throw err;
       }
       dispatchedViaDualPointer = false;
