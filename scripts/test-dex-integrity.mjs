@@ -853,6 +853,97 @@ test('verifyHelperTargetConsistency enforces Inspect and Pinch AST trust-boundar
   }
 });
 
+test('DevGenPinch exact minimal activation diff passes AST verification in isolation while partial flips fail closed', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-pinch-rehearse-'));
+  try {
+    const touchDir = path.join(tempRoot, 'src', 'touch');
+    fs.mkdirSync(touchDir, { recursive: true });
+    const rawPinch = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'pinch-helper.ts'), 'utf8');
+    const rawCleanDex = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'clean-room-pinch-dex.ts'), 'utf8');
+    const rawEngine = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'touch-engine.ts'), 'utf8');
+    const baseManifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+    const cleanSha = baseManifest.helpers.DevGenPinch.cleanRoom.sha256;
+    const spec = {
+      name: 'DevGenPinch',
+      className: 'PinchHelper',
+      executionMethod: 'pinch',
+      sdkProbeMethod: 'probeCleanRoomSdk',
+      activeConst: 'ACTIVE_PINCH_TARGET',
+      allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
+      preparedAllowlistConst: 'PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST',
+      cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
+      cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
+      requireSdkCheckBeforeDeploy: true,
+      requireCleanRoomAllowlistBinding: true,
+      forbidCallerConfigOverride: true,
+      requirePinchErrorPropagation: true,
+    };
+
+    const activeLine = `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';`;
+    const allowlistLine = `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);`;
+    assert.ok(rawPinch.includes(activeLine), 'expected inactive ACTIVE_PINCH_TARGET declaration');
+    assert.ok(rawPinch.includes(allowlistLine), 'expected empty TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST declaration');
+
+    fs.writeFileSync(path.join(touchDir, 'clean-room-pinch-dex.ts'), rawCleanDex, 'utf8');
+    fs.writeFileSync(path.join(touchDir, 'touch-engine.ts'), rawEngine, 'utf8');
+
+    const writeScenario = (flipTarget, flipAllowlist, flipManifest) => {
+      let patched = rawPinch;
+      if (flipTarget) {
+        patched = patched.replace(
+          activeLine,
+          `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'cleanRoom';`
+        );
+      }
+      if (flipAllowlist) {
+        patched = patched.replace(
+          allowlistLine,
+          `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([\n  '${cleanSha}',\n]);`
+        );
+      }
+      fs.writeFileSync(path.join(touchDir, 'pinch-helper.ts'), patched, 'utf8');
+      const manifestCopy = structuredClone(baseManifest);
+      if (flipManifest) {
+        manifestCopy.helpers.DevGenPinch.activeTarget = 'cleanRoom';
+        manifestCopy.helpers.DevGenPinch.cleanRoom.status = 'promoted_android14_api34';
+      }
+      return manifestCopy;
+    };
+
+    // Unmodified copy stays valid legacyEmbedded
+    assert.deepEqual(
+      verifyHelperTargetConsistency(tempRoot, writeScenario(false, false, false), spec),
+      { activeTarget: 'legacyEmbedded', allowlistEmpty: true }
+    );
+
+    // Exact minimal full activation diff passes AST verification
+    assert.deepEqual(
+      verifyHelperTargetConsistency(tempRoot, writeScenario(true, true, true), spec),
+      { activeTarget: 'cleanRoom', allowlistEmpty: false, allowlistCount: 1 }
+    );
+
+    // Partial flips all fail closed
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, writeScenario(true, false, true), spec),
+      /must contain exactly/
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, writeScenario(false, true, false), spec),
+      /non-empty/
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, writeScenario(true, true, false), spec),
+      /target mismatch/
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, writeScenario(false, false, true), spec),
+      /target mismatch/
+    );
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('DevGenPinch.java and DevGenInspect.java satisfy static hardening invariants', () => {
   const pinchJava = fs.readFileSync(path.join(ROOT, 'android-helpers', 'src', 'devgen', 'DevGenPinch.java'), 'utf8');
   assert.match(pinchJava, /DEVGEN_PINCH_ERR:INJECT_REJECTED/);

@@ -6465,6 +6465,58 @@ test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity
       cleanMod.PinchHelper.clearDeploymentCache(serial);
     }
 
+    // 2b. API 34 cold clean-room upload writes chmod 444 artifact, verifies sha256sum (no wc -c), and runs clean-room DEX
+    {
+      const serial = 'pinch-sdk-34-cold';
+      const cmds: string[] = [];
+      let uploaded = false;
+      const bridge = {
+        getSdkVersion: async () => 34,
+        executeShell: async (_s: string, cmd: string) => {
+          cmds.push(cmd);
+          if (cmd.startsWith(`sha256sum ${cleanRemotePath}`)) {
+            return uploaded ? `${cleanSha}  ${cleanRemotePath}\n` : '';
+          }
+          if (cmd.startsWith('command -v sha256sum')) return '/system/bin/sha256sum\n';
+          if (cmd.includes('base64 -d') && cmd.includes(cleanRemotePath) && cmd.includes('chmod 444')) {
+            uploaded = true;
+            return '';
+          }
+          if (cmd.includes(`CLASSPATH=${cleanRemotePath}`) && cmd.includes('devgen.DevGenPinch')) {
+            return 'DEVGEN_PINCH_OK\n';
+          }
+          return '';
+        },
+      } as unknown as AdbBridge;
+      assert.equal(await cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250), true);
+      assert.equal(uploaded, true);
+      assert.equal(cmds.some((c) => c.includes('wc -c')), false);
+      assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-pinch.dex')), false);
+      cleanMod.PinchHelper.clearDeploymentCache(serial);
+    }
+
+    // 2c. Clean-room API 34 post-dispatch / mixed-marker failures throw PINCH_EXECUTION_FAILED (no duplicate fallback)
+    for (const badCleanOut of [
+      'DEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERROR: boom',
+    ]) {
+      const serial = 'pinch-sdk-34-post-dispatch';
+      const bridge = {
+        getSdkVersion: async () => 34,
+        executeShell: async (_s: string, cmd: string) => {
+          if (cmd.startsWith(`sha256sum ${cleanRemotePath}`)) return `${cleanSha}  ${cleanRemotePath}\n`;
+          if (cmd.includes('devgen.DevGenPinch')) return badCleanOut;
+          return '';
+        },
+      } as unknown as AdbBridge;
+      await assert.rejects(
+        cleanMod.PinchHelper.pinch(bridge, serial, p1, p2, p3, p4, 250),
+        (err: unknown) => err instanceof cleanMod.PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED'
+      );
+      cleanMod.PinchHelper.clearDeploymentCache(serial);
+    }
+
     // 3. Hash mismatch, missing sha256sum, and multi-line sha256sum output throw DexDeploymentError (no wc -c fallback)
     {
       const serial = 'pinch-sha-mismatch';
@@ -6523,6 +6575,7 @@ test('PinchHelper enforces module-private trust boundary, API 34 gate, integrity
     for (const [label, sdkFn, expectedSdk] of [
       ['33', async () => 33, 33],
       ['35', async () => 35, 35],
+      ['36', async () => 36, 36],
       ['undefined', async () => undefined, undefined],
       ['NaN', async () => Number.NaN, undefined],
       ['34.5', async () => 34.5, undefined],
