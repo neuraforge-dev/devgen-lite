@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-27
+
+### Added
+- Clean-room MIT-licensed Java sources and CI reproducibility builds for `devgen.DevGenInspect` and `devgen.DevGenPinch` under `android-helpers/src/devgen/`, generalized multi-helper `npm run build:dex`, and extended `.github/workflows/dex-reproducibility.yml` double-build + static `dexdump -d` policy checks (#30).
+- Non-breaking `revealsContent` feedback on scroll gestures and observational `keyboardVisible: boolean` field alongside `isKeyboardOpen: boolean` (#32).
+- Zero-dependency `<hierarchy>...</hierarchy>` structural completeness and XML 1.0 character-safety validator (`extractCompleteHierarchyXml`) in `src/touch/ui-node-finder.ts` (#37).
+- Dependency-neutral leaf module `src/device/runtime-constants.ts` removing circular imports between `src/device/` and `src/touch/` (#37).
+
+### Changed
+- Activated reproducible clean-room `DevGenInspect` **DEX 038** (`8,556` bytes, SHA-256 `20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3`, CI runs `52052682869` / `52056670918` / `52057419986`) strictly for Android 14 (API 34) (`ACTIVE_INSPECT_TARGET = 'cleanRoom'`, `TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST` pinned to the single verified digest, `requireSha256: true`, `status: "promoted_android14_api34"`) (#36, #38). Non-API-34 and unknown SDK levels continue routing safely to `legacyEmbedded` (`DEX 035`, `5,832` bytes) without deploying the clean-room DEX.
+- Verified clean-room `DevGenInspect` on Xiaomi Pad 6 (`73de4a97`, Android 14 / API 34, HyperOS `OS2.0`) both via direct `app_process` (`678.925 ms` cold / `427.135 ms` warm in #35; `517.376 ms` cold / `513.776 ms` warm in #37) and post-merge live stdio MCP `devgen_lite_inspect_screen` end-to-end smoke test on `b6285b88` (`1723.419 ms` cold with deploy / `1140.456 ms` warm, `55` nodes, `185` Bengali + `1` supplementary code point, `0` residual processes, `0` accessibility proxy connections, temp DEX removed).
+- Bumped `package.json` and `package-lock.json` to `1.0.2` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Updated repository references and setup/compatibility documentation (`e0bd700`, `27a07e3`, #29).
+
+### Fixed
+- Supported symlinked npm `bin` execution in `src/mcp/index.ts` for `npx` compatibility (#31).
+- Corrected vertical and horizontal scroll diagnostic hints to match finger-movement semantics (#32).
+- Restored bounded post-`connect()` root-window polling (`20 × 25 ms`) with interrupt-safe cleanup in `DevGenInspect.java` (#34) and eliminated post-`main()` ART teardown latency via unconditional `System.exit(code)` after `finally` cleanup (#35).
+- Hardened clean-room `DevGenInspect` and `DevGenPinch` helpers: code-point-aware XML escaping, narrowed hidden-API exemptions, deterministic `DEVGEN_INSPECT_ERR:*` fail-fast handling, `injectInputEvent()` return-value checking, and best-effort `ACTION_CANCEL` cleanup on rejected pinch injections (#33).
+- Separated `DexDeploymentError` and `AbortError` propagation from ordinary recoverable runtime failures in `AdbBridge.dumpUiHierarchy()`, `TouchEngine.clearFocusedInput()`, `TouchEngine.inputText()` post-paste verification (#37), and `DevGenLiteMcpServer.readInteractionSource()` / `observeContactOutcome()` (#38; post-contact handler callers intentionally catch observation failures so already-dispatched contact results are preserved and reported as `UNAVAILABLE` where appropriate).
+
+### Known Limitations
+- Physical-device verification is limited to **Xiaomi Pad 6, Android 14 / API 34 (HyperOS `OS2.0`)**.
+- Root-window exhaustion (`exit 3`), `InterruptedException` (`exit 5`), synthetic invalid XML edge cases, and non-API-34 live hardware remain host-verified only (mitigated by strict `[34]` gate routing to `legacyEmbedded`).
+- Clean-room `DevGenPinch` (`DEX 038`, `7,208` bytes, CI-reproducible in runs `52056670918` / `52057419986`) remains unprovisioned with `activeTarget: "legacyEmbedded"` (`DEX 035`, `4,268` bytes).
+
 ## [1.0.1] - 2026-12-26
 
 ### Changed
