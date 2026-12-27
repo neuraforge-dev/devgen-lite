@@ -107,14 +107,6 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
     byteSize: 8556,
     sha256: 'a421045dd0a8ab2e13f11eb6c31c4bff066e2add5d49b4b25594acbbd41cd231',
   });
-  assert.deepEqual(byKey.get('DevGenInspect:legacyEmbedded'), {
-    name: 'DevGenInspect',
-    target: 'legacyEmbedded',
-    status: 'verified',
-    dexVersion: '035',
-    byteSize: 5832,
-    sha256: 'a79147b2a7a71a95951d09f1950af429fdb7ee4041d2b31b89bded80a2886453',
-  });
   assert.deepEqual(byKey.get('DevGenInspect:cleanRoom'), {
     name: 'DevGenInspect',
     target: 'cleanRoom',
@@ -123,10 +115,6 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
     byteSize: 8556,
     sha256: '20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3',
   });
-  assert.notEqual(
-    byKey.get('DevGenInspect:cleanRoom').sha256,
-    byKey.get('DevGenInspect:legacyEmbedded').sha256
-  );
   assert.deepEqual(byKey.get('DevGenPinch:legacyEmbedded'), {
     name: 'DevGenPinch',
     target: 'legacyEmbedded',
@@ -137,13 +125,33 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
   });
 
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+  // Independently verify retained legacyEmbedded DevGenInspect payload (used for non-API-34 fallback and rollback)
+  const inspectHelperSrc = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'inspect-helper.ts'), 'utf8');
+  const legacyInspectB64Match = /const\s+DEVGEN_LITE_INSPECT_DEX_BASE64\s*=\s*\r?\n?\s*'([^']+)'/.exec(inspectHelperSrc);
+  assert.ok(legacyInspectB64Match, 'DEVGEN_LITE_INSPECT_DEX_BASE64 must remain embedded for legacy fallback and rollback');
+  const legacyInspectBytes = Buffer.from(legacyInspectB64Match[1], 'base64');
+  const legacyInspectSha = crypto.createHash('sha256').update(legacyInspectBytes).digest('hex');
+  assert.equal(legacyInspectBytes.subarray(4, 7).toString('ascii'), '035');
+  assert.equal(legacyInspectBytes.length, 5832);
+  assert.equal(legacyInspectSha, 'a79147b2a7a71a95951d09f1950af429fdb7ee4041d2b31b89bded80a2886453');
+  assert.notEqual(byKey.get('DevGenInspect:cleanRoom').sha256, legacyInspectSha);
   assert.equal(manifest.helpers.DevGenClip.activeTarget, 'cleanRoom');
   assert.equal(manifest.helpers.DevGenClip.cleanRoom.tsWrapper, 'src/touch/clean-room-clip-dex.ts');
   assert.equal(manifest.helpers.DevGenClip.cleanRoom.base64Constant, 'CLEAN_ROOM_CLIP_DEX_BASE64');
-  assert.equal(manifest.helpers.DevGenInspect.activeTarget, 'legacyEmbedded');
-  assert.equal(manifest.helpers.DevGenInspect.cleanRoom.status, 'ci_reproducible_device_verified_inactive');
+  assert.equal(manifest.helpers.DevGenInspect.activeTarget, 'cleanRoom');
+  assert.equal(manifest.helpers.DevGenInspect.cleanRoom.status, 'promoted_android14_api34');
   assert.equal(manifest.helpers.DevGenInspect.cleanRoom.tsWrapper, 'src/touch/clean-room-inspect-dex.ts');
   assert.equal(manifest.helpers.DevGenInspect.cleanRoom.base64Constant, 'CLEAN_ROOM_INSPECT_DEX_BASE64');
+  const inspectAllowlistMatch =
+    /const\s+TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST(?:\s*:[^=]+)?\s*=\s*Object\.freeze\(\s*\[([^\]]*)\]\s*\)/.exec(
+      inspectHelperSrc
+    );
+  assert.ok(inspectAllowlistMatch, 'TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST must remain frozen');
+  const inspectAllowlistEntries = inspectAllowlistMatch[1]
+    .split(',')
+    .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+    .filter((s) => s.length > 0);
+  assert.deepEqual(inspectAllowlistEntries, [manifest.helpers.DevGenInspect.cleanRoom.sha256]);
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.status, 'pinned_legacy_no_source');
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.sourceAvailable, false);
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.usesHiddenApiExemptions, true);

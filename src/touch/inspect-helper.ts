@@ -32,17 +32,19 @@ const LEGACY_INSPECT_DEX_SHA256 = crypto
 
 /**
  * Internal target selector for devgen.DevGenInspect.
- * MUST remain 'legacyEmbedded' until the clean-room DEX passes CI reproducibility and
- * physical-device validation and is explicitly promoted.
+ * Set to 'cleanRoom' for promoted Android 14 (API 34) execution; non-API-34 and unknown SDK
+ * levels continue routing safely to `legacyEmbedded`.
  * Checked statically by `scripts/verify-dex.mjs`.
  */
-const ACTIVE_INSPECT_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';
+const ACTIVE_INSPECT_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'cleanRoom';
 
 /**
  * Immutable, module-private allowlist of trusted clean-room DevGenInspect SHA-256 digests.
- * Empty while ACTIVE_INSPECT_TARGET is 'legacyEmbedded'.
+ * Pinned strictly to the CI-reproducible, physically validated DEX 038 artifact.
  */
-const TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST: readonly string[] = Object.freeze([]);
+const TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST: readonly string[] = Object.freeze([
+  '20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3',
+]);
 
 const legacyDeployer = new DexDeployer({ remotePath: REMOTE_INSPECT_DEX_PATH, base64: DEVGEN_LITE_INSPECT_DEX_BASE64 });
 const cleanRoomDeployers = new Map<string, DexDeployer>();

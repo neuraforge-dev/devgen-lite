@@ -21,7 +21,9 @@ import {
   GetPromptRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { AdbBridge, describeScreenRead, assertSafePackageName } from '../device/adb-bridge.js';
+import { isAbortError } from '../device/runtime-constants.js';
 import { ScreenCaptureService } from '../vision/screen-capture.js';
+import { DexDeploymentError } from '../touch/dex-deployer.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import { TelemetryService } from '../device/telemetry-service.js';
 import { LaunchSpeedometer } from '../benchmark/launch-speedometer.js';
@@ -622,7 +624,12 @@ export class DevGenLiteMcpServer implements ServerContext {
     if (fresh) {
       return { ...fresh, readProvenance: 'REUSED_SETTLED_READ' };
     }
-    const read = await this.bridge.readScreenContext(serial, { settle: requireSettled }).catch(() => undefined);
+    const read = await this.bridge.readScreenContext(serial, { settle: requireSettled }).catch((err: unknown) => {
+      if (err instanceof DexDeploymentError || isAbortError(err)) {
+        throw err;
+      }
+      return undefined;
+    });
     if (read && read.settled === true && read.consistent === true) {
       this.recordSettledFreshness(serial, read);
     }
@@ -649,7 +656,12 @@ export class DevGenLiteMcpServer implements ServerContext {
         redactValues: options.redactValues,
         maxWaitMs: options.settleTimeoutMs,
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        if (err instanceof DexDeploymentError || isAbortError(err)) {
+          throw err;
+        }
+        return undefined;
+      });
 
     if (!postContext) {
       // The post-contact read could not be taken. The window probe is a separate read of its own, so
