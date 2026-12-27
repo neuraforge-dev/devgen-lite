@@ -9,9 +9,13 @@ package devgen;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -61,10 +65,20 @@ public final class DevGenSlice {
     private static final int PROBE_MAX_DIM = 160;
     private static final int PROBE_MIN_COUNT = 10;
     private static final int PROBE_MAX_COUNT = 28;
-    private static final int DIFF_CHANNEL_SUM_THRESHOLD = 24;
-    private static final double ACTIVE_DIFF_RATIO_THRESHOLD = 0.002;
-    private static final int AUTO_CROP_MIN_PAD_PX = 24;
+    private static final int DIFF_CHANNEL_THRESHOLD = 18;
+    private static final double ACTIVE_DIFF_RATIO_THRESHOLD = 0.005;
+    private static final int AUTO_CROP_MIN_PAD_PX = 64;
+    private static final double AUTO_CROP_PAD_RATIO = 0.20;
     private static final double AUTO_CROP_MAX_AREA_RATIO = 0.85;
+
+    private static final int GRID_GAP_PX = 2;
+    private static final int GRID_BG_COLOR = Color.rgb(42, 46, 54);
+    private static final int BADGE_BG_COLOR = Color.argb(190, 12, 14, 18);
+    private static final String[] BADGE_FONT_PATHS = new String[] {
+        "/system/fonts/DroidSansMono.ttf",
+        "/system/fonts/Roboto-Regular.ttf",
+        "/system/fonts/RobotoStatic-Regular.ttf",
+    };
 
     private static final class CropSpec {
         final int x;
@@ -282,12 +296,14 @@ public final class DevGenSlice {
             framesJson.append('[');
             StringBuilder sheetsJson = new StringBuilder();
             sheetsJson.append('[');
+            Typeface badgeTypeface = loadBadgeTypeface();
 
             for (int s = 0; s < sheetCount; s++) {
                 int sheetFrameStart = s * maxPerSheet;
                 int sheetFrameCount = Math.min(maxPerSheet, finalFrameCount - sheetFrameStart);
-                int gridCols = (int) Math.ceil(Math.sqrt(sheetFrameCount));
-                int gridRows = (int) Math.ceil((double) sheetFrameCount / (double) gridCols);
+                int[] layout = resolveGridLayout(sheetFrameCount);
+                int gridCols = layout[0];
+                int gridRows = layout[1];
                 String sheetPath = resolveSheetPath(outputPngPath, s, sheetCount);
 
                 Bitmap sheet = null;
@@ -342,11 +358,11 @@ public final class DevGenSlice {
                                 tileHeight = Math.max(1, (int) Math.round((double) srcH * scale));
                             }
                             if (localIdx == 0) {
-                                sheetWidth = gridCols * tileWidth;
-                                sheetHeight = gridRows * tileHeight;
+                                sheetWidth = gridCols * tileWidth + Math.max(0, gridCols - 1) * GRID_GAP_PX;
+                                sheetHeight = gridRows * tileHeight + Math.max(0, gridRows - 1) * GRID_GAP_PX;
                                 sheet = Bitmap.createBitmap(sheetWidth, sheetHeight, Bitmap.Config.ARGB_8888);
                                 canvas = new Canvas(sheet);
-                                canvas.drawColor(Color.BLACK);
+                                canvas.drawColor(GRID_BG_COLOR);
                             }
 
                             if (srcW == tileWidth && srcH == tileHeight) {
@@ -362,13 +378,15 @@ public final class DevGenSlice {
                             }
                             int row = localIdx / gridCols;
                             int col = localIdx % gridCols;
+                            int dstLeft = col * (tileWidth + GRID_GAP_PX);
+                            int dstTop = row * (tileHeight + GRID_GAP_PX);
                             Rect srcRect = new Rect(0, 0, tileWidth, tileHeight);
-                            Rect dstRect = new Rect(
-                                    col * tileWidth,
-                                    row * tileHeight,
-                                    (col + 1) * tileWidth,
-                                    (row + 1) * tileHeight);
+                            Rect dstRect = new Rect(dstLeft, dstTop, dstLeft + tileWidth, dstTop + tileHeight);
                             canvas.drawBitmap(tile, srcRect, dstRect, null);
+                            long relativeMs = Math.max(0L, requestedMs - requestedTimestamps[0]);
+                            if (badgeTypeface != null) {
+                                drawTimestampBadge(canvas, dstLeft, dstTop, tileWidth, tileHeight, relativeMs, badgeTypeface);
+                            }
 
                             if (prevTile != null) {
                                 prevTile.recycle();
@@ -577,7 +595,8 @@ public final class DevGenSlice {
                             int dr = Math.abs(Color.red(p1) - Color.red(p0));
                             int dg = Math.abs(Color.green(p1) - Color.green(p0));
                             int db = Math.abs(Color.blue(p1) - Color.blue(p0));
-                            if (dr + dg + db > DIFF_CHANNEL_SUM_THRESHOLD) {
+                            int maxDelta = Math.max(dr, Math.max(dg, db));
+                            if (maxDelta >= DIFF_CHANNEL_THRESHOLD) {
                                 changed++;
                                 if (wantAutoCrop) {
                                     if (x < pairMinX) pairMinX = x;
@@ -640,11 +659,18 @@ public final class DevGenSlice {
         if (wantAutoCrop && rawW > 0 && rawH > 0 && unionMaxX >= unionMinX && unionMaxY >= unionMinY) {
             double sx = (double) rawW / (double) thumbW;
             double sy = (double) rawH / (double) thumbH;
-            int pad = Math.max(AUTO_CROP_MIN_PAD_PX, Math.min(rawW, rawH) / 20);
-            int cx = clamp((int) Math.floor(unionMinX * sx) - pad, 0, Math.max(0, rawW - 1));
-            int cy = clamp((int) Math.floor(unionMinY * sy) - pad, 0, Math.max(0, rawH - 1));
-            int rx = clamp((int) Math.ceil((unionMaxX + 1) * sx) + pad, cx + 1, rawW);
-            int ry = clamp((int) Math.ceil((unionMaxY + 1) * sy) + pad, cy + 1, rawH);
+            int boxLeft = (int) Math.floor(unionMinX * sx);
+            int boxTop = (int) Math.floor(unionMinY * sy);
+            int boxRight = (int) Math.ceil((unionMaxX + 1) * sx);
+            int boxBottom = (int) Math.ceil((unionMaxY + 1) * sy);
+            int boxW = Math.max(1, boxRight - boxLeft);
+            int boxH = Math.max(1, boxBottom - boxTop);
+            int padX = Math.max(AUTO_CROP_MIN_PAD_PX, (int) Math.ceil((double) boxW * AUTO_CROP_PAD_RATIO));
+            int padY = Math.max(AUTO_CROP_MIN_PAD_PX, (int) Math.ceil((double) boxH * AUTO_CROP_PAD_RATIO));
+            int cx = clamp(boxLeft - padX, 0, Math.max(0, rawW - 1));
+            int cy = clamp(boxTop - padY, 0, Math.max(0, rawH - 1));
+            int rx = clamp(boxRight + padX, cx + 1, rawW);
+            int ry = clamp(boxBottom + padY, cy + 1, rawH);
             int cw = Math.max(1, rx - cx);
             int ch = Math.max(1, ry - cy);
             double areaRatio = ((double) cw * (double) ch) / ((double) rawW * (double) rawH);
@@ -655,6 +681,82 @@ public final class DevGenSlice {
         }
 
         return new MotionAnalysis(winStart, winEnd, trimApplied, cropApplied, autoCropSpec);
+    }
+
+    private static int[] resolveGridLayout(int count) {
+        if (count <= 1) {
+            return new int[] { 1, 1 };
+        }
+        if (count == 2) {
+            return new int[] { 2, 1 };
+        }
+        if (count == 3) {
+            return new int[] { 3, 1 };
+        }
+        if (count == 4) {
+            return new int[] { 2, 2 };
+        }
+        if (count <= 6) {
+            return new int[] { 3, 2 };
+        }
+        return new int[] { 3, 3 };
+    }
+
+    private static Typeface loadBadgeTypeface() {
+        for (int i = 0; i < BADGE_FONT_PATHS.length; i++) {
+            File fontFile = new File(BADGE_FONT_PATHS[i]);
+            if (fontFile.exists() && fontFile.canRead()) {
+                try {
+                    Typeface tf = Typeface.createFromFile(fontFile);
+                    if (tf != null) {
+                        return tf;
+                    }
+                } catch (Throwable ignored) {
+                    // Try next candidate system font file.
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void drawTimestampBadge(
+            Canvas canvas,
+            int tileLeft,
+            int tileTop,
+            int tileWidth,
+            int tileHeight,
+            long relativeMs,
+            Typeface typeface) {
+        int minTileDim = Math.max(1, Math.min(tileWidth, tileHeight));
+        float textSize = Math.max(12f, Math.min(28f, (float) minTileDim * 0.045f));
+        float padH = Math.max(5f, textSize * 0.42f);
+        float padV = Math.max(3f, textSize * 0.25f);
+        float margin = Math.max(4f, textSize * 0.35f);
+        float radius = Math.max(4f, textSize * 0.30f);
+
+        String label = relativeMs + "ms";
+        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setColor(Color.WHITE);
+        textPaint.setTextSize(textSize);
+        textPaint.setTypeface(typeface);
+        textPaint.setFakeBoldText(true);
+
+        float textWidth = textPaint.measureText(label);
+        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        float textHeight = fm.descent - fm.ascent;
+
+        float pillLeft = (float) tileLeft + margin;
+        float pillTop = (float) tileTop + margin;
+        float pillRight = Math.min((float) (tileLeft + tileWidth) - margin, pillLeft + textWidth + padH * 2f);
+        float pillBottom = Math.min((float) (tileTop + tileHeight) - margin, pillTop + textHeight + padV * 2f);
+
+        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bgPaint.setColor(BADGE_BG_COLOR);
+        RectF pillRect = new RectF(pillLeft, pillTop, pillRight, pillBottom);
+        canvas.drawRoundRect(pillRect, radius, radius, bgPaint);
+
+        float baseline = pillTop + padV - fm.ascent;
+        canvas.drawText(label, pillLeft + padH, baseline, textPaint);
     }
 
     private static String resolveSheetPath(String outputPngPath, int sheetIndex, int sheetCount) {

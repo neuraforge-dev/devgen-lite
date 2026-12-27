@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a';
+const SLICE_DEX_SHA256 = 'af047724e1fa0f482332f229b9c8af31f594fc66becbe6a0d5ea63459be36696';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 20_000_000;
 const MAX_RECORDING_LONG_EDGE = 2880;

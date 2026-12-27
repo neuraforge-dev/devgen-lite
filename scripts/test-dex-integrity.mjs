@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 16012);
-  assert.equal(slice.cleanRoom.sha256, '5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a');
+  assert.equal(slice.cleanRoom.byteSize, 18072);
+  assert.equal(slice.cleanRoom.sha256, 'af047724e1fa0f482332f229b9c8af31f594fc66becbe6a0d5ea63459be36696');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1477,5 +1477,10 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.match(javaCodeOnly, /sameAs/);
   assert.match(javaCodeOnly, /isDuplicateOfPrevious/);
   assert.match(javaCodeOnly, /duplicateFrameCount/);
+  assert.match(javaCodeOnly, /DIFF_CHANNEL_THRESHOLD/);
+  assert.match(javaCodeOnly, /AUTO_CROP_PAD_RATIO/);
+  assert.match(javaCodeOnly, /GRID_GAP_PX/);
+  assert.match(javaCodeOnly, /resolveGridLayout/);
+  assert.match(javaCodeOnly, /drawTimestampBadge/);
   assert.doesNotMatch(javaCodeOnly, /printStackTrace|java\.net\.|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|VMRuntime|setHiddenApiExemptions/);
 });
