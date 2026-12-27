@@ -112,8 +112,8 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
     target: 'cleanRoom',
     status: 'verified',
     dexVersion: '038',
-    byteSize: 9200,
-    sha256: 'd17e6caada528d1d8573b4e1748977f9f9dbe3c6fbc5268420814bff379901b5',
+    byteSize: 12232,
+    sha256: '5d4325000935f3cb9349ddb735b48a8aa42d49263e5539e4a6e47ec2d02c2195',
   });
   assert.deepEqual(byKey.get('DevGenPinch:cleanRoom'), {
     name: 'DevGenPinch',
@@ -1011,6 +1011,11 @@ test('DevGenPinch.java and DevGenInspect.java satisfy static hardening invariant
   assert.match(inspectJava, /"visible-to-user"/);
   assert.match(inspectJava, /getDefaultDisplayRotation/);
   assert.doesNotMatch(inspectJava, /<hierarchy rotation=\\"0\\">/);
+  assert.match(inspectJava, /FLAG_RETRIEVE_INTERACTIVE_WINDOWS/);
+  assert.match(inspectJava, /"getWindows"/);
+  assert.match(inspectJava, /AccessibilityWindowInfo\.TYPE_APPLICATION/);
+  assert.match(inspectJava, /recycleWindow\(window\)/);
+  assert.match(inspectJava, /recycleNode\(/);
 
   // Verify exact narrow hidden-API exemption prefix list
   const prefixBlock = /String\[\]\s+prefixes\s*=\s*new String\[\]\s*\{([\s\S]*?)\};/.exec(inspectJava);

@@ -412,6 +412,39 @@ export class UiNodeFinder {
       }
       return extent;
     }
+    // Multi-root hierarchies (e.g., split-pane / split-screen TYPE_APPLICATION siblings):
+    // compute the union extent across top-level root <node> elements so sibling panes are not clipped.
+    let depth = 0;
+    let rootCount = 0;
+    let rootExtent: { width: number; height: number } | undefined;
+    const tagRegex = /<node\b((?:[^"'>]|"[^"]*"|'[^']*')+?)(\/?>)|<\/node>/g;
+    let tagMatch: RegExpExecArray | null;
+    while ((tagMatch = tagRegex.exec(xml)) !== null) {
+      if (tagMatch[0] === '</node>') {
+        if (depth > 0) depth--;
+        continue;
+      }
+      if (depth === 0) {
+        rootCount++;
+        const bounds = tagMatch[1].match(/(?:^|\s)bounds=["']\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]["']/);
+        if (bounds) {
+          const [left, top, right, bottom] = bounds.slice(1).map(Number);
+          if (right > left && bottom > top && right > 0 && bottom > 0) {
+            rootExtent = {
+              width: Math.max(rootExtent?.width ?? 0, right),
+              height: Math.max(rootExtent?.height ?? 0, bottom),
+            };
+          }
+        }
+      }
+      if (tagMatch[2] !== '/>') {
+        depth++;
+      }
+    }
+    if (rootCount > 1 && rootExtent) {
+      return rootExtent;
+    }
+
     const rootMatch = xml.match(/bounds=["']\[0,0\]\[(\d+),(\d+)\]["']/);
     if (rootMatch) {
       const width = parseInt(rootMatch[1], 10);

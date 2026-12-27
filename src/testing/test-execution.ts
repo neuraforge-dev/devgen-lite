@@ -1340,3 +1340,68 @@ test('AdbBridge and TouchEngine invalidate cached resolution when observed hiera
     InspectHelper.dumpHierarchy = origDump;
   }
 });
+
+test('UiNodeFinder supports multi-root split-pane and split-screen hierarchies without clipping sibling roots', () => {
+  const settingsPkg = 'com.android.settings';
+  const splitPaneXml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="1">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="${settingsPkg}" clickable="false" enabled="true" bounds="[0,0][842,1800]">
+    <node index="0" text="Search settings" resource-id="${settingsPkg}:id/search_input" class="android.widget.EditText" package="${settingsPkg}" clickable="true" enabled="true" bounds="[40,180][800,280]" />
+    <node index="1" text="Display &amp; brightness" resource-id="" class="android.widget.LinearLayout" package="${settingsPkg}" clickable="true" enabled="true" bounds="[40,940][800,1080]">
+      <node index="0" text="Display &amp; brightness" resource-id="" class="android.widget.TextView" package="${settingsPkg}" clickable="false" enabled="true" bounds="[120,970][700,1050]" />
+    </node>
+    <node index="2" text="Settings" resource-id="" class="android.widget.TextView" package="${settingsPkg}" clickable="false" enabled="true" bounds="[200,80][600,150]" />
+  </node>
+  <node index="1" text="" resource-id="" class="android.widget.FrameLayout" package="${settingsPkg}" clickable="false" enabled="true" bounds="[842,0][2880,1800]">
+    <node index="0" text="Device name" resource-id="${settingsPkg}:id/device_name_card_view" class="android.widget.LinearLayout" package="${settingsPkg}" clickable="true" enabled="true" bounds="[973,1021][2749,1175]" />
+    <node index="1" text="Xiaomi Pad 6" resource-id="" class="android.widget.TextView" package="${settingsPkg}" clickable="false" enabled="true" bounds="[2400,1050][2700,1150]" />
+  </node>
+</hierarchy>`;
+
+  const extracted = extractCompleteHierarchyXml(splitPaneXml);
+  assert.ok(extracted, 'extractCompleteHierarchyXml must accept multi-root <hierarchy>');
+  assert.deepEqual(UiNodeFinder.parseDisplayDimensions(extracted), { width: 2880, height: 1800 });
+  assert.deepEqual(UiNodeFinder.parseDisplayDimensions(extracted, settingsPkg), { width: 2880, height: 1800 });
+
+  for (const compact of [
+    UiNodeFinder.getCompactInspection(extracted),
+    UiNodeFinder.getCompactInspection(extracted, settingsPkg),
+  ]) {
+    assert.ok(compact.inputs.some((i) => i.resourceIdSuffix === 'search_input' && i.center.x < 842));
+    assert.ok(compact.clickables.some((c) => c.label === 'Display & brightness' && c.center.x < 842));
+    assert.ok(compact.clickables.some((c) => c.label === 'Device name' && c.center.x >= 842));
+    assert.ok(compact.texts.includes('Settings'));
+    assert.ok(compact.texts.includes('Xiaomi Pad 6'));
+  }
+
+  const leftMatch = UiNodeFinder.resolveTapTarget(extracted, { packageName: settingsPkg }, 'Display & brightness');
+  assert.ok(leftMatch && leftMatch.center.x < 842);
+  const rightMatch = UiNodeFinder.resolveTapTarget(extracted, { packageName: settingsPkg }, 'Device name');
+  assert.ok(rightMatch && rightMatch.center.x >= 842);
+
+  const complexity = UiNodeFinder.computeTreeComplexity(extracted, settingsPkg);
+  assert.equal(complexity.totalNodes, 8);
+  assert.equal(complexity.maxDepth, 3);
+  assert.equal(complexity.interactiveCount, 3);
+  assert.equal(complexity.inputCount, 1);
+  assert.equal(complexity.textCount, 5);
+
+  // Two different apps in side-by-side split-screen
+  const splitScreenXml = `<hierarchy rotation="1">
+    <node index="0" class="android.widget.FrameLayout" package="com.app.left" bounds="[0,0][1440,1800]">
+      <node index="0" text="Left Action" class="android.widget.Button" package="com.app.left" clickable="true" bounds="[100,200][500,320]" />
+    </node>
+    <node index="1" class="android.widget.FrameLayout" package="com.app.right" bounds="[1440,0][2880,1800]">
+      <node index="0" text="Right Action" class="android.widget.Button" package="com.app.right" clickable="true" bounds="[1600,200][2000,320]" />
+    </node>
+  </hierarchy>`;
+
+  assert.deepEqual(UiNodeFinder.parseDisplayDimensions(splitScreenXml), { width: 2880, height: 1800 });
+  const bothApps = UiNodeFinder.getCompactInspection(splitScreenXml);
+  assert.deepEqual(bothApps.clickables.map((c) => c.label), ['Left Action', 'Right Action']);
+
+  const rightOnly = UiNodeFinder.getCompactInspection(splitScreenXml, 'com.app.right');
+  assert.deepEqual(rightOnly.clickables.map((c) => c.label), ['Right Action']);
+  const rightTap = UiNodeFinder.resolveTapTarget(splitScreenXml, { packageName: 'com.app.right' }, 'Right Action');
+  assert.ok(rightTap && rightTap.center.x === 1800);
+});
