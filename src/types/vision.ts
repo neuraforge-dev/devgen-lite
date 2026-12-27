@@ -178,10 +178,14 @@ export type MotionTriggerAction =
 export interface MotionTriggerResult {
   /** Validated trigger action that was dispatched */
   action: MotionTriggerAction;
-  /** Host ms offset from frame #0 timestamp (burst) or screenrecord start (high_fps) */
+  /** Host ms offset from frame #0 timestamp (burst) or screenrecord spawn (high_fps) */
   offsetMs: number;
   /** Execution duration of the trigger shell command in ms */
   latencyMs: number;
+  /** Explicit provenance confirming timing is host-side ADB dispatch, not on-device video timestamps */
+  timingSource: 'host_adb_dispatch';
+  /** Reference origin that offsetMs is measured from */
+  offsetReference: 'frame_0_timestamp' | 'screenrecord_spawn';
 }
 
 export interface MotionReelResult {
@@ -197,8 +201,8 @@ export interface MotionReelResult {
   keyframes: MotionKeyframe[];
   /** Average frame capture latency */
   avgLatencyMs: number;
-  /** Measured effective FPS across keyframe timestamps (0 when lastTs <= firstTs) */
-  effectiveFps: number;
+  /** Measured effective FPS across keyframe timestamps (null when lastTs <= firstTs) */
+  effectiveFps: number | null;
   /** Applied maxDimension cap in px (undefined when explicit downscaleFactor governs scaling) */
   appliedMaxDimension?: number;
   /** Synchronized trigger timing evidence when triggerAction was supplied */
@@ -287,6 +291,8 @@ export interface HighFpsMotionReelResult {
   base64: string;
   /** Per-tile grid metadata returned by DevGenSlice */
   frames: ContactSheetFrameMetadata[];
+  /** Factual notice when screenrecord reported 0ms video duration (typically static screen) */
+  zeroDurationNotice?: string;
   /** Synchronized trigger timing evidence when triggerAction was supplied */
   triggerResult?: MotionTriggerResult;
 }

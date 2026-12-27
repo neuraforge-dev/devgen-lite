@@ -165,26 +165,30 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
 }
 
 export function formatTriggerActionSummary(result: MotionTriggerResult): string {
-  const { action, offsetMs, latencyMs } = result;
+  const { action, offsetMs, latencyMs, offsetReference } = result;
+  const refLabel = offsetReference === 'screenrecord_spawn' ? 'after screenrecord spawn' : 'after frame #0';
+  let desc: string;
   if (action.type === 'tap') {
-    return `Trigger: tap(${action.x}, ${action.y}) at +${offsetMs}ms (${latencyMs}ms)`;
-  }
-  if (action.type === 'swipe') {
+    desc = `tap(${action.x}, ${action.y})`;
+  } else if (action.type === 'swipe') {
     const dur = action.durationMs !== undefined ? `, ${action.durationMs}ms` : '';
-    return `Trigger: swipe(${action.x1}, ${action.y1} -> ${action.x2}, ${action.y2}${dur}) at +${offsetMs}ms (${latencyMs}ms)`;
+    desc = `swipe(${action.x1}, ${action.y1} -> ${action.x2}, ${action.y2}${dur})`;
+  } else {
+    desc = `key(${action.keycode})`;
   }
-  return `Trigger: key(${action.keycode}) at +${offsetMs}ms (${latencyMs}ms)`;
+  return `Trigger (host-side ADB dispatch): ${desc} at +${offsetMs}ms ${refLabel} (${latencyMs}ms); not on-device video requestedMs`;
 }
 
 /**
  * Executes a sanitized `input tap` / `input swipe` / `input keyevent` command via `AdbBridge`,
- * measuring its host offset relative to `originTimestampMs` and command latency.
+ * measuring its host-side dispatch offset relative to `originTimestampMs` and command latency.
  */
 export async function executeMotionTrigger(
   bridge: AdbBridge,
   serial: string,
   action: MotionTriggerAction,
-  originTimestampMs: number
+  originTimestampMs: number,
+  offsetReference: 'frame_0_timestamp' | 'screenrecord_spawn'
 ): Promise<MotionTriggerResult> {
   const triggerStart = Date.now();
   const offsetMs = Math.max(0, triggerStart - originTimestampMs);
@@ -217,6 +221,8 @@ export async function executeMotionTrigger(
     action,
     offsetMs,
     latencyMs: Date.now() - triggerStart,
+    timingSource: 'host_adb_dispatch',
+    offsetReference,
   };
 }
 
@@ -275,11 +281,15 @@ export class SliceHelper {
     const runId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const mp4Path = `/data/local/tmp/devgen_reel_${runId}.mp4`;
     const pngPath = `/data/local/tmp/devgen_reel_${runId}.png`;
+    const pidPath = `/data/local/tmp/devgen_reel_${runId}.pid`;
     let recordHandle: { promise: Promise<string>; terminate: () => void } | undefined;
     let triggerResult: MotionTriggerResult | undefined;
 
     try {
-      const recordCmd = `screenrecord --time-limit ${timeLimitSec} --size ${recordingSize.width}x${recordingSize.height} --bit-rate ${SLICE_BIT_RATE} ${mp4Path}`;
+      const recordCmd =
+        `rm -f ${pidPath}; ` +
+        `screenrecord --time-limit ${timeLimitSec} --size ${recordingSize.width}x${recordingSize.height} --bit-rate ${SLICE_BIT_RATE} ${mp4Path} & ` +
+        `SR_PID=$!; echo "$SR_PID" > ${pidPath}; wait "$SR_PID"; EXIT_CODE=$?; rm -f ${pidPath}; exit "$EXIT_CODE"`;
       const recordStart = Date.now();
       recordHandle = bridge.startShell(serial, recordCmd, (timeLimitSec + 15) * 1000);
       // Prevent unhandled rejection if screenrecord fails while triggerAction is waiting/running.
@@ -291,7 +301,13 @@ export class SliceHelper {
             ? Math.max(MIN_HIGH_FPS_TRIGGER_DELAY_MS, Math.min(Math.round(options.triggerDelayMs), MAX_TRIGGER_DELAY_MS))
             : DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS;
         await new Promise((r) => setTimeout(r, triggerDelayMs));
-        triggerResult = await executeMotionTrigger(bridge, serial, options.triggerAction, recordStart);
+        triggerResult = await executeMotionTrigger(
+          bridge,
+          serial,
+          options.triggerAction,
+          recordStart,
+          'screenrecord_spawn'
+        );
       }
 
       try {
@@ -329,6 +345,10 @@ export class SliceHelper {
         isBlank: Boolean(frame.isBlank),
       }));
 
+      const zeroDurationNotice = meta.videoDurationMs === 0
+        ? 'screenrecord reported 0ms video duration (typically seen when the screen stayed static during capture); all tiles may reflect the same frame at 0ms.'
+        : undefined;
+
       return {
         mode: 'high_fps',
         recordingSize,
@@ -345,13 +365,29 @@ export class SliceHelper {
         totalDurationMs: Date.now() - start,
         base64: pngBuffer.toString('base64'),
         frames,
+        ...(zeroDurationNotice ? { zeroDurationNotice } : {}),
         ...(triggerResult ? { triggerResult } : {}),
       };
     } finally {
       if (recordHandle) {
+        // Stop only this invocation's remote screenrecord PID (SIGINT first, bounded poll, SIGKILL fallback).
+        const stopCmd =
+          `if [ -f ${pidPath} ]; then ` +
+          `SR_PID=$(cat ${pidPath} 2>/dev/null); ` +
+          `case "$SR_PID" in ''|*[!0-9]*) ;; *) ` +
+          `kill -INT "$SR_PID" 2>/dev/null || true; ` +
+          `i=0; while kill -0 "$SR_PID" 2>/dev/null && [ "$i" -lt 10 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i+1)); done; ` +
+          `if kill -0 "$SR_PID" 2>/dev/null; then kill -KILL "$SR_PID" 2>/dev/null || true; fi;; ` +
+          `esac; fi`;
+        await bridge.executeShell(serial, stopCmd, 5000).catch(() => '');
+        // Await local handle exit (bounded) before terminating and unlinking temp files.
+        await Promise.race([
+          recordHandle.promise.catch(() => ''),
+          new Promise<void>((r) => setTimeout(r, 1000)),
+        ]);
         recordHandle.terminate();
       }
-      await bridge.executeShell(serial, `rm -f ${mp4Path} ${pngPath}`, 4000).catch(() => '');
+      await bridge.executeShell(serial, `rm -f ${mp4Path} ${pngPath} ${pidPath}`, 4000).catch(() => '');
     }
   }
 }

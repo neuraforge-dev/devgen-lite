@@ -1125,7 +1125,7 @@ test('capture_motion_reel performs single-pass PNG decode, applies default maxDi
   }
 });
 
-test('capture_motion_reel reports effectiveFps 0 when timestamps match and keeps downscaleFactor compatibility', async () => {
+test('capture_motion_reel reports effectiveFps null when timestamps match and keeps downscaleFactor compatibility', async () => {
   const fixedTs = 1700000000000;
   const buf = coloredFrameBuffer(100, 100, 120, 120, 120);
   const seenOpts: Array<{ scale?: number; maxDimension?: number }> = [];
@@ -1155,13 +1155,24 @@ test('capture_motion_reel reports effectiveFps 0 when timestamps match and keeps
     durationMs: 100,
     downscaleFactor: 2,
   });
-  assert.equal(result.effectiveFps, 0);
+  assert.equal(result.effectiveFps, null);
   assert.equal(result.appliedMaxDimension, undefined);
   assert.equal(seenOpts[0].scale, 0.5);
   assert.equal(seenOpts[0].maxDimension, undefined);
   assert.equal(result.keyframes[1].isDuplicateOfPrevious, true);
   assert.equal(result.emittedImageCount, 1);
   assert.equal(result.duplicateFrameCount, 1);
+
+  const handlerRes = await handleMotionTool(
+    { bridge, motionTracker: new MotionTracker(bridge, capture) } as unknown as ServerContext,
+    'devgen_lite_capture_motion_reel',
+    { frameCount: 2, durationMs: 100, downscaleFactor: 2 }
+  );
+  assert.equal((handlerRes?.structuredContent as Record<string, unknown>).effectiveFps, null);
+  assert.match(
+    handlerRes?.content.map(item => item.text ?? '').join('\n') ?? '',
+    /effective fps: not measured \(timestamps did not advance\)/
+  );
 });
 
 test('computeRecordingSize and scaleCropToRecordingSize align safely to multiples of 16', () => {
@@ -1248,17 +1259,18 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
   assert.ok(res);
 
   // Verify default high_fps args: 1s time-limit, 896x1440, frameCount 6, tileMaxDim 360, scaled crop 90,144,448,720
-  const recCmd = commands.find(c => c.startsWith('screenrecord '));
+  const recCmd = commands.find(c => c.includes('screenrecord --time-limit'));
   assert.ok(recCmd);
-  assert.match(recCmd, /--time-limit 1 --size 896x1440 --bit-rate 4000000 \/data\/local\/tmp\/devgen_reel_.*\.mp4/);
+  assert.match(recCmd, /screenrecord --time-limit 1 --size 896x1440 --bit-rate 4000000 \/data\/local\/tmp\/devgen_reel_.*\.mp4/);
+  assert.match(recCmd, /devgen_reel_.*\.pid/);
   const sliceCmd = commands.find(c => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
   assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 360 90,144,448,720$/);
 
   // Verify cleanup ran for both .mp4 and .png
-  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
+  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && c.includes('.mp4') && !c.includes('screenrecord'));
   assert.ok(cleanupCmd);
-  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png$/);
+  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid$/);
 
   // Verify single image block and accurate structuredContent
   const images = res.content.filter(item => item.type === 'image');
@@ -1339,14 +1351,14 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
   );
 
   // Confirm durationMs clamped to 5000ms -> --time-limit 5
-  const recCmd = commands.find(c => c.startsWith('screenrecord '));
+  const recCmd = commands.find(c => c.includes('screenrecord --time-limit'));
   assert.ok(recCmd);
   assert.match(recCmd, /--time-limit 5 --size 528x1200/);
 
   // Confirm cleanup ran even after screenrecord threw
-  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
+  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && c.includes('.mp4') && !c.includes('screenrecord'));
   assert.ok(cleanupCmd);
-  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png$/);
+  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid$/);
 });
 
 test('capture_motion_reel default mode (omitted or burst) remains unchanged', async () => {
@@ -1467,13 +1479,21 @@ test('capture_motion_reel mode=burst executes triggerAction strictly between fra
   assert.deepEqual(events, ['frame:0', 'shell:input tap 420 680', 'frame:1', 'frame:2']);
 
   const sc = res.structuredContent as Record<string, unknown>;
-  const tr = sc.triggerResult as { action: { type: string; x: number; y: number }; offsetMs: number; latencyMs: number };
+  const tr = sc.triggerResult as {
+    action: { type: string; x: number; y: number };
+    offsetMs: number;
+    latencyMs: number;
+    timingSource: string;
+    offsetReference: string;
+  };
   assert.deepEqual(tr.action, { type: 'tap', x: 420, y: 680 });
+  assert.equal(tr.timingSource, 'host_adb_dispatch');
+  assert.equal(tr.offsetReference, 'frame_0_timestamp');
   assert.ok(tr.offsetMs >= 0);
   assert.ok(tr.latencyMs >= 0);
 
   const text = res.content.find(item => item.type === 'text')?.text ?? '';
-  assert.match(text, /Trigger: tap\(420, 680\) at \+\d+ms \(\d+ms\)/);
+  assert.match(text, /Trigger \(host-side ADB dispatch\): tap\(420, 680\) at \+\d+ms after frame #0 \(\d+ms\); not on-device video requestedMs/);
 });
 
 test('capture_motion_reel mode=high_fps fires triggerAction during active screenrecord, returns triggerResult, and cleans up', async () => {
@@ -1521,7 +1541,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
       return '';
     },
     startShell: (_serial: string, cmd: string) => {
-      assert.match(cmd, /^screenrecord /);
+      assert.match(cmd, /screenrecord /);
       events.push('record:start');
       return {
         promise: recordPromise,
@@ -1547,18 +1567,68 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     'cleanup',
   ]);
   const sc = res.structuredContent as Record<string, unknown>;
-  const tr = sc.triggerResult as { action: { type: string }; offsetMs: number; latencyMs: number };
+  const tr = sc.triggerResult as {
+    action: { type: string };
+    offsetMs: number;
+    latencyMs: number;
+    timingSource: string;
+    offsetReference: string;
+  };
   assert.equal(tr.action.type, 'swipe');
+  assert.equal(tr.timingSource, 'host_adb_dispatch');
+  assert.equal(tr.offsetReference, 'screenrecord_spawn');
   assert.ok(tr.offsetMs >= 80, `Expected trigger offsetMs near 100ms delay, got ${tr.offsetMs}`);
   assert.ok(tr.latencyMs >= 0);
   const text = res.content.find(item => item.type === 'text')?.text ?? '';
-  assert.match(text, /Trigger: swipe\(100, 500 -> 100, 100, 250ms\) at \+\d+ms \(\d+ms\)/);
+  assert.match(text, /Trigger \(host-side ADB dispatch\): swipe\(100, 500 -> 100, 100, 250ms\) at \+\d+ms after screenrecord spawn \(\d+ms\); not on-device video requestedMs/);
 });
 
-test('capture_motion_reel mode=high_fps terminates screenrecord and removes temp files if triggerAction fails', async () => {
+test('capture_motion_reel mode=high_fps emits factual notice when videoDurationMs === 0', async () => {
+  SliceHelper.clearDeploymentCache();
+  const sheetPng = coloredFrameBuffer(672, 720, 90, 90, 120);
+  const bridge = {
+    resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+      }
+      if (cmd === 'wm size') return 'Physical size: 1800x2880';
+      if (cmd.includes('devgen.DevGenSlice')) {
+        return JSON.stringify({
+          status: 'ok', videoDurationMs: 0, frameCount: 6, gridCols: 3, gridRows: 2,
+          sheetWidth: 672, sheetHeight: 720, tileWidth: 224, tileHeight: 360,
+          frames: [
+            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false },
+            { index: 1, row: 0, col: 1, requestedMs: 0, isBlank: false },
+            { index: 2, row: 0, col: 2, requestedMs: 0, isBlank: false },
+            { index: 3, row: 1, col: 0, requestedMs: 0, isBlank: false },
+            { index: 4, row: 1, col: 1, requestedMs: 0, isBlank: false },
+            { index: 5, row: 1, col: 2, requestedMs: 0, isBlank: false },
+          ],
+        });
+      }
+      return '';
+    },
+    startShell: () => ({ promise: Promise.resolve(''), terminate: () => {} }),
+    readBinaryStream: async () => sheetPng,
+  } as unknown as AdbBridge;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
+
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps' });
+  assert.ok(res);
+  const sc = res.structuredContent as Record<string, unknown>;
+  assert.equal(sc.videoDurationMs, 0);
+  assert.match(String(sc.zeroDurationNotice), /0ms video duration.*static/i);
+  const text = res.content.map(item => item.text ?? '').join('\n');
+  assert.match(text, /0ms video duration.*static/i);
+});
+
+test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID before removing temp files when triggerAction fails', async () => {
   SliceHelper.clearDeploymentCache();
   let terminated = false;
-  let cleaned = false;
+  const order: string[] = [];
+  let stopCmd = '';
+  let rmCmd = '';
   let rejectRecord!: (err: Error) => void;
   const recordPromise = new Promise<string>((_resolve, reject) => { rejectRecord = reject; });
 
@@ -1570,10 +1640,17 @@ test('capture_motion_reel mode=high_fps terminates screenrecord and removes temp
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
+        order.push('trigger_fail');
         throw new Error('input injection denied');
       }
+      if (cmd.includes('kill -INT')) {
+        order.push('remote_stop');
+        stopCmd = cmd;
+        return '';
+      }
       if (cmd.startsWith('rm -f /data/local/tmp/devgen_reel_')) {
-        cleaned = true;
+        order.push('rm_temp');
+        rmCmd = cmd;
         return '';
       }
       return '';
@@ -1581,6 +1658,7 @@ test('capture_motion_reel mode=high_fps terminates screenrecord and removes temp
     startShell: () => ({
       promise: recordPromise,
       terminate: () => {
+        order.push('local_terminate');
         terminated = true;
         rejectRecord(new Error('terminated'));
       },
@@ -1598,6 +1676,11 @@ test('capture_motion_reel mode=high_fps terminates screenrecord and removes temp
     /input injection denied/
   );
   assert.equal(terminated, true, 'Background screenrecord must be terminated when triggerAction fails');
-  assert.equal(cleaned, true, 'Temp .mp4/.png files must be cleaned up when triggerAction fails');
+  assert.deepEqual(order, ['trigger_fail', 'remote_stop', 'local_terminate', 'rm_temp']);
+  assert.doesNotMatch(stopCmd, /\bpkill\b|\bkillall\b/, 'Must never invoke global pkill/killall');
+  assert.match(stopCmd, /devgen_reel_.*\.pid/);
+  assert.match(stopCmd, /kill -INT/);
+  assert.match(stopCmd, /kill -KILL/);
+  assert.match(rmCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid$/);
 });
 

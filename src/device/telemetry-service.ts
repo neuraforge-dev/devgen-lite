@@ -195,6 +195,9 @@ export class TelemetryService {
 
     const totalFrames = totalMatch ? parseInt(totalMatch[1], 10) : undefined;
     const jankyFrames = jankMatch ? parseInt(jankMatch[1], 10) : undefined;
+    if (totalFrames === 0) {
+      warnings.push('gfxinfo reported 0 total frames rendered; jank percentage is not measured');
+    }
     const jankPercent =
       totalFrames && jankyFrames !== undefined
         ? Math.round((jankyFrames / totalFrames) * 1000) / 10

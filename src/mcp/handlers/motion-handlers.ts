@@ -104,6 +104,11 @@ export async function handleMotionTool(
         });
 
         const hasBlankTile = sheet.frames.some((f) => f.isBlank);
+        const zeroDurationNotice = sheet.zeroDurationNotice ?? (
+          sheet.videoDurationMs === 0
+            ? 'screenrecord reported 0ms video duration (typically seen when the screen stayed static during capture); all tiles may reflect the same frame at 0ms.'
+            : undefined
+        );
         const payload = {
           mode: sheet.mode,
           recordingSize: sheet.recordingSize,
@@ -119,11 +124,13 @@ export async function handleMotionTool(
           byteLength: sheet.byteLength,
           totalDurationMs: sheet.totalDurationMs,
           frames: sheet.frames,
+          ...(zeroDurationNotice ? { zeroDurationNotice } : {}),
           ...(sheet.triggerResult ? { triggerResult: sheet.triggerResult } : {}),
         };
 
         const lines: string[] = [
           `🎞️ **Motion Contact Sheet (high_fps):** ${sheet.gridCols}x${sheet.gridRows} grid (${sheet.frameCount} tile(s), ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height})`,
+          ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
           ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
           ...sheet.frames.map((f) =>
             `  • #${f.index} [r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}`
@@ -185,8 +192,11 @@ export async function handleMotionTool(
         })),
       };
 
+      const effectiveFpsText = reel.effectiveFps !== null
+        ? `${reel.effectiveFps} effective fps`
+        : 'effective fps: not measured (timestamps did not advance)';
       const lines: string[] = [
-        `🎞️ **Motion Reel:** ${reel.keyframes.length} keyframe(s) (${reel.emittedImageCount} image(s) emitted, ${reel.duplicateFrameCount} duplicate(s) omitted | ${reel.totalDurationMs}ms total, ${reel.avgLatencyMs}ms avg latency, ${reel.effectiveFps} effective fps)`,
+        `🎞️ **Motion Reel:** ${reel.keyframes.length} keyframe(s) (${reel.emittedImageCount} image(s) emitted, ${reel.duplicateFrameCount} duplicate(s) omitted | ${reel.totalDurationMs}ms total, ${reel.avgLatencyMs}ms avg latency, ${effectiveFpsText})`,
         ...(reel.triggerResult ? [formatTriggerActionSummary(reel.triggerResult)] : []),
         ...reel.keyframes.map((k) =>
           `  • #${k.index} [${k.stage}] +${k.offsetMs}ms (Δ${k.intervalMs}ms) | ${k.width}x${k.height} px | ${k.byteLength}B | ${k.latencyMs}ms${k.isDuplicateOfPrevious ? ' | DUPLICATE (image omitted)' : ''}${k.isBlank ? ' | BLANK' : ''}`
