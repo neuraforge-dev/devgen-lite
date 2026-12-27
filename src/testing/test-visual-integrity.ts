@@ -1406,7 +1406,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1461,16 +1461,18 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
   // Verify default high_fps args: 1s time-limit, 1792x2880, 20Mbps, frameCount 6, tileMaxDim 720, scaled crop 179,288,896,1440
   const recCmd = commands.find(c => c.includes('screenrecord --time-limit'));
   assert.ok(recCmd);
-  assert.match(recCmd, /screenrecord --time-limit 1 --size 1792x2880 --bit-rate 20000000 \/data\/local\/tmp\/devgen_reel_.*\.mp4/);
+  assert.match(recCmd, /rm -f \/data\/local\/tmp\/devgen_clip_\*\.mp4/);
+  assert.match(recCmd, /screenrecord --time-limit 1 --size 1792x2880 --bit-rate 20000000 \/data\/local\/tmp\/devgen_clip_[a-f0-9]{12}\.mp4/);
   assert.match(recCmd, /devgen_reel_.*\.pid/);
   const sliceCmd = commands.find(c => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
   assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 720 179,288,896,1440 autoTrim=true maxPerSheet=9$/);
 
-  // Verify cleanup ran for .mp4, .png, .pid, and any multi-sheet glob
-  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && c.includes('.mp4') && !c.includes('screenrecord'));
+  // Verify cleanup ran for .png and .pid, while keeping cached devgen_clip_<clipId>.mp4 on success
+  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && !c.includes('screenrecord'));
   assert.ok(cleanupCmd);
-  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid/);
+  assert.match(cleanupCmd, /\.png \/data\/local\/tmp\/devgen_reel_.*\.pid/);
+  assert.doesNotMatch(cleanupCmd, /devgen_clip_/);
 
   // Verify single image block and accurate structuredContent
   const images = res.content.filter(item => item.type === 'image');
@@ -1510,7 +1512,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1558,10 +1560,10 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
   assert.match(recCmds[0], /--time-limit 5 --size 1072x2400 --bit-rate 20000000/);
   assert.match(recCmds[1], /--time-limit 5 --size 864x1920 --bit-rate 10000000/);
 
-  // Confirm cleanup ran even after screenrecord threw
-  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && c.includes('.mp4') && !c.includes('screenrecord'));
+  // Confirm cleanup ran even after screenrecord threw (removes failed devgen_clip_<clipId>.mp4 too)
+  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_clip_') && !c.includes('screenrecord'));
   assert.ok(cleanupCmd);
-  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid/);
+  assert.match(cleanupCmd, /devgen_clip_[a-f0-9]{12}\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid/);
 });
 
 test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop, and multi-sheet PNG image blocks', async () => {
@@ -1575,7 +1577,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1818,7 +1820,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1901,7 +1903,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1948,7 +1950,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1960,7 +1962,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
         stopCmd = cmd;
         return '';
       }
-      if (cmd.startsWith('rm -f /data/local/tmp/devgen_reel_')) {
+      if (cmd.startsWith('rm -f /data/local/tmp/devgen_clip_') && !cmd.includes('screenrecord')) {
         order.push('rm_temp');
         rmCmd = cmd;
         return '';
@@ -1993,7 +1995,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
   assert.match(stopCmd, /devgen_reel_.*\.pid/);
   assert.match(stopCmd, /kill -INT/);
   assert.match(stopCmd, /kill -KILL/);
-  assert.match(rmCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid/);
+  assert.match(rmCmd, /devgen_clip_[a-f0-9]{12}\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid/);
 });
 
 test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFrameCount, notices, and rejects malformed slice JSON', async () => {
@@ -2013,7 +2015,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486  /data/local/tmp/devgen-lite-slice-cleanroom-66a23a8f74df.dex';
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
@@ -2102,6 +2104,128 @@ test('resolveSliceDisplaySize prefers cur=, Override over Physical, and swaps on
     { width: 1800, height: 2880 }
   );
   assert.equal(resolveSliceDisplaySize('', 'invalid'), undefined);
+});
+
+test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuses cached clip without re-recording', async () => {
+  SliceHelper.clearDeploymentCache();
+  const sheetPng = coloredFrameBuffer(300, 200, 20, 140, 190);
+  const commands: string[] = [];
+  let recordCalls = 0;
+  let clipExists = true;
+  const invalidated: string[] = [];
+
+  const bridge = {
+    resolveActiveSerial: async () => 'clip-reuse-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      commands.push(cmd);
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+      }
+      if (cmd.includes('echo EXISTS || echo MISSING')) {
+        return clipExists ? 'EXISTS' : 'MISSING';
+      }
+      if (cmd.includes('dumpsys window displays')) {
+        return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
+      }
+      if (cmd.includes('devgen.DevGenSlice')) {
+        return JSON.stringify({
+          status: 'ok',
+          videoDurationMs: 1000,
+          frameCount: 4,
+          sheetCount: 1,
+          gridCols: 2,
+          gridRows: 2,
+          sheetWidth: 602,
+          sheetHeight: 402,
+          tileWidth: 300,
+          tileHeight: 200,
+          effectiveIntervalMs: 40,
+          activeWindowStartMs: 200,
+          activeWindowEndMs: 320,
+          autoTrimApplied: false,
+          autoCropApplied: false,
+          syncFallbackCount: 0,
+          duplicateFrameCount: 0,
+          sheets: [
+            { index: 0, path: '/data/local/tmp/devgen_reel_zoom.png', gridCols: 2, gridRows: 2, sheetWidth: 602, sheetHeight: 402, frameStart: 0, frameCount: 4 },
+          ],
+          frames: [
+            { index: 0, sheetIndex: 0, row: 0, col: 0, requestedMs: 200, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 1, sheetIndex: 0, row: 0, col: 1, requestedMs: 240, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 2, sheetIndex: 0, row: 1, col: 0, requestedMs: 280, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 3, sheetIndex: 0, row: 1, col: 1, requestedMs: 320, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+          ],
+        });
+      }
+      return '';
+    },
+    startShell: () => {
+      recordCalls++;
+      throw new Error('screenrecord must not run when clipId is provided');
+    },
+    readBinaryStream: async () => sheetPng,
+  } as unknown as AdbBridge;
+  const ctx = {
+    bridge,
+    motionTracker: new MotionTracker(bridge),
+    invalidateSettledFreshness: (serial: string) => { invalidated.push(serial); },
+  } as unknown as ServerContext;
+
+  // Reject unsafe clipIds (shell injection, traversal, too short, too long)
+  for (const badId of ['ab', '../foo', 'abc;rm', 'abc def', 'a'.repeat(33)]) {
+    await assert.rejects(
+      () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', clipId: badId }),
+      /Invalid clipId/
+    );
+  }
+  // Reject invalid startMs/endMs windows
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', startMs: -10 }),
+    /cannot be negative/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', startMs: 300, endMs: 200 }),
+    /must be greater than startMs/
+  );
+
+  // Missing cached clip fails closed with clear error
+  clipExists = false;
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', clipId: 'deadbeef1234' }),
+    /not found on device/
+  );
+
+  // Valid cached-clip surgical zoom-in skips screenrecord & triggerAction, keeps clip on device
+  clipExists = true;
+  commands.length = 0;
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    mode: 'high_fps',
+    clipId: 'deadbeef1234',
+    startMs: 200,
+    endMs: 320,
+    intervalMs: 16,
+    crop: { x: 100, y: 100, width: 300, height: 200 },
+    triggerAction: { type: 'tap', x: 50, y: 50 },
+  });
+  assert.ok(res);
+  assert.equal(recordCalls, 0);
+  assert.deepEqual(invalidated, [], 'clipId reuse must not trigger input or invalidate settled freshness');
+  assert.equal(commands.some((c) => c.startsWith('input ')), false, 'triggerAction must be skipped on clipId reuse');
+  const sliceCmd = commands.find((c) => c.includes('devgen.DevGenSlice'));
+  assert.ok(sliceCmd);
+  assert.match(sliceCmd, /\/data\/local\/tmp\/devgen_clip_deadbeef1234\.mp4/);
+  assert.match(sliceCmd, /autoTrim=false maxPerSheet=9 intervalMs=16 startMs=200 endMs=320$/);
+  const cleanupCmd = commands.find((c) => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
+  assert.ok(cleanupCmd);
+  assert.doesNotMatch(cleanupCmd, /devgen_clip_/, 'Reused cached clip must not be deleted');
+
+  const sc = res.structuredContent as Record<string, unknown>;
+  assert.equal(sc.clipId, 'deadbeef1234');
+  assert.equal(sc.reusedClip, true);
+  assert.equal(sc.activeWindowStartMs, 200);
+  assert.equal(sc.activeWindowEndMs, 320);
+  const text = res.content.find((item) => item.type === 'text')?.text ?? '';
+  assert.match(text, /reused clipId=deadbeef1234/);
 });
 
 test('handleMotionTool invalidates settled freshness only for mutating calls and propagates AbortSignal', async () => {

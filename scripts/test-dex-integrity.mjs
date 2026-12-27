@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 20920);
-  assert.equal(slice.cleanRoom.sha256, '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486');
+  assert.equal(slice.cleanRoom.byteSize, 21444);
+  assert.equal(slice.cleanRoom.sha256, 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1487,5 +1487,9 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.match(javaCodeOnly, /refineCandidatesAndCrop/);
   assert.match(javaCodeOnly, /SHORT_ANIM_WINDOW_MS/);
   assert.match(javaCodeOnly, /MIN_CLUSTER_PIXELS/);
+  assert.match(javaCodeOnly, /explicitStartMs/);
+  assert.match(javaCodeOnly, /explicitEndMs/);
+  assert.match(javaCodeOnly, /hasExplicitWindow/);
+  assert.match(javaCodeOnly, /clampLong/);
   assert.doesNotMatch(javaCodeOnly, /printStackTrace|java\.net\.|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|VMRuntime|setHiddenApiExemptions/);
 });

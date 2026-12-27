@@ -90,7 +90,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'mode', 'durationMs', 'frameCount', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'triggerAction', 'triggerDelayMs', 'serial',
+    'mode', 'durationMs', 'frameCount', 'intervalMs', 'autoTrim', 'autoCrop', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -380,6 +380,18 @@ export class DevGenLiteMcpServer implements ServerContext {
                     width: { type: 'number' },
                     height: { type: 'number' },
                   },
+                },
+                clipId: {
+                  type: 'string',
+                  description: 'Cached high_fps clip ID to re-slice without recording.',
+                },
+                startMs: {
+                  type: 'number',
+                  description: 'high_fps window start in ms.',
+                },
+                endMs: {
+                  type: 'number',
+                  description: 'high_fps window end in ms.',
                 },
                 triggerAction: {
                   type: 'object',

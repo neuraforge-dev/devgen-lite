@@ -2,7 +2,7 @@ import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
 import type { MotionTriggerAction } from '../../types/vision.js';
-import { formatTriggerActionSummary } from '../../vision/slice-helper.js';
+import { formatTriggerActionSummary, validateClipId } from '../../vision/slice-helper.js';
 import { MOTION_SWIPE_DIRECTIONS } from '../../vision/motion-physics-engine.js';
 
 const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
@@ -74,11 +74,23 @@ export async function handleMotionTool(
       const intervalMs = args.intervalMs !== undefined ? parseNumeric(args.intervalMs, 'intervalMs') : undefined;
       const autoTrim = args.autoTrim !== undefined ? Boolean(args.autoTrim) : undefined;
       const autoCrop = args.autoCrop !== undefined ? Boolean(args.autoCrop) : undefined;
+      const clipId = args.clipId !== undefined ? validateClipId(args.clipId) : undefined;
+      const startMs = args.startMs !== undefined ? parseNumeric(args.startMs, 'startMs') : undefined;
+      const endMs = args.endMs !== undefined ? parseNumeric(args.endMs, 'endMs') : undefined;
+      if (startMs !== undefined && startMs < 0) {
+        throw new Error(`Parameter "startMs" cannot be negative (received ${startMs}).`);
+      }
+      if (endMs !== undefined && endMs < 0) {
+        throw new Error(`Parameter "endMs" cannot be negative (received ${endMs}).`);
+      }
+      if (startMs !== undefined && endMs !== undefined && endMs <= startMs) {
+        throw new Error(`Invalid time window: endMs (${endMs}) must be greater than startMs (${startMs}).`);
+      }
       const triggerAction = parseTriggerAction(args.triggerAction);
       const triggerDelayMs = args.triggerDelayMs !== undefined ? parseNumeric(args.triggerDelayMs, 'triggerDelayMs') : undefined;
       const serial = args.serial as string | undefined;
 
-      const targetSerialForInvalidation = triggerAction
+      const targetSerialForInvalidation = triggerAction && !clipId
         ? (serial ?? (ctx.bridge?.resolveActiveSerial ? await ctx.bridge.resolveActiveSerial(undefined).catch(() => undefined) : undefined))
         : undefined;
 
@@ -113,6 +125,9 @@ export async function handleMotionTool(
             ...(autoTrim !== undefined ? { autoTrim } : {}),
             ...(autoCrop !== undefined ? { autoCrop } : {}),
             crop,
+            ...(clipId !== undefined ? { clipId } : {}),
+            ...(startMs !== undefined ? { startMs } : {}),
+            ...(endMs !== undefined ? { endMs } : {}),
             triggerAction,
             triggerDelayMs,
             serial,
@@ -147,6 +162,8 @@ export async function handleMotionTool(
             ];
         const payload = {
           mode: sheet.mode,
+          ...(sheet.clipId !== undefined ? { clipId: sheet.clipId } : {}),
+          ...(sheet.reusedClip ? { reusedClip: true } : {}),
           recordingSize: sheet.recordingSize,
           videoDurationMs: sheet.videoDurationMs,
           frameCount: sheet.frameCount,
@@ -198,9 +215,12 @@ export async function handleMotionTool(
         const cropSummary = sheet.autoCropApplied && sheet.effectiveCrop
           ? ` | autoCrop ${sheet.effectiveCrop.width}x${sheet.effectiveCrop.height}@(${sheet.effectiveCrop.x},${sheet.effectiveCrop.y})`
           : '';
+        const clipSummary = sheet.clipId
+          ? ` | ${sheet.reusedClip ? 'reused ' : ''}clipId=${sheet.clipId}`
+          : '';
 
         const lines: string[] = [
-          `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${trimSummary}${cropSummary})`,
+          `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${trimSummary}${cropSummary}${clipSummary})`,
           ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
           ...(syncFallbackNotice ? [`ℹ️ ${syncFallbackNotice}`] : []),
           ...(duplicateTileNotice ? [`ℹ️ ${duplicateTileNotice}`] : []),

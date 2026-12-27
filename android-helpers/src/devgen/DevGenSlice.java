@@ -32,6 +32,8 @@ import java.io.RandomAccessFile;
  * - autoTrim=<true|false>: trim static lead-in/lead-out frames while keeping anchor frames.
  * - autoCrop=<true|false>: crop to moving-region bounding box when no explicit crop is supplied.
  * - maxPerSheet=<1..9>: maximum tiles per PNG contact sheet (default 9, 3x3).
+ * - startMs=<>=0>: explicit window start timestamp in ms, clamped to [0, videoDurationMs].
+ * - endMs=<>=0>: explicit window end timestamp in ms, clamped to [0, videoDurationMs].
  *
  * Constraints:
  * - frameCount: integer clamped to [2, 24] (default 6 if empty).
@@ -186,8 +188,8 @@ public final class DevGenSlice {
     }
 
     private static int run(String[] args) {
-        if (args == null || args.length < 3 || args.length > 9) {
-            emitError("INVALID_ARGS", "Expected 3 to 9 arguments: <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [crop|none] [key=value...]");
+        if (args == null || args.length < 3 || args.length > 11) {
+            emitError("INVALID_ARGS", "Expected 3 to 11 arguments: <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [crop|none] [key=value...]");
             return 2;
         }
 
@@ -205,6 +207,8 @@ public final class DevGenSlice {
         boolean autoTrim = false;
         boolean autoCrop = false;
         int maxPerSheet = DEFAULT_PER_SHEET;
+        long explicitStartMs = -1L;
+        long explicitEndMs = -1L;
 
         try {
             if (args[2] == null || args[2].length() == 0) {
@@ -239,6 +243,20 @@ public final class DevGenSlice {
                     autoCrop = parseBooleanStrict(val);
                 } else if ("maxPerSheet".equals(key)) {
                     maxPerSheet = clamp(Integer.parseInt(val), MIN_PER_SHEET, MAX_PER_SHEET);
+                } else if ("startMs".equals(key)) {
+                    long parsed = Long.parseLong(val);
+                    if (parsed < 0L) {
+                        emitError("INVALID_ARGS", "startMs must be non-negative");
+                        return 2;
+                    }
+                    explicitStartMs = parsed;
+                } else if ("endMs".equals(key)) {
+                    long parsed = Long.parseLong(val);
+                    if (parsed < 0L) {
+                        emitError("INVALID_ARGS", "endMs must be non-negative");
+                        return 2;
+                    }
+                    explicitEndMs = parsed;
                 } else {
                     emitError("INVALID_ARGS", "Unknown option key");
                     return 2;
@@ -280,12 +298,23 @@ public final class DevGenSlice {
 
             long windowStartMs = 0L;
             long windowEndMs = durationMs;
+            boolean hasExplicitWindow = false;
+            if (explicitStartMs >= 0L || explicitEndMs >= 0L) {
+                long ws = explicitStartMs >= 0L ? clampLong(explicitStartMs, 0L, durationMs) : 0L;
+                long we = explicitEndMs >= 0L ? clampLong(explicitEndMs, 0L, durationMs) : durationMs;
+                if (we > ws) {
+                    windowStartMs = ws;
+                    windowEndMs = we;
+                    hasExplicitWindow = true;
+                }
+            }
+            boolean effectiveAutoTrim = !hasExplicitWindow && autoTrim;
             boolean autoTrimApplied = false;
             boolean autoCropApplied = false;
             CropSpec effectiveCrop = cropSpec;
 
-            if (durationMs > 0L && (autoTrim || (autoCrop && cropSpec == null))) {
-                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, autoTrim, autoCrop && cropSpec == null);
+            if (!hasExplicitWindow && durationMs > 0L && (effectiveAutoTrim || (autoCrop && cropSpec == null))) {
+                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, effectiveAutoTrim, autoCrop && cropSpec == null);
                 windowStartMs = analysis.windowStartMs;
                 windowEndMs = analysis.windowEndMs;
                 autoTrimApplied = analysis.autoTrimApplied;
@@ -319,13 +348,13 @@ public final class DevGenSlice {
 
             int droppedDuplicates = 0;
             long[] requestedTimestamps = candidateTimestamps;
-            if (durationMs > 0L && (autoTrim || (autoCrop && cropSpec == null))) {
+            if (durationMs > 0L && (effectiveAutoTrim || (autoCrop && cropSpec == null))) {
                 CandidatePlan plan = refineCandidatesAndCrop(
                         retriever,
                         candidateTimestamps,
-                        autoTrim,
+                        effectiveAutoTrim,
                         autoCrop && cropSpec == null);
-                if (autoTrim && plan.timestamps.length >= 1) {
+                if (effectiveAutoTrim && plan.timestamps.length >= 1) {
                     requestedTimestamps = plan.timestamps;
                     droppedDuplicates = plan.droppedDuplicates;
                 }
@@ -1107,6 +1136,12 @@ public final class DevGenSlice {
     }
 
     private static int clamp(int value, int min, int max) {
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
+    }
+
+    private static long clampLong(long value, long min, long max) {
         if (value < min) return min;
         if (value > max) return max;
         return value;

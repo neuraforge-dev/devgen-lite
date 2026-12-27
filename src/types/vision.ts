@@ -256,6 +256,12 @@ export interface MotionReelOptions {
   autoCrop?: boolean;
   /** Optional crop region in physical screen pixels for 'high_fps' mode (scaled to recording dimensions before slicing) */
   crop?: MotionReelCrop;
+  /** Optional cached clip ID from a prior 'high_fps' capture to re-slice without re-recording */
+  clipId?: string;
+  /** Optional explicit window start in ms for 'high_fps' mode */
+  startMs?: number;
+  /** Optional explicit window end in ms for 'high_fps' mode */
+  endMs?: number;
   /** Optional synchronized input trigger fired after frame #0 (burst) or while screenrecord is active (high_fps) */
   triggerAction?: MotionTriggerAction;
   /** Optional delay in ms before firing triggerAction (burst: default 0 clamped 0..1000; high_fps: default 300 clamped 100..1000) */
@@ -306,6 +312,10 @@ export interface ContactSheetMetadata {
 
 export interface HighFpsMotionReelResult {
   mode: 'high_fps';
+  /** Cached on-device clip ID for subsequent surgical re-slicing */
+  clipId?: string;
+  /** True when sliced directly from an existing cached clipId without re-recording */
+  reusedClip?: boolean;
   /** Scaled recording resolution passed to screenrecord */
   recordingSize: { width: number; height: number };
   /** Video duration reported by MediaMetadataRetriever in ms */
