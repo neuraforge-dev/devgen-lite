@@ -404,7 +404,7 @@ export class UiNodeFinder {
       let extent: { width: number; height: number } | undefined;
       for (const match of xml.matchAll(/<node\b((?:[^"'>]|"[^"]*"|'[^']*')+?)\/?>/g)) {
         if (this.parseNodeAttributes(match[1]).pkg !== packageName) continue;
-        const bounds = match[1].match(/bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"/);
+        const bounds = match[1].match(/(?:^|\s)bounds=["']\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]["']/);
         if (!bounds) continue;
         const [left, top, right, bottom] = bounds.slice(1).map(Number);
         if (right <= left || bottom <= top || right <= 0 || bottom <= 0) continue;
@@ -412,14 +412,14 @@ export class UiNodeFinder {
       }
       return extent;
     }
-    const rootMatch = xml.match(/bounds="\[0,0\]\[(\d+),(\d+)\]"/);
+    const rootMatch = xml.match(/bounds=["']\[0,0\]\[(\d+),(\d+)\]["']/);
     if (rootMatch) {
       const width = parseInt(rootMatch[1], 10);
       const height = parseInt(rootMatch[2], 10);
       if (width > 0 && height > 0) return { width, height };
     }
     // Fallback for non-zero top-left offsets (e.g. status bar insets or split-screen windows)
-    const fallbackMatch = xml.match(/<hierarchy\b[^>]*>[\s\r\n]*<node\b[^>]*bounds="\[\d+,\d+\]\[(\d+),(\d+)\]"/i);
+    const fallbackMatch = xml.match(/<hierarchy\b[^>]*>[\s\r\n]*<node\b[^>]*bounds=["']\[\d+,\d+\]\[(\d+),(\d+)\]["']/i);
     if (fallbackMatch) {
       const width = parseInt(fallbackMatch[1], 10);
       const height = parseInt(fallbackMatch[2], 10);
@@ -446,8 +446,8 @@ export class UiNodeFinder {
     let checked = false;
     let password = false;
 
-    // Single linear pass over attribute="value" or attribute='value' pairs
-    const attrRegex = /\b([a-zA-Z-]+)=(?:"([^"]*)"|'([^']*)')/g;
+    // Single linear pass over attribute="value" or attribute='value' pairs (anchored so foo-text cannot match text)
+    const attrRegex = /(?:^|\s)([a-zA-Z-]+)=(?:"([^"]*)"|'([^']*)')/g;
     let m: RegExpExecArray | null;
     while ((m = attrRegex.exec(attrsStr)) !== null) {
       const name = m[1];
@@ -705,8 +705,19 @@ export class UiNodeFinder {
 
     if (scored.length === 0) return undefined;
 
-    // Stable sort by score descending
+    // Stable sort by score descending; throw on tied top score so callers never silently pick an arbitrary element.
     scored.sort((a, b) => b.score - a.score);
+    const topScore = scored[0].score;
+    const tiedTop = scored.filter((s) => s.score === topScore).map((s) => s.node);
+    if (tiedTop.length > 1) {
+      const details = tiedTop.slice(0, 5).map((node, i) => {
+        const idSuffix = node.resourceId ? ` [#${node.resourceId.split('/').pop()}]` : '';
+        const clsSuffix = node.className ? ` [${node.className.split('.').pop()}]` : '';
+        const label = node.text || node.desc || 'unlabeled';
+        return `${i + 1}) "${label}" at (${node.center.x}, ${node.center.y})${idSuffix}${clsSuffix}`;
+      }).join('; ');
+      throw new Error(`Ambiguous element selector: ${tiedTop.length} live elements tie at top score [${details}]. Provide additional selectors (resourceId, className) or explicit coordinates.`);
+    }
     return scored[0].node;
   }
 
@@ -767,6 +778,22 @@ export class UiNodeFinder {
     if (targetLabel) {
       const exact = candidates.filter(node => matchesLabel(node, true));
       if (exact.length > 0) candidates = exact;
+    }
+    if (candidates.length > 1 && targetText) {
+      const strippedText = stripTrailingEllipsis(targetText);
+      const exactText = candidates.filter(node => {
+        const value = normalizeForMatch(node.text);
+        return value === targetText || (strippedText.length > 0 && stripTrailingEllipsis(value) === strippedText);
+      });
+      if (exactText.length > 0) candidates = exactText;
+    }
+    if (candidates.length > 1 && targetDesc) {
+      const strippedDesc = stripTrailingEllipsis(targetDesc);
+      const exactDesc = candidates.filter(node => {
+        const value = normalizeForMatch(node.desc);
+        return value === targetDesc || (strippedDesc.length > 0 && stripTrailingEllipsis(value) === strippedDesc);
+      });
+      if (exactDesc.length > 0) candidates = exactDesc;
     }
     if (candidates.length > 1) {
       // 1. If explicitly clickable candidates exist, prefer them over passive labels
@@ -993,9 +1020,11 @@ export class UiNodeFinder {
    * Generates an actionable diagnostic hint when an element cannot be found on screen,
    * inspecting whether scrollable containers exist so AI agents know to scroll.
    */
-  static getDiagnosticHint(xml: string, preParsedNodes?: UiNodeMatch[]): string {
+  static getDiagnosticHint(xml: string, preParsedNodes?: UiNodeMatch[], packageName?: string): string {
     try {
-      const horizon = this.getScrollHorizon(xml, preParsedNodes);
+      const baseNodes = preParsedNodes ?? (packageName ? this.parseNodes(xml) : undefined);
+      const scopedNodes = packageName && baseNodes ? this.restrictToPackage(baseNodes, packageName) : baseNodes;
+      const horizon = this.getScrollHorizon(xml, scopedNodes);
       if (horizon.hasScrollableContent && horizon.containers.length > 0) {
         const c = horizon.containers[0];
         const dir = c.orientation === 'horizontal' ? 'left' : 'up';
@@ -1152,7 +1181,7 @@ export class UiNodeFinder {
       }
     }
 
-    const horizon = this.getScrollHorizon(xml, allNodes);
+    const horizon = this.getScrollHorizon(xml, nodes);
     const scrollAreas = horizon.containers.map((c) => ({
       orientation: c.orientation,
       bounds: `[${c.bounds.left},${c.bounds.top}][${c.bounds.right},${c.bounds.bottom}]`,
@@ -1223,7 +1252,7 @@ export class UiNodeFinder {
    * Identifies what appeared, what vanished, and whether interactive state changed,
    * with ZERO image tokens spent.
    */
-  static computeHierarchyDelta(beforeXml: string, afterXml: string): {
+  static computeHierarchyDelta(beforeXml: string, afterXml: string, packageName?: string): {
     hasChanged: boolean;
     addedClickables: string[];
     removedClickables: string[];
@@ -1232,8 +1261,8 @@ export class UiNodeFinder {
     addedInputs: string[];
     removedInputs: string[];
   } {
-    const before = this.getCompactInspection(beforeXml);
-    const after = this.getCompactInspection(afterXml);
+    const before = this.getCompactInspection(beforeXml, packageName);
+    const after = this.getCompactInspection(afterXml, packageName);
 
     const beforeClickLabels = new Set(before.clickables.map((c) => c.label));
     const afterClickLabels = new Set(after.clickables.map((c) => c.label));
@@ -1475,14 +1504,14 @@ export class UiNodeFinder {
   }
 
   /**
-   * Builds an intermediate nested hierarchy tree from uiautomator XML.
+   * Builds intermediate nested hierarchy trees from uiautomator XML (supports multiple sibling roots).
    */
-  private static buildHierarchyTree(xml: string): RawHierarchyNode | null {
-    if (!xml || xml.length === 0) return null;
+  private static buildHierarchyTree(xml: string): RawHierarchyNode[] {
+    if (!xml || xml.length === 0) return [];
 
     const tagRegex = /<node\b((?:[^"'>]|"[^"]*"|'[^']*')+?)(\/?>)|<\/node>/g;
     const stack: RawHierarchyNode[] = [];
-    let root: RawHierarchyNode | null = null;
+    const roots: RawHierarchyNode[] = [];
     let match: RegExpExecArray | null;
 
     while ((match = tagRegex.exec(xml)) !== null) {
@@ -1502,7 +1531,7 @@ export class UiNodeFinder {
       let right = 0;
       let bottom = 0;
 
-      const boundsMatch = attrsStr.match(/bounds="\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]"/);
+      const boundsMatch = attrsStr.match(/(?:^|\s)bounds=["']\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]["']/);
       if (boundsMatch) {
         left = parseInt(boundsMatch[1], 10);
         top = parseInt(boundsMatch[2], 10);
@@ -1513,6 +1542,7 @@ export class UiNodeFinder {
       const attrs = this.parseNodeAttributes(attrsStr);
 
       const rawNode: RawHierarchyNode = {
+        pkg: attrs.pkg,
         className: attrs.className,
         bounds: { left, top, right, bottom },
         text: attrs.text,
@@ -1528,12 +1558,10 @@ export class UiNodeFinder {
         children: [],
       };
 
-      if (!root) {
-        root = rawNode;
-      }
-
       if (stack.length > 0) {
         stack[stack.length - 1].children.push(rawNode);
+      } else {
+        roots.push(rawNode);
       }
 
       if (!isSelfClosing) {
@@ -1541,16 +1569,16 @@ export class UiNodeFinder {
       }
     }
 
-    return root;
+    return roots;
   }
 
   /**
    * Counts hierarchy structure: nodes, nesting depth, single-child layout wrappers and node roles.
    * Reports measured structure only; whether that structure performs well stays the caller's judgement.
    */
-  static computeTreeComplexity(xml: string): HierarchyComplexityMetrics {
-    const root = this.buildHierarchyTree(xml);
-    if (!root) {
+  static computeTreeComplexity(xml: string, packageName?: string): HierarchyComplexityMetrics {
+    const roots = this.buildHierarchyTree(xml);
+    if (roots.length === 0) {
       return {
         totalNodes: 0,
         maxDepth: 0,
@@ -1569,32 +1597,38 @@ export class UiNodeFinder {
     let textCount = 0;
 
     const countMetrics = (node: RawHierarchyNode, currentDepth: number) => {
-      totalNodes++;
-      if (currentDepth > maxDepth) {
-        maxDepth = currentDepth;
-      }
-      if (node.clickable) interactiveCount++;
-      if (node.password || node.className.includes('EditText')) inputCount++;
-      else if (node.text && node.text.trim()) textCount++;
+      const inScope = !packageName || !node.pkg || node.pkg === packageName;
+      const nextDepth = inScope ? currentDepth + 1 : currentDepth;
+      if (inScope) {
+        totalNodes++;
+        if (nextDepth > maxDepth) {
+          maxDepth = nextDepth;
+        }
+        if (node.clickable) interactiveCount++;
+        if (node.password || node.className.includes('EditText')) inputCount++;
+        else if (node.text && node.text.trim()) textCount++;
 
-      // Redundant containers: non-interactive layout containers with exactly 1 child and no text/desc
-      const isLayout = /(Layout|ViewGroup|Box|Column|Row|FrameLayout|RelativeLayout|LinearLayout)$/i.test(node.className);
-      if (
-        isLayout &&
-        node.children.length === 1 &&
-        !node.clickable &&
-        !node.scrollable &&
-        !node.text &&
-        !node.desc
-      ) {
-        redundantContainers++;
+        // Redundant containers: non-interactive layout containers with exactly 1 child and no text/desc
+        const isLayout = /(Layout|ViewGroup|Box|Column|Row|FrameLayout|RelativeLayout|LinearLayout)$/i.test(node.className);
+        if (
+          isLayout &&
+          node.children.length === 1 &&
+          !node.clickable &&
+          !node.scrollable &&
+          !node.text &&
+          !node.desc
+        ) {
+          redundantContainers++;
+        }
       }
 
       for (const child of node.children) {
-        countMetrics(child, currentDepth + 1);
+        countMetrics(child, nextDepth);
       }
     };
-    countMetrics(root, 1);
+    for (const root of roots) {
+      countMetrics(root, 0);
+    }
 
     return {
       totalNodes,
@@ -1624,6 +1658,7 @@ interface ParsedNodeAttributes {
 }
 
 interface RawHierarchyNode {
+  pkg: string;
   className: string;
   bounds: { left: number; top: number; right: number; bottom: number };
   text: string;

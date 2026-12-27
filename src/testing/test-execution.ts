@@ -4,7 +4,9 @@ import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
 import { TouchEngine } from '../touch/touch-engine.js';
-import type { AdbBridge } from '../device/adb-bridge.js';
+import { AdbBridge } from '../device/adb-bridge.js';
+import { InspectHelper } from '../touch/inspect-helper.js';
+import { createInspectionEvidence, formatInspectionEvidence } from '../mcp/handlers/inspection-evidence.js';
 import { handleTelemetryTool } from '../mcp/handlers/telemetry-handlers.js';
 import { TelemetryService } from '../device/telemetry-service.js';
 import { describeContactSettle, describePostObservation, settlePayloadFields } from '../mcp/handlers/handler-context.js';
@@ -860,4 +862,193 @@ test('settle payload fields expose the verdict without prose parsing', () => {
   assert.deepEqual(settlePayloadFields({ settleNote: '' }),
     { settleNote: undefined, settleEvidence: undefined },
     'A contact without settle evidence reports neither field');
+});
+
+test('formatInspectionEvidence appends [disabled], [checked], [selected] tags only for non-default clickables', () => {
+  const xml = `<hierarchy rotation="0">
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.Button" text="Normal" clickable="true" enabled="true" checked="false" selected="false" bounds="[10,10][200,80]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Submit" clickable="true" enabled="false" bounds="[10,90][200,160]"/>
+      <node package="${pkg}" class="android.widget.CheckBox" text="Agree" clickable="true" enabled="true" checked="true" bounds="[10,170][200,240]"/>
+      <node package="${pkg}" class="android.widget.TextView" text="Tab 1" clickable="true" enabled="true" selected="true" bounds="[10,250][200,320]"/>
+    </node>
+  </hierarchy>`;
+  const inspection = UiNodeFinder.getCompactInspection(xml, pkg);
+  const context: ScreenContext = {
+    xml, treePackage: pkg, foregroundPackage: pkg, foregroundActivity: 'Main', consistent: true,
+    dumpSource: 'devgen_inspect',
+  };
+  const evidence = createInspectionEvidence('state-dev', context, pkg, {
+    hierarchyDerived: { status: 'AVAILABLE', data: { inspection }, reason: null },
+    contactHistory: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+    sourceTextMatches: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+    keyboard: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+    icons: { status: 'NOT_REQUESTED', data: null, reason: 'none' },
+    layoutShift: { status: 'NOT_REQUESTED', data: null, reason: 'none' },
+  }, []);
+  const text = formatInspectionEvidence(evidence);
+  const lines = text.split('\n');
+  const normalLine = lines.find((l) => l.includes('"Normal"')) ?? '';
+  const disabledLine = lines.find((l) => l.includes('"Submit"')) ?? '';
+  const checkedLine = lines.find((l) => l.includes('"Agree"')) ?? '';
+  const selectedLine = lines.find((l) => l.includes('"Tab 1"')) ?? '';
+  assert.doesNotMatch(normalLine, /\[(disabled|checked|selected)\]/);
+  assert.match(disabledLine, /\[disabled\]/);
+  assert.match(checkedLine, /\[checked\]/);
+  assert.match(selectedLine, /\[selected\]/);
+  assert.doesNotMatch(text, /Hierarchy fallback:/);
+});
+
+test('dumpUiHierarchy reports dumpSource and fallbackReason on uiautomator fallback and omits notice for devgen_inspect', async () => {
+  const validXml = `<hierarchy rotation="0"><node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]"/></hierarchy>`;
+  const origDump = InspectHelper.dumpHierarchy;
+  try {
+    // 1. Primary DevGenInspect succeeds
+    InspectHelper.dumpHierarchy = async () => validXml;
+    const b1 = new AdbBridge();
+    let snap1: import('../types/device.js').HierarchySnapshot | undefined;
+    await b1.dumpUiHierarchy('dev-primary', { forceFresh: true, onSnapshot: (s) => { snap1 = s; } });
+    assert.equal(snap1?.dumpSource, 'devgen_inspect');
+    assert.equal(snap1?.fallbackReason, undefined);
+
+    // 2. Primary returns undefined -> falls back to uiautomator_compressed
+    InspectHelper.dumpHierarchy = async () => undefined;
+    const b2 = new AdbBridge();
+    b2.executeShell = async (_serial: string, cmd: string) => {
+      if (cmd.startsWith('uiautomator dump --compressed')) return validXml;
+      return '';
+    };
+    let snap2: import('../types/device.js').HierarchySnapshot | undefined;
+    await b2.dumpUiHierarchy('dev-fallback', { forceFresh: true, onSnapshot: (s) => { snap2 = s; } });
+    assert.equal(snap2?.dumpSource, 'uiautomator_compressed');
+    assert.match(snap2?.fallbackReason ?? '', /DevGenInspect/);
+
+    const fallbackEvidence = createInspectionEvidence('dev-fallback', {
+      xml: validXml, treePackage: pkg, foregroundPackage: pkg, foregroundActivity: 'Main', consistent: true,
+      dumpSource: snap2?.dumpSource, fallbackReason: snap2?.fallbackReason,
+    }, pkg, {
+      hierarchyDerived: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+      contactHistory: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+      sourceTextMatches: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+      keyboard: { status: 'UNAVAILABLE', data: null, reason: 'none' },
+      icons: { status: 'NOT_REQUESTED', data: null, reason: 'none' },
+      layoutShift: { status: 'NOT_REQUESTED', data: null, reason: 'none' },
+    }, []);
+    assert.equal(fallbackEvidence.hierarchy.dumpSource, 'uiautomator_compressed');
+    assert.match(fallbackEvidence.hierarchy.fallbackReason ?? '', /DevGenInspect/);
+    assert.match(formatInspectionEvidence(fallbackEvidence), /Hierarchy fallback: uiautomator_compressed \(DevGenInspect/);
+  } finally {
+    InspectHelper.dumpHierarchy = origDump;
+  }
+});
+
+test('scrollAreas, getDiagnosticHint, computeTreeComplexity, and computeHierarchyDelta scope to packageName', () => {
+  const xml = `<hierarchy rotation="0">
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.TextView" text="Hello" bounds="[10,10][200,80]"/>
+    </node>
+    <node package="com.other.overlay" class="android.widget.ScrollView" scrollable="true" bounds="[0,100][1080,900]">
+      <node package="com.other.overlay" class="android.widget.Button" text="Overlay Btn" clickable="true" bounds="[10,120][200,200]"/>
+    </node>
+  </hierarchy>`;
+  const afterXml = `<hierarchy rotation="0">
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.TextView" text="Hello" bounds="[10,10][200,80]"/>
+    </node>
+    <node package="com.other.overlay" class="android.widget.ScrollView" scrollable="true" bounds="[0,100][1080,900]">
+      <node package="com.other.overlay" class="android.widget.Button" text="Overlay Btn 2" clickable="true" bounds="[10,120][200,200]"/>
+    </node>
+  </hierarchy>`;
+
+  const scoped = UiNodeFinder.getCompactInspection(xml, pkg);
+  assert.equal(scoped.scrollAreas.length, 0);
+  assert.equal(UiNodeFinder.getCompactInspection(xml).scrollAreas.length, 1);
+
+  assert.equal(UiNodeFinder.getDiagnosticHint(xml, undefined, pkg), '');
+  assert.match(UiNodeFinder.getDiagnosticHint(xml), /scrollable container/);
+
+  const scopedComplexity = UiNodeFinder.computeTreeComplexity(xml, pkg);
+  const unscopedComplexity = UiNodeFinder.computeTreeComplexity(xml);
+  assert.equal(scopedComplexity.totalNodes, 2);
+  assert.ok(unscopedComplexity.totalNodes > scopedComplexity.totalNodes);
+
+  assert.equal(UiNodeFinder.computeHierarchyDelta(xml, afterXml, pkg).hasChanged, false);
+  assert.equal(UiNodeFinder.computeHierarchyDelta(xml, afterXml).hasChanged, true);
+});
+
+test('getKeyboardState marks probe failure explicitly instead of claiming verified closed', async () => {
+  const b = new AdbBridge();
+  b.getResolution = async () => ({ width: 1080, height: 2400 });
+  b.executeShell = async () => { throw new Error('adb disconnected'); };
+
+  const softResult = await b.getKeyboardState('kb-fail');
+  assert.equal(softResult.probeSucceeded, false);
+  assert.equal(softResult.keyboardVisible, undefined);
+  assert.equal(softResult.occludedY, null);
+  assert.match(softResult.probeError ?? '', /adb disconnected/);
+
+  await assert.rejects(
+    () => b.getKeyboardState('kb-fail', undefined, true),
+    /adb disconnected/
+  );
+});
+
+test('UiNodeFinder hardens attribute anchoring, single-quoted bounds, exact targetText/targetDesc, and findElement tie errors', () => {
+  const xml = `<hierarchy rotation='0'>
+    <node package='${pkg}' class='android.widget.FrameLayout' bounds='[0,0][1080,2400]'>
+      <node package='${pkg}' class='android.widget.Button' text='Save' foo-text='FAKE' content-desc='Save Action' clickable='true' bounds='[10,10][200,80]'/>
+      <node package='${pkg}' class='android.widget.Button' text='Save Draft' content-desc='Save Action Draft' clickable='true' bounds='[10,90][200,160]'/>
+      <node package='${pkg}' class='android.widget.TextView' foo-text='ONLY_PREFIX' bounds='[10,170][200,220]'/>
+    </node>
+  </hierarchy>`;
+
+  assert.deepEqual(UiNodeFinder.parseDisplayDimensions(xml), { width: 1080, height: 2400 });
+  assert.equal(UiNodeFinder.computeTreeComplexity(xml, pkg).totalNodes, 4);
+
+  const nodes = UiNodeFinder.parseNodes(xml, pkg);
+  assert.equal(nodes[1].text, 'Save');
+  assert.equal(nodes[3].text, '');
+
+  // resolveTapTarget prefers exact targetText and targetDesc over substring matches
+  const exactByText = UiNodeFinder.resolveTapTarget(xml, { packageName: pkg, text: 'Save' });
+  assert.equal(exactByText?.text, 'Save');
+  const exactByDesc = UiNodeFinder.resolveTapTarget(xml, { packageName: pkg, desc: 'Save Action' });
+  assert.equal(exactByDesc?.desc, 'Save Action');
+
+  // findElement throws on tied top score instead of silently choosing the first node
+  const tiedXml = `<hierarchy rotation="0">
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.Button" text="Retry" clickable="true" bounds="[10,10][200,80]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Retry" clickable="true" bounds="[10,90][200,160]"/>
+    </node>
+  </hierarchy>`;
+  assert.throws(
+    () => UiNodeFinder.findElement(tiedXml, { text: 'Retry' }, pkg),
+    /Ambiguous element selector: 2 live elements tie at top score/
+  );
+});
+
+test('devgen_lite_inspect_screen does not push duplicate count-only headers into reportSections', async () => {
+  const xml = `<hierarchy rotation="0">
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.Button" text="Go" clickable="true" bounds="[10,10][200,80]"/>
+    </node>
+  </hierarchy>`;
+  const ctx = {
+    resolveTargetPackage: () => pkg,
+    getSettledFreshness: () => undefined,
+    bridge: {
+      resolveActiveSerial: async () => 'dedup-sections-dev',
+      getKeyboardState: async () => ({ isKeyboardOpen: false, keyboardVisible: false, keyboardHeight: 0, occludedY: 2400, probeSucceeded: true }),
+      readScreenContext: async () => ({
+        xml, treePackage: pkg, foregroundPackage: pkg, foregroundActivity: 'Main', consistent: true, dumpSource: 'devgen_inspect',
+      }),
+    },
+  } as unknown as ServerContext;
+  const result = await handleVisionTool(ctx, 'devgen_lite_inspect_screen', {});
+  const sections = (result?.structuredContent as { reportSections: string[] }).reportSections;
+  assert.ok(!sections.some((s) => s.startsWith('📱 Active App:')));
+  assert.ok(!sections.some((s) => s.startsWith('🔘 Clickable Elements')));
+  assert.ok(!sections.some((s) => s.startsWith('📝 Editable Inputs')));
+  assert.ok(!sections.some((s) => s.startsWith('📄 Visible Text')));
 });

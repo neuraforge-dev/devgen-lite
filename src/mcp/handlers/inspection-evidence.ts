@@ -21,6 +21,8 @@ const hierarchySchema = {
     settling: { enum: ['SETTLED', 'STILL_SETTLING', 'NOT_MEASURED'] },
     settleEvidence: { enum: ['BASELINE_MATCHED_IMMEDIATELY', 'CONSECUTIVE_DUMPS_AGREED', 'SINGLE_CHANGE_AFTER_400MS', 'BUDGET_EXHAUSTED'] },
     readProvenance: { enum: ['LIVE_READ', 'REUSED_SETTLED_READ'] },
+    dumpSource: { enum: ['devgen_inspect', 'uiautomator_compressed', 'uiautomator'] },
+    fallbackReason: { type: 'string' },
   },
 };
 
@@ -88,6 +90,10 @@ export function createInspectionEvidence(
       // A bridge read that does not declare reuse is a fresh dump, so absence is reported as LIVE_READ instead of undefined.
       readProvenance: context.readProvenance === 'REUSED_SETTLED_READ' ? 'REUSED_SETTLED_READ' : 'LIVE_READ',
       settleEvidence: context.settleEvidence,
+      ...(context.dumpSource ? { dumpSource: context.dumpSource } : {}),
+      ...(context.dumpSource && context.dumpSource !== 'devgen_inspect' && context.fallbackReason
+        ? { fallbackReason: context.fallbackReason }
+        : {}),
     },
     boundaries: [
       'Observation boundary: HOST_READ_COMPLETED is host hierarchy-read completion, not device render time. Defect, compliance and intended user outcome: NOT_VERIFIED.',
@@ -111,6 +117,11 @@ export function formatInspectionEvidence(evidence: ReturnType<typeof createInspe
     parts.push(evidence.boundaries.map((b) => `> 🛡️ ${b}`).join('\n>\n'));
   }
 
+  if (evidence.hierarchy.dumpSource && evidence.hierarchy.dumpSource !== 'devgen_inspect') {
+    const reason = evidence.hierarchy.fallbackReason ? ` (${evidence.hierarchy.fallbackReason})` : '';
+    parts.push(`ℹ️ Hierarchy fallback: ${evidence.hierarchy.dumpSource}${reason}`);
+  }
+
   // 3. HierarchyDerived Clickables, Inputs & Texts
   const hierarchyDerived = evidence.measurements.hierarchyDerived;
   if (hierarchyDerived.status === 'AVAILABLE' && hierarchyDerived.data) {
@@ -121,6 +132,9 @@ export function formatInspectionEvidence(evidence: ReturnType<typeof createInspe
           center: { x: number; y: number };
           bounds?: { left: number; top: number; right: number; bottom: number };
           resourceIdSuffix?: string;
+          enabled?: boolean;
+          selected?: boolean;
+          checked?: boolean;
         }>;
         totalClickables?: number;
         inputs?: Array<{
@@ -144,7 +158,12 @@ export function formatInspectionEvidence(evidence: ReturnType<typeof createInspe
         for (const c of insp.clickables) {
           const res = c.resourceIdSuffix ? ` [${c.resourceIdSuffix}]` : '';
           const b = c.bounds ? ` [${c.bounds.left},${c.bounds.top},${c.bounds.right},${c.bounds.bottom}]` : '';
-          clickLines.push(`- "${c.label}" @ (${c.center.x}, ${c.center.y})${res}${b}`);
+          const stateTags = [
+            c.enabled === false ? ' [disabled]' : '',
+            c.checked === true ? ' [checked]' : '',
+            c.selected === true ? ' [selected]' : '',
+          ].join('');
+          clickLines.push(`- "${c.label}" @ (${c.center.x}, ${c.center.y})${res}${b}${stateTags}`);
         }
         parts.push(clickLines.join('\n'));
       }

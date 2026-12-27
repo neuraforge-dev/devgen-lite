@@ -1,8 +1,14 @@
+export type HierarchyDumpSource = 'devgen_inspect' | 'uiautomator_compressed' | 'uiautomator';
+
 /** A completed hierarchy observation scoped to one device and capture completion time. */
 export interface HierarchySnapshot {
   serial: string;
   xml: string;
   timestamp: number;
+  /** Which capture path produced the XML. */
+  dumpSource?: HierarchyDumpSource;
+  /** Populated only when the primary DevGenInspect path did not produce the XML. */
+  fallbackReason?: string;
   /**
    * True when password/editable/focused input attributes (and, for TouchEngine verification snapshots,
    * exact matches of the injected payload in `text`/`content-desc`) have been replaced with redaction
@@ -49,12 +55,16 @@ export interface KeyboardDismissResult {
 /** Live soft-keyboard (IME) state, as measured on the device rather than assumed. */
 export interface KeyboardState {
   isKeyboardOpen: boolean;
-  /** Alias of `isKeyboardOpen` exposed for explicit, non-blocking keyboard visibility checks. */
-  keyboardVisible: boolean;
+  /** Alias of `isKeyboardOpen` exposed for explicit, non-blocking keyboard visibility checks; undefined when the probe failed. */
+  keyboardVisible?: boolean;
   /** Visible IME height in pixels; 0 when the keyboard is closed or its height was not reported */
   keyboardHeight: number;
-  /** Derived IME boundary; null when display height or open-keyboard height is unavailable. Equals known display height when closed. */
+  /** Derived IME boundary; null when display height, open-keyboard height, or probe evidence is unavailable. Equals known display height when closed. */
   occludedY: number | null;
+  /** False when the underlying dumpsys probe failed and keyboard visibility could not be verified. */
+  probeSucceeded?: boolean;
+  /** Failure reason recorded when probeSucceeded is false. */
+  probeError?: string;
   imePackage?: string;
   /**
    * Package owning the focused window, read from the same `dumpsys window` probe as the IME height: the
@@ -119,5 +129,9 @@ export interface ScreenContext {
    * caller, never read from the device, so a reused tree is never presented as a fresh observation.
    */
   readProvenance?: 'LIVE_READ' | 'REUSED_SETTLED_READ';
+  /** Which capture path produced `xml` (absent for legacy/mocked contexts). */
+  dumpSource?: HierarchyDumpSource;
+  /** Populated only when the primary DevGenInspect path did not produce `xml`. */
+  fallbackReason?: string;
 }
 

@@ -56,7 +56,7 @@ Read `Action Dispatch`, `Post-action Observation` and `Intended User Outcome` se
 5. **Coordinate-First Chaining:** When the next target appears in `Next Screen Elements`, dispatch by its observed `x`/`y` instead of re-targeting the label: a coordinate contact needs only a plain change baseline, while a label contact may pay a settled baseline read first.
 6. **One Settle Decision Per Step:** `settle: false` hides the settle verdict, the post-action observation and `Next Screen Elements`, while the health probe still reports drift and crash through `driftAlert`. Use it only when the next action is already known and no transition evidence is needed.
 7. **Call Budget:** aim for at most one contact per user-visible step, plus a single terminal verification. In one measured five-call flow, roughly three quarters of the wall clock was spent outside the bridge, so an avoided repeat call saves an agent round-trip rather than device time alone.
-8. **Input-First Form Entry:** a disabled control stays in the visible text list while being absent from the clickable list, so a blank form legitimately reports no submit target; when a form input is present in the returned elements, deliver the text first and read the activated controls from that response instead of hunting for the submit button beforehand.
+8. **Input-First Form Entry:** disabled controls with `clickable="true"` still appear in `clickables` with `enabled: false` (tagged `[disabled]` in text output), while non-clickable disabled controls stay in `texts`; when a form input is present in the returned elements, deliver the text first and re-check the target control's enabled state from that response before attempting submission.
 
 ### Evidence Ledger and Self-Check
 
