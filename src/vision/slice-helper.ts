@@ -5,15 +5,17 @@ import { DexDeployer, DexDeploymentError } from '../touch/dex-deployer.js';
 import { CLEAN_ROOM_SLICE_DEX_BASE64 } from '../touch/clean-room-slice-dex.js';
 import type {
   ContactSheetFrameMetadata,
+  ContactSheetMetadata,
   HighFpsMotionReelResult,
   MotionReelCrop,
   MotionTriggerAction,
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6';
+const SLICE_DEX_SHA256 = 'fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
-const SLICE_BIT_RATE = 4_000_000;
+const SLICE_BIT_RATE = 10_000_000;
+const MAX_RECORDING_LONG_EDGE = 1920;
 const MIN_RECORDING_DIM = 160;
 
 const DEFAULT_HIGH_FPS_DURATION_MS = 1000;
@@ -21,10 +23,13 @@ const MIN_HIGH_FPS_DURATION_MS = 1000;
 const MAX_HIGH_FPS_DURATION_MS = 5000;
 const DEFAULT_HIGH_FPS_FRAME_COUNT = 6;
 const MIN_HIGH_FPS_FRAME_COUNT = 2;
-const MAX_HIGH_FPS_FRAME_COUNT = 12;
-const DEFAULT_TILE_MAX_DIM = 360;
+const MAX_HIGH_FPS_FRAME_COUNT = 24;
+const DEFAULT_TILE_MAX_DIM = 480;
 const MIN_TILE_MAX_DIM = 120;
 const MAX_TILE_MAX_DIM = 720;
+const MIN_INTERVAL_MS = 33;
+const MAX_INTERVAL_MS = 500;
+const MAX_TILES_PER_SHEET = 9;
 const DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS = 300;
 const MIN_HIGH_FPS_TRIGGER_DELAY_MS = 100;
 const MAX_TRIGGER_DELAY_MS = 1000;
@@ -108,17 +113,19 @@ export function resolveSliceDisplaySize(
 }
 
 /**
- * Computes safe multiple-of-16 recording dimensions roughly half of physical WxH
- * (each rounded down to a multiple of 16, minimum 160).
+ * Computes safe multiple-of-16 recording dimensions capping the long edge at 1920px
+ * while preserving aspect ratio (each rounded down to a multiple of 16, minimum 160).
  */
 export function computeRecordingSize(
   physicalWidth: number,
   physicalHeight: number
 ): { width: number; height: number } {
-  const roundDown16 = (dim: number) => Math.max(MIN_RECORDING_DIM, Math.floor(dim / 2 / 16) * 16);
+  const roundDown16 = (dim: number) => Math.max(MIN_RECORDING_DIM, Math.floor(dim / 16) * 16);
+  const longEdge = Math.max(physicalWidth, physicalHeight);
+  const scale = longEdge > MAX_RECORDING_LONG_EDGE ? MAX_RECORDING_LONG_EDGE / longEdge : 1;
   return {
-    width: roundDown16(physicalWidth),
-    height: roundDown16(physicalHeight),
+    width: roundDown16(physicalWidth * scale),
+    height: roundDown16(physicalHeight * scale),
   };
 }
 
@@ -140,18 +147,37 @@ export function scaleCropToRecordingSize(
   return { x, y, width, height };
 }
 
+interface RawSliceSheet {
+  index: number;
+  path: string;
+  gridCols: number;
+  gridRows: number;
+  sheetWidth: number;
+  sheetHeight: number;
+  frameStart: number;
+  frameCount: number;
+}
+
 interface RawSliceOutput {
   status: string;
   videoDurationMs: number;
   frameCount: number;
+  sheetCount?: number;
   gridCols: number;
   gridRows: number;
   sheetWidth: number;
   sheetHeight: number;
   tileWidth: number;
   tileHeight: number;
+  effectiveIntervalMs?: number;
+  activeWindowStartMs?: number;
+  activeWindowEndMs?: number;
+  autoTrimApplied?: boolean;
+  autoCropApplied?: boolean;
+  effectiveCrop?: MotionReelCrop;
   syncFallbackCount: number;
   duplicateFrameCount: number;
+  sheets?: RawSliceSheet[];
   frames: ContactSheetFrameMetadata[];
   code?: string;
   message?: string;
@@ -292,6 +318,9 @@ export interface SliceCaptureOptions {
   durationMs?: number;
   frameCount?: number;
   tileMaxDim?: number;
+  intervalMs?: number;
+  autoTrim?: boolean;
+  autoCrop?: boolean;
   crop?: MotionReelCrop;
   triggerAction?: MotionTriggerAction;
   triggerDelayMs?: number;
@@ -339,6 +368,12 @@ export class SliceHelper {
       options.tileMaxDim !== undefined && Number.isFinite(options.tileMaxDim)
         ? Math.max(MIN_TILE_MAX_DIM, Math.min(Math.round(options.tileMaxDim), MAX_TILE_MAX_DIM))
         : DEFAULT_TILE_MAX_DIM;
+    const intervalMs =
+      options.intervalMs !== undefined && Number.isFinite(options.intervalMs)
+        ? Math.max(MIN_INTERVAL_MS, Math.min(Math.round(options.intervalMs), MAX_INTERVAL_MS))
+        : undefined;
+    const autoTrim = options.autoTrim ?? true;
+    const autoCrop = options.autoCrop ?? false;
 
     const displayOut = await bridge
       .executeShell(serial, "dumpsys window displays | grep -E 'cur=[0-9]+x[0-9]+'", 4000, false, signal)
@@ -372,10 +407,12 @@ export class SliceHelper {
 
     const runId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const mp4Path = `/data/local/tmp/devgen_reel_${runId}.mp4`;
-    const pngPath = `/data/local/tmp/devgen_reel_${runId}.png`;
+    const pngPrefix = `/data/local/tmp/devgen_reel_${runId}`;
+    const pngPath = `${pngPrefix}.png`;
     const pidPath = `/data/local/tmp/devgen_reel_${runId}.pid`;
     let recordHandle: { promise: Promise<string>; terminate: () => void } | undefined;
     let triggerResult: MotionTriggerResult | undefined;
+    const remoteSheetPaths: string[] = [];
 
     try {
       const recordCmd =
@@ -420,12 +457,22 @@ export class SliceHelper {
       }
 
       const cropArg = scaledCrop
-        ? ` ${scaledCrop.x},${scaledCrop.y},${scaledCrop.width},${scaledCrop.height}`
-        : '';
-      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim}${cropArg}`;
+        ? `${scaledCrop.x},${scaledCrop.y},${scaledCrop.width},${scaledCrop.height}`
+        : 'none';
+      const extraArgs: string[] = [
+        `autoTrim=${autoTrim ? 'true' : 'false'}`,
+        `maxPerSheet=${MAX_TILES_PER_SHEET}`,
+      ];
+      if (intervalMs !== undefined) {
+        extraArgs.push(`intervalMs=${intervalMs}`);
+      }
+      if (autoCrop && !scaledCrop) {
+        extraArgs.push('autoCrop=true');
+      }
+      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim} ${cropArg} ${extraArgs.join(' ')}`;
       let sliceStdout: string;
       try {
-        sliceStdout = await bridge.executeShell(serial, sliceCmd, 30_000, false, signal);
+        sliceStdout = await bridge.executeShell(serial, sliceCmd, 45_000, false, signal);
       } catch (err: unknown) {
         if (signal?.aborted) {
           throw createAbortError('High-FPS motion reel aborted');
@@ -435,18 +482,53 @@ export class SliceHelper {
       }
 
       const meta = parseSliceOutput(sliceStdout);
-      const pngBuffer = await bridge.readBinaryStream(
-        serial,
-        ['exec-out', 'cat', pngPath],
-        15_000,
-        signal ? { signal } : undefined
-      );
-      if (!hasValidPngSignature(pngBuffer)) {
-        throw new Error(`DevGenSlice output PNG failed 8-byte PNG signature validation (${pngBuffer.length} bytes).`);
+      const rawSheets: RawSliceSheet[] = Array.isArray(meta.sheets) && meta.sheets.length > 0
+        ? meta.sheets
+        : [
+            {
+              index: 0,
+              path: pngPath,
+              gridCols: meta.gridCols,
+              gridRows: meta.gridRows,
+              sheetWidth: meta.sheetWidth,
+              sheetHeight: meta.sheetHeight,
+              frameStart: 0,
+              frameCount: meta.frameCount,
+            },
+          ];
+
+      const sheets: ContactSheetMetadata[] = [];
+      let totalByteLength = 0;
+      for (const s of rawSheets) {
+        if (typeof s.path === 'string' && s.path.length > 0) {
+          remoteSheetPaths.push(s.path);
+        }
+        const sheetBuffer = await bridge.readBinaryStream(
+          serial,
+          ['exec-out', 'cat', s.path],
+          15_000,
+          signal ? { signal } : undefined
+        );
+        if (!hasValidPngSignature(sheetBuffer)) {
+          throw new Error(`DevGenSlice output PNG (sheet #${s.index}) failed 8-byte PNG signature validation (${sheetBuffer.length} bytes).`);
+        }
+        totalByteLength += sheetBuffer.length;
+        sheets.push({
+          index: s.index,
+          gridCols: s.gridCols,
+          gridRows: s.gridRows,
+          sheetWidth: s.sheetWidth,
+          sheetHeight: s.sheetHeight,
+          frameStart: s.frameStart,
+          frameCount: s.frameCount,
+          byteLength: sheetBuffer.length,
+          base64: sheetBuffer.toString('base64'),
+        });
       }
 
       const frames: ContactSheetFrameMetadata[] = meta.frames.map((frame) => ({
         index: frame.index,
+        ...(frame.sheetIndex !== undefined ? { sheetIndex: frame.sheetIndex } : {}),
         row: frame.row,
         col: frame.col,
         requestedMs: frame.requestedMs,
@@ -459,23 +541,31 @@ export class SliceHelper {
         ? 'screenrecord reported 0ms video duration (typically seen when the screen stayed static during capture); all tiles may reflect the same frame at 0ms.'
         : undefined;
 
+      const firstSheet = sheets[0];
       return {
         mode: 'high_fps',
         recordingSize,
         videoDurationMs: meta.videoDurationMs,
         frameCount: meta.frameCount,
-        emittedImageCount: 1,
-        gridCols: meta.gridCols,
-        gridRows: meta.gridRows,
-        sheetWidth: meta.sheetWidth,
-        sheetHeight: meta.sheetHeight,
+        emittedImageCount: sheets.length,
+        ...(meta.effectiveIntervalMs !== undefined ? { effectiveIntervalMs: meta.effectiveIntervalMs } : {}),
+        ...(meta.activeWindowStartMs !== undefined ? { activeWindowStartMs: meta.activeWindowStartMs } : {}),
+        ...(meta.activeWindowEndMs !== undefined ? { activeWindowEndMs: meta.activeWindowEndMs } : {}),
+        ...(meta.autoTrimApplied !== undefined ? { autoTrimApplied: meta.autoTrimApplied } : {}),
+        ...(meta.autoCropApplied !== undefined ? { autoCropApplied: meta.autoCropApplied } : {}),
+        ...(meta.effectiveCrop ? { effectiveCrop: meta.effectiveCrop } : {}),
+        gridCols: firstSheet.gridCols,
+        gridRows: firstSheet.gridRows,
+        sheetWidth: firstSheet.sheetWidth,
+        sheetHeight: firstSheet.sheetHeight,
         tileWidth: meta.tileWidth,
         tileHeight: meta.tileHeight,
         syncFallbackCount: meta.syncFallbackCount,
         duplicateFrameCount: meta.duplicateFrameCount,
-        byteLength: pngBuffer.length,
+        byteLength: totalByteLength,
         totalDurationMs: Date.now() - start,
-        base64: pngBuffer.toString('base64'),
+        base64: firstSheet.base64,
+        sheets,
         frames,
         ...(zeroDurationNotice ? { zeroDurationNotice } : {}),
         ...(triggerResult ? { triggerResult } : {}),
@@ -499,7 +589,8 @@ export class SliceHelper {
         ]);
         recordHandle.terminate();
       }
-      await bridge.executeShell(serial, `rm -f ${mp4Path} ${pngPath} ${pidPath}`, 4000).catch(() => '');
+      const cleanupTargets = Array.from(new Set([mp4Path, pngPath, pidPath, ...remoteSheetPaths])).join(' ');
+      await bridge.executeShell(serial, `rm -f ${cleanupTargets} ${pngPrefix}_*.png`, 4000).catch(() => '');
     }
   }
 }
