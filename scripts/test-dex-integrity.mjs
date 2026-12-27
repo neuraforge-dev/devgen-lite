@@ -640,6 +640,40 @@ test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, select
       allowlistEmpty: false,
       allowlistCount: 1,
     });
+
+    // Enforce API 34 SDK check strictly before activeDeployer.ensureDeployed when required
+    const sdkSpec = { ...spec, requireSdkCheckBeforeDeploy: true };
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), sdkSpec),
+      /CLEAN_ROOM_SUPPORTED_SDK_LEVELS/
+    );
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n` +
+      `await activeDeployer.ensureDeployed(bridge, serial);\n` +
+      `CLEAN_ROOM_SUPPORTED_SDK_LEVELS; await bridge.getSdkVersion(serial);\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), sdkSpec),
+      /strictly before activeDeployer\.ensureDeployed/
+    );
+    fs.writeFileSync(
+      wrapperFile,
+      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
+      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
+      `new DexDeployer({ requireSha256: true });\n` +
+      `if (CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(await bridge.getSdkVersion(serial))) {}\n` +
+      `await activeDeployer.ensureDeployed(bridge, serial);\n`,
+      'utf8'
+    );
+    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), sdkSpec), {
+      activeTarget: 'cleanRoom',
+      allowlistEmpty: false,
+      allowlistCount: 1,
+    });
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

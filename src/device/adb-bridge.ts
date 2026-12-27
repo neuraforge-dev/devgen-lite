@@ -15,48 +15,32 @@ import type {
 } from '../types/device.js';
 import { ClipboardHelper } from '../touch/clipboard-helper.js';
 import { PinchHelper } from '../touch/pinch-helper.js';
+import { DexDeploymentError } from '../touch/dex-deployer.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
+import { extractCompleteHierarchyXml } from '../touch/ui-node-finder.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
+import {
+  SHELL_V2_UNAVAILABLE_MESSAGE,
+  CLEAN_ROOM_SUPPORTED_SDK_LEVELS,
+  UNSUPPORTED_SDK_LEVEL_MESSAGE,
+  createAbortError,
+  isAbortError,
+  sleepAbortable,
+} from './runtime-constants.js';
+
+export {
+  SHELL_V2_UNAVAILABLE_MESSAGE,
+  CLEAN_ROOM_SUPPORTED_SDK_LEVELS,
+  UNSUPPORTED_SDK_LEVEL_MESSAGE,
+  createAbortError,
+  isAbortError,
+  sleepAbortable,
+};
 
 const execFileAsync = promisify(execFile);
 
 /** Time budget for a settled screen read. Calibrated for fast UI settling. */
 const SCREEN_SETTLE_BUDGET_MS = 1200;
-
-/** Creates a standard AbortError so callers can distinguish cancellation from transport errors. */
-export function createAbortError(message = 'Operation aborted'): Error {
-  const err = new Error(message);
-  err.name = 'AbortError';
-  (err as NodeJS.ErrnoException).code = 'ABORT_ERR';
-  return err;
-}
-
-/** Returns true when an error represents explicit AbortSignal cancellation. */
-export function isAbortError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  return err.name === 'AbortError' || (err as NodeJS.ErrnoException).code === 'ABORT_ERR';
-}
-
-/** Sleeps for `ms` unless aborted via `signal`, clearing the timer immediately on cancellation. */
-export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(createAbortError('Sleep aborted'));
-  }
-  if (ms <= 0) {
-    return Promise.resolve();
-  }
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(createAbortError('Sleep aborted'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
 
 
 /**
@@ -256,17 +240,6 @@ function resolveDefaultAdbPath(customPath?: string): string {
 
   return 'adb';
 }
-
-/** Sanitized error message thrown when a target device lacks ADB `shell_v2` capability. */
-export const SHELL_V2_UNAVAILABLE_MESSAGE =
-  'ADB device does not support shell_v2; stdin transport failed closed.';
-
-/** Approved Android SDK API levels eligible for initial clean-room `DevGenClip` promotion. */
-export const CLEAN_ROOM_SUPPORTED_SDK_LEVELS: readonly number[] = Object.freeze([34]);
-
-/** Sanitized error message thrown when a device's Android API level is outside the approved clean-room support boundary. */
-export const UNSUPPORTED_SDK_LEVEL_MESSAGE =
-  'Clean-room clipboard helper requires Android 14 (API 34); unsupported or unknown device API level failed closed.';
 
 /** Raw separated streams and remote exit status from a `shell,v2` stdin invocation. */
 export interface ShellExecutionResult {
@@ -1075,20 +1048,26 @@ export class AdbBridge {
       options?.onSnapshot?.({ serial, xml, timestamp });
     };
 
-    // 0. Primary Fast Path: in-memory DEX inspection (sub-200ms direct stdout, zero disk flash overhead)
+    // 0. Primary Fast Path: in-memory DEX inspection (direct stdout, zero disk flash overhead)
     try {
       ensureActive();
       const fastXml = await InspectHelper.dumpHierarchy(this, serial, { signal, deadlineAt });
       ensureActive();
-      if (fastXml && fastXml.includes('<hierarchy')) {
-        rememberSnapshot(fastXml);
-        return fastXml;
+      if (fastXml) {
+        const completeFastXml = extractCompleteHierarchyXml(fastXml);
+        if (completeFastXml !== undefined) {
+          rememberSnapshot(completeFastXml);
+          return completeFastXml;
+        }
       }
     } catch (err) {
       if (signal?.aborted || isAbortError(err) || isExpired()) {
         throw isAbortError(err) ? err : createAbortError('UI hierarchy dump deadline exceeded');
       }
-      // Fall through to standard uiautomator dump on any DEX execution or reflection anomaly
+      if (err instanceof DexDeploymentError) {
+        throw err;
+      }
+      // Fall through to standard uiautomator dump on ordinary DEX execution or reflection anomalies
     }
 
     ensureActive();
@@ -1113,10 +1092,12 @@ export class AdbBridge {
           signal
         );
         ensureActive();
-        if (res && res.includes('<hierarchy')) {
-          const finalXml = res.slice(res.indexOf('<hierarchy')).trim();
-          rememberSnapshot(finalXml);
-          return finalXml;
+        if (res) {
+          const finalXml = extractCompleteHierarchyXml(res);
+          if (finalXml !== undefined) {
+            rememberSnapshot(finalXml);
+            return finalXml;
+          }
         }
       } catch (err) {
         if (signal?.aborted || isAbortError(err) || isExpired()) {
@@ -1142,16 +1123,14 @@ export class AdbBridge {
         signal
       );
       ensureActive();
-      if (res && res.includes('<hierarchy')) {
-        const finalXml = res.slice(res.indexOf('<hierarchy')).trim();
-        rememberSnapshot(finalXml);
-        return finalXml;
+      if (res) {
+        const finalXml = extractCompleteHierarchyXml(res);
+        if (finalXml !== undefined) {
+          rememberSnapshot(finalXml);
+          return finalXml;
+        }
       }
-      const finalXml = res.trim();
-      if (finalXml.includes('<hierarchy')) {
-        rememberSnapshot(finalXml);
-      }
-      return finalXml;
+      return '';
     } finally {
       if (dumpPathsToClean.length > 0) {
         // Clean up only this invocation's exact attempt temp path(s) in one bounded non-aborted shell call.

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { type AdbBridge, createAbortError, isAbortError } from '../device/adb-bridge.js';
+import type { AdbBridge } from '../device/adb-bridge.js';
+import { createAbortError, isAbortError } from '../device/runtime-constants.js';
 import { FrictionLogger } from '../mcp/friction-logger.js';
 
 /** Strict allowlist for on-device helper DEX paths to prevent unexpected shell interpolation. */

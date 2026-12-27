@@ -35,13 +35,14 @@ import {
 } from '../touch/clipboard-helper.js';
 import { PinchHelper } from '../touch/pinch-helper.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
+import { CLEAN_ROOM_INSPECT_DEX_BASE64 } from '../touch/clean-room-inspect-dex.js';
 import { DexDeployer, DexDeploymentError, validateCleanRoomHelperArtifact } from '../touch/dex-deployer.js';
 import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import type { ServerContext } from '../mcp/handlers/handler-context.js';
 import { formatRadarAlert } from '../mcp/handlers/handler-context.js';
 import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
-import { UiNodeFinder } from '../touch/ui-node-finder.js';
+import { UiNodeFinder, extractCompleteHierarchyXml, isCompleteHierarchyXml } from '../touch/ui-node-finder.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import type { ScreenContext } from '../types/device.js';
 import { createInspectionEvidence, formatInspectionEvidence, INSPECTION_OUTPUT_SCHEMA } from '../mcp/handlers/inspection-evidence.js';
@@ -383,39 +384,54 @@ for (const settle of [false, true]) {
 }
 
 test('hierarchy timestamps remain device-scoped and survive foreground identity retry', async () => {
-  const bridge = new AdbBridge();
-  const pkg = 'com.example.timestamps';
-  bridge.executeShell = async () => `<hierarchy><node package="${pkg}"/></hierarchy>`;
-  let focusReads = 0;
-  bridge.getFocusedApp = async () => ({ packageName: focusReads++ === 0 ? 'com.foreign' : pkg, activityName: 'Main' });
-  const first = await bridge.readScreenContext('first-device', { settle: true });
-  assert.equal(first.consistent, true);
-  assert.equal(focusReads, 2);
-  await new Promise(resolve => setTimeout(resolve, 10));
-  const second = await bridge.readScreenContext('second-device');
-  assert.ok(second.hierarchyCapturedAt! > first.hierarchyCapturedAt!);
-  const cachedFirst = await bridge.readScreenContext('first-device');
-  assert.equal(cachedFirst.hierarchyCapturedAt, first.hierarchyCapturedAt);
-});
-
-test('a hierarchy override without capture provenance does not inherit a cached timestamp', async () => {
+  const origDump = InspectHelper.dumpHierarchy;
   const bridge = new AdbBridge();
   const pkg = 'com.example.timestamps';
   const xml = `<hierarchy><node package="${pkg}"/></hierarchy>`;
+  InspectHelper.dumpHierarchy = async () => xml;
+  bridge.executeShell = async () => xml;
+  let focusReads = 0;
+  bridge.getFocusedApp = async () => ({ packageName: focusReads++ === 0 ? 'com.foreign' : pkg, activityName: 'Main' });
+  try {
+    const first = await bridge.readScreenContext('first-device', { settle: true });
+    assert.equal(first.consistent, true);
+    assert.equal(focusReads, 2);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const second = await bridge.readScreenContext('second-device');
+    assert.ok(second.hierarchyCapturedAt! > first.hierarchyCapturedAt!);
+    const cachedFirst = await bridge.readScreenContext('first-device');
+    assert.equal(cachedFirst.hierarchyCapturedAt, first.hierarchyCapturedAt);
+  } finally {
+    InspectHelper.dumpHierarchy = origDump;
+  }
+});
+
+test('a hierarchy override without capture provenance does not inherit a cached timestamp', async () => {
+  const origDump = InspectHelper.dumpHierarchy;
+  const bridge = new AdbBridge();
+  const pkg = 'com.example.timestamps';
+  const xml = `<hierarchy><node package="${pkg}"/></hierarchy>`;
+  InspectHelper.dumpHierarchy = async () => xml;
   bridge.executeShell = async () => xml;
   bridge.getFocusedApp = async () => ({ packageName: pkg, activityName: 'Main' });
-  const original = await bridge.readScreenContext('time-device');
-  assert.ok(original.hierarchyCapturedAt !== undefined);
-  bridge.dumpUiHierarchy = async () => xml;
-  const untracked = await bridge.readScreenContext('time-device');
-  assert.equal(untracked.hierarchyCapturedAt, undefined);
+  try {
+    const original = await bridge.readScreenContext('time-device');
+    assert.ok(original.hierarchyCapturedAt !== undefined);
+    bridge.dumpUiHierarchy = async () => xml;
+    const untracked = await bridge.readScreenContext('time-device');
+    assert.equal(untracked.hierarchyCapturedAt, undefined);
+  } finally {
+    InspectHelper.dumpHierarchy = origDump;
+  }
 });
 
 test('fallback hierarchy time excludes subsequent cleanup and foreground probes', async () => {
+  const origDump = InspectHelper.dumpHierarchy;
   const bridge = new AdbBridge();
   const pkg = 'com.example.timestamps';
   let dumps = 0;
   let cleanupCompletedAt = 0;
+  InspectHelper.dumpHierarchy = async () => undefined;
   bridge.executeShell = async (_serial, command) => {
     if (command.startsWith('uiautomator dump')) {
       if (dumps++ === 0) return 'No hierarchy';
@@ -427,9 +443,13 @@ test('fallback hierarchy time excludes subsequent cleanup and foreground probes'
     return '';
   };
   bridge.getFocusedApp = async () => ({ packageName: pkg, activityName: 'Main' });
-  const context = await bridge.readScreenContext('time-device');
-  assert.equal(dumps, 2);
-  assert.ok(context.hierarchyCapturedAt! < cleanupCompletedAt);
+  try {
+    const context = await bridge.readScreenContext('time-device');
+    assert.equal(dumps, 2);
+    assert.ok(context.hierarchyCapturedAt! < cleanupCompletedAt);
+  } finally {
+    InspectHelper.dumpHierarchy = origDump;
+  }
 });
 
 test('settle timeout preserves only the supplied baseline capture time', async () => {
@@ -2954,6 +2974,7 @@ test('Phase 2: clean-room DevGenClip contract, stdin transport, nonce-guarded cl
   const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const clipboardSourcePath = path.join(srcRoot, 'touch', 'clipboard-helper.ts');
   const adbBridgeUrl = pathToFileURL(path.join(srcRoot, 'device', 'adb-bridge.ts')).href;
+  const runtimeConstantsUrl = pathToFileURL(path.join(srcRoot, 'device', 'runtime-constants.ts')).href;
   const dexDeployerUrl = pathToFileURL(path.join(srcRoot, 'touch', 'dex-deployer.ts')).href;
   const cleanRoomDexUrl = pathToFileURL(path.join(srcRoot, 'touch', 'clean-room-clip-dex.ts')).href;
   const ALLOWLIST_DECL_REGEX = /const TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST: readonly string\[\] = Object\.freeze\(\[[\s\S]*?\]\);/g;
@@ -2963,12 +2984,14 @@ test('Phase 2: clean-room DevGenClip contract, stdin transport, nonce-guarded cl
     const raw = fs.readFileSync(clipboardSourcePath, 'utf8');
     assert.equal((raw.match(ALLOWLIST_DECL_REGEX) ?? []).length, 1, 'expected exactly one TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST declaration');
     assert.equal(raw.split("'../device/adb-bridge.js'").length - 1, 1, 'expected exactly one adb-bridge import');
+    assert.equal(raw.split("'../device/runtime-constants.js'").length - 1, 1, 'expected exactly one runtime-constants import');
     assert.equal(raw.split("'./dex-deployer.js'").length - 1, 1, 'expected exactly one dex-deployer import');
     assert.equal(raw.split("'./clean-room-clip-dex.js'").length - 1, 1, 'expected exactly one clean-room-clip-dex import');
 
     const patched = raw
       .replace(ALLOWLIST_DECL_REGEX, `const TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST: readonly string[] = Object.freeze(${JSON.stringify(trustedDigests)});`)
       .replace("'../device/adb-bridge.js'", JSON.stringify(adbBridgeUrl))
+      .replace("'../device/runtime-constants.js'", JSON.stringify(runtimeConstantsUrl))
       .replace("'./dex-deployer.js'", JSON.stringify(dexDeployerUrl))
       .replace("'./clean-room-clip-dex.js'", JSON.stringify(cleanRoomDexUrl));
 
@@ -3927,12 +3950,14 @@ test('PR-B: verification-first cleanup order, 1x 250ms retry, strict normalizati
   const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const clipboardSourcePath = path.join(srcRoot, 'touch', 'clipboard-helper.ts');
   const adbBridgeUrl = pathToFileURL(path.join(srcRoot, 'device', 'adb-bridge.ts')).href;
+  const runtimeConstantsUrl = pathToFileURL(path.join(srcRoot, 'device', 'runtime-constants.ts')).href;
   const dexDeployerUrl = pathToFileURL(path.join(srcRoot, 'touch', 'dex-deployer.ts')).href;
   const cleanRoomDexUrl = pathToFileURL(path.join(srcRoot, 'touch', 'clean-room-clip-dex.ts')).href;
   const allowlistDeclRegex = /const TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST: readonly string\[\] = Object\.freeze\(\[[\s\S]*?\]\);/;
   const patched = fs.readFileSync(clipboardSourcePath, 'utf8')
     .replace(allowlistDeclRegex, `const TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST: readonly string[] = Object.freeze(${JSON.stringify([fakeDex.expectedSha256])});`)
     .replace("'../device/adb-bridge.js'", JSON.stringify(adbBridgeUrl))
+    .replace("'../device/runtime-constants.js'", JSON.stringify(runtimeConstantsUrl))
     .replace("'./dex-deployer.js'", JSON.stringify(dexDeployerUrl))
     .replace("'./clean-room-clip-dex.js'", JSON.stringify(cleanRoomDexUrl));
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-prb-clip-test-'));
@@ -5185,12 +5210,14 @@ test('Gate 4 Task 4: bounded recovery timeout budget, clamping, AbortSignal, she
   const srcRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const clipboardSourcePath = path.join(srcRoot, 'touch', 'clipboard-helper.ts');
   const adbBridgeUrl = pathToFileURL(path.join(srcRoot, 'device', 'adb-bridge.ts')).href;
+  const runtimeConstantsUrl = pathToFileURL(path.join(srcRoot, 'device', 'runtime-constants.ts')).href;
   const dexDeployerUrl = pathToFileURL(path.join(srcRoot, 'touch', 'dex-deployer.ts')).href;
   const cleanRoomDexUrl = pathToFileURL(path.join(srcRoot, 'touch', 'clean-room-clip-dex.ts')).href;
   const allowlistDeclRegex = /const TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST: readonly string\[\] = Object\.freeze\(\[[\s\S]*?\]\);/;
   const patched = fs.readFileSync(clipboardSourcePath, 'utf8')
     .replace(allowlistDeclRegex, `const TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST: readonly string[] = Object.freeze(${JSON.stringify([fakeDex.expectedSha256])});`)
     .replace("'../device/adb-bridge.js'", JSON.stringify(adbBridgeUrl))
+    .replace("'../device/runtime-constants.js'", JSON.stringify(runtimeConstantsUrl))
     .replace("'./dex-deployer.js'", JSON.stringify(dexDeployerUrl))
     .replace("'./clean-room-clip-dex.js'", JSON.stringify(cleanRoomDexUrl));
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-g4-t4-'));
@@ -5695,6 +5722,7 @@ test('Gate 5 S4: isolated clean-room TouchEngine applies equivalent mirror TextV
     const srcDevice = path.resolve(import.meta.dirname, '../device');
     const srcTypes = path.resolve(import.meta.dirname, '../types');
     const adbBridgeUrl = pathToFileURL(path.join(srcDevice, 'adb-bridge.ts')).href;
+    const runtimeConstantsUrl = pathToFileURL(path.join(srcDevice, 'runtime-constants.ts')).href;
     const dexDeployerUrl = pathToFileURL(path.join(srcTouch, 'dex-deployer.ts')).href;
     const cleanRoomDexUrl = pathToFileURL(path.join(srcTouch, 'clean-room-clip-dex.ts')).href;
     const gestureMathUrl = pathToFileURL(path.join(srcTouch, 'gesture-math.ts')).href;
@@ -5706,6 +5734,7 @@ test('Gate 5 S4: isolated clean-room TouchEngine applies equivalent mirror TextV
 
     const rawClip = fs.readFileSync(path.join(srcTouch, 'clipboard-helper.ts'), 'utf8')
       .replace("'../device/adb-bridge.js'", JSON.stringify(adbBridgeUrl))
+      .replace("'../device/runtime-constants.js'", JSON.stringify(runtimeConstantsUrl))
       .replace("'./dex-deployer.js'", JSON.stringify(dexDeployerUrl))
       .replace("'./clean-room-clip-dex.js'", JSON.stringify(cleanRoomDexUrl));
     const clipPath = path.join(tempDir, 'clipboard-helper.ts');
@@ -5719,6 +5748,7 @@ test('Gate 5 S4: isolated clean-room TouchEngine applies equivalent mirror TextV
       .replace("'./gesture-math.js'", JSON.stringify(gestureMathUrl))
       .replace("'./input-sanitizer.js'", JSON.stringify(inputSanitizerUrl))
       .replace("'./clipboard-helper.js'", JSON.stringify(clipUrl))
+      .replace("'./dex-deployer.js'", JSON.stringify(dexDeployerUrl))
       .replace("'./pinch-helper.js'", JSON.stringify(pinchHelperUrl))
       .replace("'./ui-node-finder.js'", JSON.stringify(uiNodeFinderUrl));
     const enginePath = path.join(tempDir, 'touch-engine.ts');
@@ -6316,4 +6346,446 @@ test('UiNodeFinder parses Bengali, emoji, supplementary Unicode, and escaped XML
   assert.equal(nodes.length, 1);
   assert.equal(nodes[0].text, 'স্বাগতম 🚀 𠀀 & <ok> "hi" \'yo\'');
   assert.equal(nodes[0].desc, 'বাংলা ✅');
+});
+
+test('InspectHelper gates clean-room execution strictly to API 34 and routes non-API-34 or unknown SDK safely to legacyEmbedded', async () => {
+  InspectHelper.clearDeploymentCache();
+  const manifest = JSON.parse(fs.readFileSync(new URL('../../android-helpers/dex-manifest.json', import.meta.url), 'utf8')) as {
+    helpers: { DevGenInspect: { legacyEmbedded: { sha256: string }; cleanRoom: { sha256: string } } };
+  };
+  const legacySha = manifest.helpers.DevGenInspect.legacyEmbedded.sha256;
+  const cleanSha = manifest.helpers.DevGenInspect.cleanRoom.sha256;
+  const validXml = '<hierarchy rotation="0"><node text="ok" bounds="[0,0][100,100]" /></hierarchy>';
+  const cleanRemotePath = `/data/local/tmp/devgen-lite-inspect-cleanroom-${cleanSha}.dex`;
+  const config = {
+    activeTarget: 'cleanRoom' as const,
+    allowlist: Object.freeze([cleanSha]),
+    cleanRoomArtifact: { base64: CLEAN_ROOM_INSPECT_DEX_BASE64, expectedSha256: cleanSha },
+  };
+
+  try {
+    // 1. API 34 selects clean-room DEX with immutable hash-derived remote path
+    {
+      const serial = 'inspect-sdk-34';
+      const cmds: string[] = [];
+      const bridge = {
+        getSdkVersion: async () => 34,
+        executeShell: async (_s: string, cmd: string) => {
+          cmds.push(cmd);
+          if (cmd.startsWith(`sha256sum ${cleanRemotePath}`)) return `${cleanSha}  ${cleanRemotePath}\n`;
+          if (cmd.includes('devgen.DevGenInspect')) return validXml;
+          return '';
+        },
+      } as unknown as AdbBridge;
+      const xml = await InspectHelper.dumpHierarchyWithConfig(bridge, serial, undefined, config);
+      assert.equal(xml, validXml);
+      assert.equal(cmds.some((c) => c.includes(cleanRemotePath)), true);
+      assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-inspect.dex')), false);
+      InspectHelper.clearDeploymentCache(serial);
+    }
+
+    // 2. Non-API-34 (33, 35) and unknown/malformed/throwing SDK route safely to legacyEmbedded without deploying clean-room
+    for (const [label, sdkFn] of [
+      ['33', async () => 33],
+      ['35', async () => 35],
+      ['undefined', async () => undefined],
+      ['throw', async () => { throw new Error('getprop failed'); }],
+    ] as const) {
+      const serial = `inspect-sdk-${label}`;
+      const cmds: string[] = [];
+      const bridge = {
+        getSdkVersion: sdkFn,
+        executeShell: async (_s: string, cmd: string) => {
+          cmds.push(cmd);
+          if (cmd.startsWith('sha256sum /data/local/tmp/devgen-lite-inspect.dex')) {
+            return `${legacySha}  /data/local/tmp/devgen-lite-inspect.dex\n`;
+          }
+          if (cmd.includes('devgen.DevGenInspect')) return validXml;
+          return '';
+        },
+      } as unknown as AdbBridge;
+      const xml = await InspectHelper.dumpHierarchyWithConfig(bridge, serial, undefined, config);
+      assert.equal(xml, validXml, `Expected legacy Inspect fallback to succeed for SDK=${label}`);
+      assert.equal(cmds.some((c) => c.includes('cleanroom-')), false, `Clean-room DEX must never deploy for SDK=${label}`);
+      assert.equal(cmds.some((c) => c.includes('/data/local/tmp/devgen-lite-inspect.dex')), true);
+      InspectHelper.clearDeploymentCache(serial);
+    }
+
+    // 3. Abort during SDK probe propagates immediately without falling back to legacyEmbedded
+    {
+      const serial = 'inspect-sdk-abort';
+      let shellCalled = false;
+      const controller = new AbortController();
+      const bridge = {
+        getSdkVersion: async () => {
+          controller.abort(createAbortError('sdk probe aborted'));
+          throw createAbortError('sdk probe aborted');
+        },
+        executeShell: async () => { shellCalled = true; return ''; },
+      } as unknown as AdbBridge;
+      await assert.rejects(
+        InspectHelper.dumpHierarchyWithConfig(bridge, serial, { signal: controller.signal }, config),
+        (err: unknown) => isAbortError(err)
+      );
+      assert.equal(shellCalled, false);
+    }
+
+    // 4. Production target remains strictly legacyEmbedded (never activates clean-room)
+    assert.equal(InspectHelper.isCleanRoomTargetActive(), false);
+  } finally {
+    InspectHelper.clearDeploymentCache();
+  }
+});
+
+test('AdbBridge.dumpUiHierarchy separates DEX integrity errors, abort/deadline errors, deterministic markers, and runtime failures', async () => {
+  const origDump = InspectHelper.dumpHierarchy;
+  const completeXml = '<hierarchy rotation="0"><node text="ok" bounds="[0,0][100,100]" /></hierarchy>';
+  try {
+    // 1. DexDeploymentError propagates without falling back to uiautomator dump
+    {
+      const bridge = new AdbBridge();
+      const cmds: string[] = [];
+      InspectHelper.dumpHierarchy = async () => {
+        throw new DexDeploymentError('DEX_INTEGRITY_FAILED', 'sha256_mismatch', 'DEX digest mismatch');
+      };
+      bridge.executeShell = async (_s, cmd) => {
+        cmds.push(cmd);
+        return completeXml;
+      };
+      await assert.rejects(
+        bridge.dumpUiHierarchy('err-integrity', { forceFresh: true }),
+        (err: unknown) => err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED' && err.reason === 'sha256_mismatch'
+      );
+      assert.equal(cmds.some((c) => c.includes('uiautomator dump')), false);
+    }
+
+    // 2. Abort / deadline error propagates without falling back to uiautomator dump
+    {
+      const bridge = new AdbBridge();
+      const cmds: string[] = [];
+      const controller = new AbortController();
+      InspectHelper.dumpHierarchy = async () => {
+        controller.abort(createAbortError('aborted'));
+        throw createAbortError('aborted');
+      };
+      bridge.executeShell = async (_s, cmd) => {
+        cmds.push(cmd);
+        return completeXml;
+      };
+      await assert.rejects(
+        bridge.dumpUiHierarchy('err-abort', { forceFresh: true, signal: controller.signal }),
+        (err: unknown) => isAbortError(err)
+      );
+      assert.equal(cmds.some((c) => c.includes('uiautomator dump')), false);
+    }
+
+    // 3. Ordinary runtime failure falls back cleanly to uiautomator dump
+    {
+      const bridge = new AdbBridge();
+      const cmds: string[] = [];
+      InspectHelper.dumpHierarchy = async () => {
+        throw new Error('transient binder failure');
+      };
+      bridge.executeShell = async (_s, cmd) => {
+        cmds.push(cmd);
+        if (cmd.includes('uiautomator dump --compressed')) return completeXml;
+        return '';
+      };
+      const xml = await bridge.dumpUiHierarchy('err-runtime', { forceFresh: true });
+      assert.equal(xml, completeXml);
+      assert.equal(cmds.some((c) => c.includes('uiautomator dump --compressed')), true);
+    }
+
+    // 4. Deterministic Inspect error marker returns undefined -> falls back cleanly to uiautomator dump
+    {
+      const bridge = new AdbBridge();
+      const cmds: string[] = [];
+      InspectHelper.dumpHierarchy = async () => undefined;
+      bridge.executeShell = async (_s, cmd) => {
+        cmds.push(cmd);
+        if (cmd.includes('uiautomator dump --compressed')) return completeXml;
+        return '';
+      };
+      const xml = await bridge.dumpUiHierarchy('err-marker', { forceFresh: true });
+      assert.equal(xml, completeXml);
+      assert.equal(cmds.some((c) => c.includes('uiautomator dump --compressed')), true);
+    }
+
+    // 5. Truncated Stage 0 / Stage 1 XML is rejected and never cached; Stage 2 truncated XML returns '' and cannot be tapped
+    {
+      const bridge = new AdbBridge();
+      let cachedSnap: string | undefined;
+      const truncated = '<hierarchy rotation="0"><node text="cut off" bounds="[0,0][10,10]"';
+      InspectHelper.dumpHierarchy = async () => truncated;
+      bridge.executeShell = async (_s, cmd) => {
+        if (cmd.includes('uiautomator dump --compressed')) return truncated;
+        if (cmd.includes('uiautomator dump ')) return completeXml;
+        return '';
+      };
+      const xml = await bridge.dumpUiHierarchy('err-trunc', {
+        forceFresh: true,
+        onSnapshot: (snap) => { cachedSnap = snap.xml; },
+      });
+      assert.equal(xml, completeXml);
+      assert.equal(cachedSnap, completeXml);
+    }
+    {
+      const bridge = new AdbBridge();
+      let cachedSnap: string | undefined;
+      let tapped = false;
+      const truncatedWithValidNode =
+        '<hierarchy rotation="0"><node text="Pay Now" class="android.widget.Button" clickable="true" enabled="true" bounds="[10,10][200,100]" /><node text="still cut off"';
+      InspectHelper.dumpHierarchy = async () => undefined;
+      bridge.executeShell = async (_s, cmd) => {
+        if (cmd.includes('uiautomator dump')) return truncatedWithValidNode;
+        if (cmd.includes('input tap')) tapped = true;
+        return '';
+      };
+      const result = await bridge.dumpUiHierarchy('err-trunc-s2', {
+        forceFresh: true,
+        onSnapshot: (snap) => { cachedSnap = snap.xml; },
+      });
+      assert.equal(result, '', 'Truncated Stage 2 XML must return empty string rather than raw fragment');
+      assert.equal(cachedSnap, undefined, 'Truncated Stage 2 XML must never be cached');
+      const engine = new TouchEngine(bridge);
+      await assert.rejects(
+        engine.tapElement({ text: 'Pay Now' }, 100, 'err-trunc-s2'),
+        /was not found/
+      );
+      assert.equal(tapped, false, 'Downstream tap must never fire against truncated Stage 2 XML');
+    }
+  } finally {
+    InspectHelper.dumpHierarchy = origDump;
+  }
+});
+
+test('TouchEngine.clearFocusedInput propagates integrity, abort, and deadline errors while recovering from ordinary failures', async () => {
+  const makeEngine = (dumpImpl: () => Promise<string>) => {
+    const cmds: string[] = [];
+    const bridge = {
+      resolveActiveSerial: async (s?: string) => s ?? 'clear-err-serial',
+      invalidateHierarchyCache: () => {},
+      dumpUiHierarchy: dumpImpl,
+      executeShell: async (_s: string, cmd: string) => {
+        cmds.push(cmd);
+        return '';
+      },
+      getResolution: async () => ({ width: 1080, height: 1920 }),
+      getDefaultSerial: async () => 'clear-err-serial',
+    } as unknown as AdbBridge;
+    return { engine: new TouchEngine(bridge), cmds };
+  };
+
+  // 1. DexDeploymentError propagates without sending blind backspaces
+  {
+    const { engine, cmds } = makeEngine(async () => {
+      throw new DexDeploymentError('DEX_INTEGRITY_FAILED', 'sha256_mismatch', 'DEX digest mismatch');
+    });
+    await assert.rejects(
+      engine.clearFocusedInput(undefined, 'clear-err-serial'),
+      (err: unknown) => err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED'
+    );
+    assert.equal(cmds.length, 0);
+  }
+
+  // 2. Abort error propagates without sending blind backspaces
+  {
+    const { engine, cmds } = makeEngine(async () => {
+      throw createAbortError('aborted during clear');
+    });
+    await assert.rejects(
+      engine.clearFocusedInput(undefined, 'clear-err-serial'),
+      (err: unknown) => isAbortError(err)
+    );
+    assert.equal(cmds.length, 0);
+  }
+
+  // 3. Deadline expiration propagates without sending blind backspaces
+  {
+    const { engine, cmds } = makeEngine(async () => {
+      throw createAbortError('UI hierarchy dump deadline exceeded');
+    });
+    await assert.rejects(
+      engine.clearFocusedInput(undefined, 'clear-err-serial'),
+      (err: unknown) => isAbortError(err) && /deadline/.test((err as Error).message)
+    );
+    assert.equal(cmds.length, 0);
+  }
+
+  // 4. Ordinary recoverable hierarchy failure still falls back to blind backspace sweep
+  {
+    const { engine, cmds } = makeEngine(async () => {
+      throw new Error('transient uiautomator error');
+    });
+    const summary = await engine.clearFocusedInput(undefined, 'clear-err-serial');
+    assert.match(summary, /fallback/i);
+    assert.equal(cmds.some((c) => c.includes('input keyevent')), true);
+  }
+});
+
+test('extractCompleteHierarchyXml accepts valid Unicode/escaped XML and rejects invalid refs, duplicates, or malformed XML', () => {
+  const valid = [
+    "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>",
+    '<hierarchy rotation="0">',
+    '  <node index="0" text="স্বাগতম 🚀 𠀀 &amp; &lt;a &gt; b / c&gt; &quot;hi&quot; &apos;yo&apos; &#10; &#x2026; &#00000000000000000038; &#x00000000000000000026;" content-desc="বাংলা ✅" bounds="[0,0][100,100]">',
+    '    <node index="0" text="nested" bounds="[0,0][50,50]" />',
+    '  </node>',
+    '</hierarchy>',
+  ].join('\n');
+  const extracted = extractCompleteHierarchyXml(`UI hierchary dumped to: /tmp/x\n${valid}\n`);
+  assert.ok(extracted?.startsWith('<hierarchy rotation="0">'));
+  assert.ok(extracted?.endsWith('</hierarchy>'));
+  assert.equal(isCompleteHierarchyXml(valid), true);
+
+  for (const [label, bad] of [
+    ['empty', ''],
+    ['truncated mid-tag', '<hierarchy rotation="0"><node text="cut"'],
+    ['missing closing hierarchy', '<hierarchy rotation="0"><node text="ok" bounds="[0,0][10,10]" />'],
+    ['self-closing root', '<hierarchy rotation="0" />'],
+    ['mismatched closing tag', '<hierarchy rotation="0"><node text="ok"></other></hierarchy>'],
+    ['unclosed attribute quote', '<hierarchy rotation="0"><node text="ok /></hierarchy>'],
+    ['bare ampersand', '<hierarchy rotation="0"><node text="A & B" /></hierarchy>'],
+    ['trailing junk after root', '<hierarchy rotation="0"><node text="ok" /></hierarchy>extra'],
+    ['unpaired high surrogate', '<hierarchy rotation="0"><node text="\uD83D" /></hierarchy>'],
+    ['unpaired low surrogate', '<hierarchy rotation="0"><node text="\uDE00" /></hierarchy>'],
+    ['raw U+FFFE', '<hierarchy rotation="0"><node text="\uFFFE" /></hierarchy>'],
+    ['raw U+FFFF', '<hierarchy rotation="0"><node text="\uFFFF" /></hierarchy>'],
+    ['illegal XML control char', '<hierarchy rotation="0"><node text="\u0007" /></hierarchy>'],
+    ['duplicate attribute', '<hierarchy rotation="0"><node text="a" text="b" /></hierarchy>'],
+    ['invalid ref &#0;', '<hierarchy rotation="0"><node text="&#0;" /></hierarchy>'],
+    ['invalid ref &#7;', '<hierarchy rotation="0"><node text="&#7;" /></hierarchy>'],
+    ['invalid ref &#x0;', '<hierarchy rotation="0"><node text="&#x0;" /></hierarchy>'],
+    ['invalid ref &#xD800;', '<hierarchy rotation="0"><node text="&#xD800;" /></hierarchy>'],
+    ['invalid ref &#55296;', '<hierarchy rotation="0"><node text="&#55296;" /></hierarchy>'],
+    ['invalid ref &#x110000;', '<hierarchy rotation="0"><node text="&#x110000;" /></hierarchy>'],
+    ['invalid ref &#xFFFE;', '<hierarchy rotation="0"><node text="&#xFFFE;" /></hierarchy>'],
+    ['invalid ref &#xFFFF;', '<hierarchy rotation="0"><node text="&#xFFFF;" /></hierarchy>'],
+    ['huge decimal ref overflow', '<hierarchy rotation="0"><node text="&#99999999999999999999999;" /></hierarchy>'],
+    ['unknown named entity', '<hierarchy rotation="0"><node text="&bogus;" /></hierarchy>'],
+    ['missing ws between attrs', '<hierarchy><node a="1"b="2" /></hierarchy>'],
+    ['double dash in comment', '<hierarchy><!-- bad -- comment --></hierarchy>'],
+    ['triple dash comment end', '<hierarchy><!-- bad ---></hierarchy>'],
+    ['unclosed comment', '<hierarchy><!-- unclosed</hierarchy>'],
+    ['not hierarchy root', '<hierarchyx rotation="0"></hierarchyx>'],
+  ] as const) {
+    assert.equal(extractCompleteHierarchyXml(bad), undefined, `Expected rejection for: ${label}`);
+    assert.equal(isCompleteHierarchyXml(bad), false);
+  }
+
+  // Valid whitespace separators (spaces, tabs, newlines), valid comments, and diagnostic prefixes
+  const validWhitespaceAndComment = '<hierarchy\trotation="0"\n><!-- valid comment --><node\ta="1"\nb="2" /></hierarchy>';
+  assert.equal(extractCompleteHierarchyXml(validWhitespaceAndComment), validWhitespaceAndComment);
+
+  const realRoot = '<hierarchy rotation="0"><node text="ok" bounds="[0,0][10,10]" /></hierarchy>';
+  assert.equal(
+    extractCompleteHierarchyXml(`Error: expected <hierarchy> tag\n${realRoot}\n`),
+    realRoot
+  );
+  assert.equal(
+    extractCompleteHierarchyXml(`log: <hierarchy rotation="0"><broken\n${realRoot}`),
+    realRoot
+  );
+  // Two complete roots remain rejected (trailing content after first valid root)
+  assert.equal(extractCompleteHierarchyXml(`${realRoot}${realRoot}`), undefined);
+  // Bounded candidate limit (>16 fake prefixes before real root stops safely)
+  assert.equal(
+    extractCompleteHierarchyXml(`${'<hierarchy>bad '.repeat(20)}${realRoot}`),
+    undefined
+  );
+});
+
+test('TouchEngine.inputText post-paste verification propagates DexDeploymentError and external abort while running clipboard cleanup', async (t) => {
+  const originalTargetCheck = ClipboardHelper.isCleanRoomTargetActive;
+  const origValidate = ClipboardHelper.validateCleanRoomArtifact;
+  const origSet = ClipboardHelper.setClipboardWithStdin;
+  const origClearDetail = ClipboardHelper.clearClipboardWithDetail;
+  const serial = 'post-paste-err-serial';
+  const payload = 'বাংলা-verify-err';
+  const fakeDex: CleanRoomDexArtifact = {
+    base64: Buffer.from('dex\n038\0post-paste-err-dex', 'ascii').toString('base64'),
+    expectedSha256: crypto.createHash('sha256').update(Buffer.from('dex\n038\0post-paste-err-dex', 'ascii')).digest('hex'),
+  };
+
+  ClipboardHelper.isCleanRoomTargetActive = () => true;
+  ClipboardHelper.validateCleanRoomArtifact = () => {};
+  t.after(() => {
+    ClipboardHelper.isCleanRoomTargetActive = originalTargetCheck;
+    ClipboardHelper.validateCleanRoomArtifact = origValidate;
+    ClipboardHelper.setClipboardWithStdin = origSet;
+    ClipboardHelper.clearClipboardWithDetail = origClearDetail;
+  });
+
+  const makeBridge = (events: string[], dumpImpl: () => Promise<string>) => {
+    ClipboardHelper.setClipboardWithStdin = async () => { events.push('set'); return true; };
+    ClipboardHelper.clearClipboardWithDetail = async () => { events.push('clear'); return { status: 'CLEARED' }; };
+    return {
+      resolveActiveSerial: async () => serial,
+      invalidateHierarchyCache: () => {},
+      executeShell: async (_s: string, cmd: string) => {
+        if (cmd === 'input keyevent 279') events.push('paste');
+        return '';
+      },
+      dumpUiHierarchy: dumpImpl,
+    } as unknown as AdbBridge;
+  };
+
+  // 1. DexDeploymentError propagates AND nonce-guarded clipboard cleanup runs before rethrow
+  {
+    const events: string[] = [];
+    const bridge = makeBridge(events, async () => {
+      events.push('verify_throw_integrity');
+      throw new DexDeploymentError('DEX_INTEGRITY_FAILED', 'sha256_mismatch', 'DEX digest mismatch');
+    });
+    await assert.rejects(
+      new TouchEngine(bridge).inputText(payload, {
+        serial,
+        verifyDelivery: true,
+        dismissKeyboard: false,
+        useCleanRoomClipboard: true,
+        cleanRoomDex: fakeDex,
+      }),
+      (err: unknown) => err instanceof DexDeploymentError && err.code === 'DEX_INTEGRITY_FAILED' && err.reason === 'sha256_mismatch'
+    );
+    assert.deepEqual(events, ['set', 'paste', 'verify_throw_integrity', 'clear']);
+  }
+
+  // 2. External abort error during post-paste verification propagates AND clipboard cleanup runs before rethrow
+  {
+    const events: string[] = [];
+    const bridge = makeBridge(events, async () => {
+      events.push('verify_throw_abort');
+      throw createAbortError('external cancellation');
+    });
+    await assert.rejects(
+      new TouchEngine(bridge).inputText(payload, {
+        serial,
+        verifyDelivery: true,
+        dismissKeyboard: false,
+        useCleanRoomClipboard: true,
+        cleanRoomDex: fakeDex,
+      }),
+      (err: unknown) => isAbortError(err) && /external cancellation/.test((err as Error).message)
+    );
+    assert.deepEqual(events, ['set', 'paste', 'verify_throw_abort', 'clear']);
+  }
+
+  // 3. Ordinary recoverable verification failure remains UNVERIFIABLE and cleans up clipboard
+  {
+    const events: string[] = [];
+    const bridge = makeBridge(events, async () => {
+      events.push('verify_throw_transient');
+      throw new Error('transient binder hiccup');
+    });
+    const res = await new TouchEngine(bridge).inputText(payload, {
+      serial,
+      verifyDelivery: true,
+      dismissKeyboard: false,
+      useCleanRoomClipboard: true,
+      cleanRoomDex: fakeDex,
+    });
+    assert.equal(res.pasteVerification, 'UNVERIFIABLE');
+    assert.equal(res.clipboardCleanup, 'CLEARED');
+    assert.match(res.details, /hierarchy reading failed/);
+    assert.deepEqual(events, ['set', 'paste', 'verify_throw_transient', 'clear']);
+  }
 });

@@ -6,14 +6,13 @@
  */
 
 import crypto from 'node:crypto';
+import type { AdbBridge, ShellExecutionResult } from '../device/adb-bridge.js';
 import {
-  AdbBridge,
   CLEAN_ROOM_SUPPORTED_SDK_LEVELS,
   SHELL_V2_UNAVAILABLE_MESSAGE,
   UNSUPPORTED_SDK_LEVEL_MESSAGE,
   isAbortError,
-  type ShellExecutionResult,
-} from '../device/adb-bridge.js';
+} from '../device/runtime-constants.js';
 import { DexDeployer, DexDeploymentError, type DexEnsureOptions } from './dex-deployer.js';
 import { CLEAN_ROOM_CLIP_DEX_BASE64 } from './clean-room-clip-dex.js';
 import type {

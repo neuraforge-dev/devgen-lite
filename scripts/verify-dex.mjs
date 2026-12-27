@@ -243,13 +243,17 @@ export function verifyProductionTargetConsistency(rootDir, manifest) {
         'Fail-closed policy violation: AdbBridge.executeShellWithStdinResult must throw SHELL_V2_UNAVAILABLE_MESSAGE when shell_v2 is unavailable.'
       );
     }
+    const runtimeConstsPath = path.join(rootDir, 'src', 'device', 'runtime-constants.ts');
+    const sdkSource = fs.existsSync(runtimeConstsPath)
+      ? fs.readFileSync(runtimeConstsPath, 'utf8')
+      : bridgeSource;
     if (
       !/const\s+CLEAN_ROOM_SUPPORTED_SDK_LEVELS(?:\s*:[^=]+)?\s*=\s*Object\.freeze\(\s*\[\s*34\s*\]\s*\)/.test(
-        bridgeSource
+        sdkSource
       )
     ) {
       throw new Error(
-        'Support-boundary policy violation: AdbBridge must restrict CLEAN_ROOM_SUPPORTED_SDK_LEVELS strictly to [34].'
+        'Support-boundary policy violation: CLEAN_ROOM_SUPPORTED_SDK_LEVELS must be restricted strictly to [34].'
       );
     }
     assertSdkCheckBeforeDeploy(source, 'setClipboardWithStdinWithAllowlist');
@@ -333,6 +337,7 @@ export function verifyEmbeddedDexManifest(options = {}) {
         allowlistConst: 'TRUSTED_CLEAN_ROOM_INSPECT_ALLOWLIST',
         cleanRoomWrapper: 'src/touch/clean-room-inspect-dex.ts',
         cleanRoomConst: 'CLEAN_ROOM_INSPECT_DEX_BASE64',
+        requireSdkCheckBeforeDeploy: true,
       },
       {
         name: 'DevGenPinch',
@@ -389,6 +394,16 @@ export function verifyHelperTargetConsistency(rootDir, manifest, spec) {
   const allowlistEntries = parseFrozenAllowlist(allowlistMatch[1]);
   if (!/requireSha256:\s*true/.test(source)) {
     throw new Error(`Helper ${spec.name} must enforce requireSha256: true on clean-room deployments.`);
+  }
+  if (spec.requireSdkCheckBeforeDeploy) {
+    const sdkListIdx = source.indexOf('CLEAN_ROOM_SUPPORTED_SDK_LEVELS');
+    const sdkProbeIdx = source.indexOf('getSdkVersion(');
+    const deployIdx = source.indexOf('activeDeployer.ensureDeployed(');
+    if (sdkListIdx < 0 || sdkProbeIdx < 0 || deployIdx < 0 || sdkProbeIdx > deployIdx) {
+      throw new Error(
+        `Support-boundary policy violation: ${spec.name} must enforce CLEAN_ROOM_SUPPORTED_SDK_LEVELS via getSdkVersion strictly before activeDeployer.ensureDeployed.`
+      );
+    }
   }
   if (spec.cleanRoomWrapper) {
     const cleanWrapperPath = path.join(rootDir, spec.cleanRoomWrapper);

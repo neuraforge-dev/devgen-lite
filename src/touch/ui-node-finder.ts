@@ -23,6 +23,254 @@ const XML_ENTITY_MAP: Record<string, string> = {
   '&#13;': '\r',
 };
 
+const NAMED_XML_ENTITIES = new Set(['amp', 'lt', 'gt', 'quot', 'apos']);
+const XML_NAME_CHAR_REGEX = /^[A-Za-z0-9_.:-]$/;
+const XML_NAME_START_REGEX = /^[A-Za-z_:]$/;
+
+/** Returns true when `codePoint` is permitted by the XML 1.0 `Char` production. */
+function isValidXmlCodePoint(codePoint: number): boolean {
+  return (
+    codePoint === 0x9 ||
+    codePoint === 0xA ||
+    codePoint === 0xD ||
+    (codePoint >= 0x20 && codePoint <= 0xD7FF) ||
+    (codePoint >= 0xE000 && codePoint <= 0xFFFD) ||
+    (codePoint >= 0x10000 && codePoint <= 0x10FFFF)
+  );
+}
+
+/**
+ * Validates an XML entity or numeric character reference body (between `&` and `;`).
+ * Safely strips leading zeros before parsing to avoid overflow and accepts any reasonable
+ * zero-padded length as long as the decoded code point satisfies XML 1.0 `Char`.
+ */
+function isValidXmlEntityRef(body: string): boolean {
+  if (NAMED_XML_ENTITIES.has(body)) {
+    return true;
+  }
+  if (body.startsWith('#x')) {
+    const hex = body.slice(2);
+    if (!/^[0-9a-fA-F]+$/.test(hex)) return false;
+    const stripped = hex.replace(/^0+/, '');
+    if (stripped.length === 0 || stripped.length > 6) return false;
+    const codePoint = parseInt(stripped, 16);
+    return Number.isSafeInteger(codePoint) && isValidXmlCodePoint(codePoint);
+  }
+  if (body.startsWith('#')) {
+    const dec = body.slice(1);
+    if (!/^\d+$/.test(dec)) return false;
+    const stripped = dec.replace(/^0+/, '');
+    if (stripped.length === 0 || stripped.length > 7) return false;
+    const codePoint = parseInt(stripped, 10);
+    return Number.isSafeInteger(codePoint) && isValidXmlCodePoint(codePoint);
+  }
+  return false;
+}
+
+function hasOnlyValidXmlTextChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x26) { // '&'
+      const semi = text.indexOf(';', i + 1);
+      if (semi < 0 || !isValidXmlEntityRef(text.slice(i + 1, semi))) {
+        return false;
+      }
+      i = semi;
+    } else if (c >= 0xD800 && c <= 0xDBFF) {
+      if (i + 1 >= text.length) return false;
+      const low = text.charCodeAt(i + 1);
+      if (low < 0xDC00 || low > 0xDFFF) return false;
+      i++;
+    } else if (c >= 0xDC00 && c <= 0xDFFF) {
+      return false;
+    } else if (!isValidXmlCodePoint(c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const MAX_HIERARCHY_CANDIDATES = 16;
+
+function validateCompleteHierarchyCandidate(candidate: string): 'valid' | 'invalid' | 'multiple_roots' {
+  if (!candidate.endsWith('</hierarchy>')) {
+    return 'invalid';
+  }
+
+  const stack: string[] = [];
+  let i = 0;
+  const len = candidate.length;
+  let rootClosed = false;
+
+  while (i < len) {
+    if (candidate[i] !== '<') {
+      const nextLt = candidate.indexOf('<', i);
+      const textEnd = nextLt < 0 ? len : nextLt;
+      const text = candidate.slice(i, textEnd);
+      if (rootClosed) {
+        if (text.trim().length > 0) return 'multiple_roots';
+      } else if (!hasOnlyValidXmlTextChars(text)) {
+        return 'invalid';
+      }
+      i = textEnd;
+      continue;
+    }
+
+    if (rootClosed) {
+      // Additional element after closing </hierarchy> -> multi-root payload, reject immediately
+      return 'multiple_roots';
+    }
+
+    // Comment <!-- ... --> (XML 1.0 forbids '--' inside comment body and trailing '-' before '-->')
+    if (candidate.startsWith('<!--', i)) {
+      const endComment = candidate.indexOf('-->', i + 4);
+      if (endComment < 0) return 'invalid';
+      const commentBody = candidate.slice(i + 4, endComment);
+      if (commentBody.includes('--') || commentBody.endsWith('-')) return 'invalid';
+      i = endComment + 3;
+      continue;
+    }
+
+    // Closing tag </name>
+    if (candidate[i + 1] === '/') {
+      let j = i + 2;
+      if (j >= len || !XML_NAME_START_REGEX.test(candidate[j])) return 'invalid';
+      while (j < len && XML_NAME_CHAR_REGEX.test(candidate[j])) j++;
+      const name = candidate.slice(i + 2, j);
+      while (j < len && /\s/.test(candidate[j])) j++;
+      if (j >= len || candidate[j] !== '>') return 'invalid';
+      const top = stack.pop();
+      if (top !== name) return 'invalid';
+      if (stack.length === 0) {
+        if (name !== 'hierarchy') return 'invalid';
+        rootClosed = true;
+      }
+      i = j + 1;
+      continue;
+    }
+
+    // Opening or self-closing tag <name attr="val" ... (/?>)
+    let j = i + 1;
+    if (j >= len || !XML_NAME_START_REGEX.test(candidate[j])) return 'invalid';
+    while (j < len && XML_NAME_CHAR_REGEX.test(candidate[j])) j++;
+    const name = candidate.slice(i + 1, j);
+
+    if (stack.length === 0 && name !== 'hierarchy') {
+      return 'invalid';
+    }
+
+    let selfClosing = false;
+    const seenAttrs = new Set<string>();
+    while (j < len) {
+      const wsStart = j;
+      while (j < len && /\s/.test(candidate[j])) j++;
+      const hadWhitespace = j > wsStart;
+      if (j >= len) return 'invalid';
+      if (candidate[j] === '>') {
+        j++;
+        break;
+      }
+      if (candidate[j] === '/' && candidate[j + 1] === '>') {
+        selfClosing = true;
+        j += 2;
+        break;
+      }
+      // XML 1.0 requires at least one whitespace separator before each attribute
+      if (!hadWhitespace) return 'invalid';
+      // Attribute name (unique within element, case-sensitive)
+      const attrStart = j;
+      if (!XML_NAME_START_REGEX.test(candidate[j])) return 'invalid';
+      while (j < len && XML_NAME_CHAR_REGEX.test(candidate[j])) j++;
+      const attrName = candidate.slice(attrStart, j);
+      if (seenAttrs.has(attrName)) return 'invalid';
+      seenAttrs.add(attrName);
+      while (j < len && /\s/.test(candidate[j])) j++;
+      if (j >= len || candidate[j] !== '=') return 'invalid';
+      j++;
+      while (j < len && /\s/.test(candidate[j])) j++;
+      const quote = candidate[j];
+      if (quote !== '"' && quote !== "'") return 'invalid';
+      j++;
+      const valStart = j;
+      while (j < len && candidate[j] !== quote) {
+        if (candidate[j] === '<') return 'invalid';
+        j++;
+      }
+      if (j >= len) return 'invalid';
+      if (!hasOnlyValidXmlTextChars(candidate.slice(valStart, j))) return 'invalid';
+      j++; // consume closing quote
+    }
+
+    if (selfClosing) {
+      if (stack.length === 0) {
+        // Require explicit <hierarchy>...</hierarchy> document
+        return 'invalid';
+      }
+    } else {
+      stack.push(name);
+    }
+    i = j;
+  }
+
+  return rootClosed && stack.length === 0 ? 'valid' : 'invalid';
+}
+
+/**
+ * Lightweight structural completeness and XML 1.0 character-safety checker for Android
+ * `<hierarchy>...</hierarchy>` dumps (zero external dependencies).
+ *
+ * NOTE: This is NOT a full XML 1.0 parser. It enforces balanced tags, required whitespace
+ * before attributes, unique case-sensitive quoted attributes, valid comments (rejecting `--`
+ * inside comment bodies), explicit `</hierarchy>` termination with no trailing content, valid
+ * named and numeric XML 1.0 character references, Bengali/supplementary-plane Unicode
+ * preservation, and rejection of bare `&`, illegal XML 1.0 control/noncharacter code points
+ * (`U+FFFE`, `U+FFFF`), and unpaired UTF-16 surrogates. Unsupported XML constructs (CDATA
+ * sections, processing instructions inside `<hierarchy>`, end-tag whitespace like
+ * `</hierarchy >`) are intentionally rejected; XML declarations and diagnostic prefixes before
+ * a valid `<hierarchy>` root are skipped.
+ */
+export function extractCompleteHierarchyXml(raw: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmedEnd = raw.trimEnd();
+  if (!trimmedEnd.endsWith('</hierarchy>')) {
+    return undefined;
+  }
+
+  let searchFrom = 0;
+  let attempts = 0;
+  while (attempts < MAX_HIERARCHY_CANDIDATES) {
+    const start = trimmedEnd.indexOf('<hierarchy', searchFrom);
+    if (start < 0) return undefined;
+    searchFrom = start + '<hierarchy'.length;
+
+    const afterNameChar = trimmedEnd[start + '<hierarchy'.length];
+    if (
+      afterNameChar !== undefined &&
+      afterNameChar !== '>' &&
+      afterNameChar !== '/' &&
+      !/\s/.test(afterNameChar)
+    ) {
+      continue;
+    }
+
+    attempts++;
+    const candidate = trimmedEnd.slice(start);
+    const verdict = validateCompleteHierarchyCandidate(candidate);
+    if (verdict === 'valid') {
+      return candidate;
+    }
+    if (verdict === 'multiple_roots') {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Returns true when `xml` contains a structurally complete `<hierarchy>...</hierarchy>` document. */
+export function isCompleteHierarchyXml(xml: string): boolean {
+  return extractCompleteHierarchyXml(xml) !== undefined;
+}
+
 /**
  * Decodes standard XML entities and numeric character references in a single safe pass,
  * preventing accidental double-decoding (e.g. &amp;lt; turning into <).
