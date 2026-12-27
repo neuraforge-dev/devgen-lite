@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
+### Added
+- `devgen_lite_capture_screen`: wired `isBlank` (near-black / `FLAG_SECURE`) detection with factual notices, returned bounds-clamped `crop` alongside `requestedCrop`, `screenWidth`, and `screenHeight`, and exposed `capturedAt`, `byteLength`, and `latencyMs` across full-frame, crop, and deduplicated responses (#50).
+- `devgen_lite_capture_screen`: added pre-decode raw PNG SHA-256 hash deduplication skipping `PNG.sync.read`, downscaling, blank scanning, and re-encoding when raw bytes and effective scaling match the previous capture (#51).
+- `devgen_lite_capture_motion_reel`: added configurable `frameCount` (`2–8`, default `3`), default `maxDimension: 1024`, single-pass PNG decode/scaling, consecutive frame deduplication omitting duplicate Base64 image blocks, and factual per-frame/reel-level `timestampMs`, `offsetMs`, `intervalMs`, `latencyMs`, `byteLength`, `isBlank`, and `effectiveFps` metadata (#52).
+- Clean-room reproducible `devgen.DevGenSlice` DEX helper (`android-helpers/src/devgen/DevGenSlice.java`, `DEX 038`, `10,096` bytes, SHA-256 `40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f`) using `MediaMetadataRetriever` over a public `MediaDataSource` / `RandomAccessFile` wrapper for on-device MP4 Contact Sheet PNG + JSON extraction (#53).
+- `devgen_lite_capture_motion_reel` `mode: "high_fps"`: hardware 60fps `screenrecord` + on-device `DevGenSlice` returning a single Contact Sheet PNG (`emittedImageCount: 1`), scaled crop support, strict `finally` temp-file cleanup, and `BLANK_FRAME_NOTICE` reporting while keeping `mode: "burst"` unchanged as default (#54).
+
+### Changed
+- Simplified `devgen_lite_extract_motion_physics` by dropping heuristic motion preset labels and keeping factual raw pixel-diff timeline evidence (#49).
+- Removed stale `1.0.4` version pin from `npx` install examples in docs (#48).
+- Bumped `package.json` and `package-lock.json` to `1.1.0` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
 ## [1.0.5] - 2026-12-27
 
 ### Changed
