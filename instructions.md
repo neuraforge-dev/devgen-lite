@@ -40,7 +40,7 @@ Structural text responses avoid image payloads but still consume text tokens; la
 - Bounded discovery reports applied limits and live observations. Discovery interactions can activate state-changing controls; no semantic safety screening is performed. Label filtering remains a heuristic policy, not a safety guarantee; eligible-label exhaustion does not establish full app coverage.
 - DevGen Lite operates as a stateless hardware bridge without persistent topology caching. Traversal stack and attempted labels are call-local: automatic frontier resume is not supported. New exploration sessions start fresh; re-check live state before using recorded routes.
 - Cloning proceeds through reference study, separately approved target implementation and evidence comparison. Optical captures and motion traces are raw observations; source design tokens and original animation parameters are not recovered. Read `evidenceBoundary` and provenance: correspondence, build freshness and visual/behavioral parity remain unverified. Comparison is not clone certification.
-- Motion timelines report raw framebuffer pixel-diff percentages and host wall-clock timestamps rather than inferred easing curves or recovered animator parameters. Only live consistent, settled target reads yield dependable observations.
+- Motion timelines (`devgen_lite_extract_motion_physics`) report raw framebuffer pixel-diff percentages and host wall-clock timestamps rather than inferred easing curves or recovered animator parameters. Only live consistent, settled target reads yield dependable observations.
 
 ## 6. Privacy & Diagnostics
 - Redacted, pseudonymized friction diagnostics (`ERROR`, `LATENCY_SPIKE`, `APP_CRASH`) are emitted to `stderr` only — zero disk writes are performed.

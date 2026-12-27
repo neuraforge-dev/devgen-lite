@@ -3,8 +3,10 @@ import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
 import type { MotionTriggerAction } from '../../types/vision.js';
 import { formatTriggerActionSummary } from '../../vision/slice-helper.js';
+import { MOTION_SWIPE_DIRECTIONS } from '../../vision/motion-physics-engine.js';
 
 const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
+const ALLOWED_MOTION_SWIPE_DIRECTIONS = new Set<string>(MOTION_SWIPE_DIRECTIONS);
 
 function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
   if (raw === undefined) return undefined;
@@ -251,6 +253,12 @@ export async function handleMotionTool(
       if (rawAction && !['tap', 'swipe', 'none'].includes(rawAction)) {
         throw new Error(`Invalid action "${rawAction}" for devgen_lite_extract_motion_physics. Allowed: "tap", "swipe", "none".`);
       }
+      const rawSwipeDirection = args.swipeDirection;
+      if (rawSwipeDirection !== undefined && (typeof rawSwipeDirection !== 'string' || !ALLOWED_MOTION_SWIPE_DIRECTIONS.has(rawSwipeDirection))) {
+        throw new Error(
+          `Invalid swipeDirection "${String(rawSwipeDirection)}" for devgen_lite_extract_motion_physics. Allowed: "up", "down", "left", "right".`
+        );
+      }
       const sampleWindowMs = args.sampleWindowMs !== undefined
         ? parseNumeric(args.sampleWindowMs, 'sampleWindowMs')
         : undefined;
@@ -262,7 +270,7 @@ export async function handleMotionTool(
         x,
         y,
         action: rawAction as 'tap' | 'swipe' | 'none' | undefined,
-        swipeDirection: args.swipeDirection as 'up' | 'down' | 'left' | 'right' | undefined,
+        swipeDirection: rawSwipeDirection as 'up' | 'down' | 'left' | 'right' | undefined,
         sampleWindowMs,
         serial: args.serial as string | undefined,
       });
@@ -271,7 +279,7 @@ export async function handleMotionTool(
         (p) => `  • ${p.timestampMs}ms: Changed pixels: ${p.pixelDeviation === undefined ? 'unavailable' : `${p.pixelDeviation}%`}`
       );
 
-      const frameLabel = `${profile.sampledFrames} sampled frame${profile.sampledFrames === 1 ? '' : 's'}`;
+      const frameLabel = `${profile.sampledFrames} intermediate frame${profile.sampledFrames === 1 ? '' : 's'}`;
       const temporal = profile.temporalEvidence;
       const requestedMs = temporal?.requestedSampleWindowMs ?? profile.sampleWindowMs;
       const appliedMs = temporal?.appliedSampleWindowMs ?? profile.sampleWindowMs;
@@ -280,6 +288,10 @@ export async function handleMotionTool(
         ? `requested ${requestedMs}ms, applied ${appliedMs}ms, actual elapsed ${elapsedMs}ms`
         : `requested ${requestedMs}ms, applied ${appliedMs}ms`;
       const samplingSummary = `Sampling: ${frameLabel} (${windowDetail}; settledState: NOT_VERIFIED)`;
+      const blankFrameCount = temporal?.blankFrameCount ?? temporal?.captures.filter((c) => c.isBlank === true).length ?? 0;
+      const classification = temporal?.classification ?? 'NOT_REPORTED';
+      const clock = temporal?.clock ?? 'HOST_WALL_CLOCK_MS';
+      const provenanceSummary = `Provenance: classification=${classification} | clock=${clock} (host-side elapsed includes capture/decode overhead; baseline 0ms is a compatibility convention)`;
 
       const payload = {
         profile,
@@ -291,7 +303,11 @@ export async function handleMotionTool(
       const lines: string[] = [
         `⚡ **Motion Timeline:** ${profile.summary}`,
         `• ${samplingSummary}`,
+        `• ${provenanceSummary}`,
         `• Screen Association: unverified; capture-window screen provenance is unavailable.`,
+        ...(blankFrameCount > 0
+          ? [`⚠️ ${BLANK_FRAME_NOTICE} (${blankFrameCount} capture(s) flagged; 0% pixel change may reflect a blank/near-black/uniform or FLAG_SECURE capture rather than a static app UI.)`]
+          : []),
         `• Sample Points:`,
         ...samplePointsSummary,
       ];
