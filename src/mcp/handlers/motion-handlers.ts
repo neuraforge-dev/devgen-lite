@@ -121,6 +121,8 @@ export async function handleMotionTool(
           sheetHeight: sheet.sheetHeight,
           tileWidth: sheet.tileWidth,
           tileHeight: sheet.tileHeight,
+          syncFallbackCount: sheet.syncFallbackCount,
+          duplicateFrameCount: sheet.duplicateFrameCount,
           byteLength: sheet.byteLength,
           totalDurationMs: sheet.totalDurationMs,
           frames: sheet.frames,
@@ -128,12 +130,21 @@ export async function handleMotionTool(
           ...(sheet.triggerResult ? { triggerResult: sheet.triggerResult } : {}),
         };
 
+        const syncFallbackNotice = sheet.syncFallbackCount > 0
+          ? `${sheet.syncFallbackCount} tile(s) fell back to OPTION_CLOSEST_SYNC; exact decoded frame timestamps may differ from requestedMs.`
+          : undefined;
+        const duplicateTileNotice = sheet.duplicateFrameCount > 0
+          ? `${sheet.duplicateFrameCount} tile(s) are pixel-identical to the previous tile.`
+          : undefined;
+
         const lines: string[] = [
           `🎞️ **Motion Contact Sheet (high_fps):** ${sheet.gridCols}x${sheet.gridRows} grid (${sheet.frameCount} tile(s), ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height})`,
           ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
+          ...(syncFallbackNotice ? [`ℹ️ ${syncFallbackNotice}`] : []),
+          ...(duplicateTileNotice ? [`ℹ️ ${duplicateTileNotice}`] : []),
           ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
           ...sheet.frames.map((f) =>
-            `  • #${f.index} [r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}`
+            `  • #${f.index} [r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}`
           ),
         ];
         if (hasBlankTile) {

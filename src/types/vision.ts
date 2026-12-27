@@ -259,6 +259,10 @@ export interface ContactSheetFrameMetadata {
   requestedMs: number;
   /** True when sampled pixels in this tile are near-black or uniform */
   isBlank: boolean;
+  /** True when OPTION_CLOSEST returned null and DevGenSlice fell back to OPTION_CLOSEST_SYNC */
+  usedSyncFallback: boolean;
+  /** True when this tile is pixel-identical (Bitmap.sameAs) to the previous tile */
+  isDuplicateOfPrevious: boolean;
 }
 
 export interface HighFpsMotionReelResult {
@@ -283,6 +287,10 @@ export interface HighFpsMotionReelResult {
   tileWidth: number;
   /** Individual tile height in pixels */
   tileHeight: number;
+  /** Count of tiles that fell back to OPTION_CLOSEST_SYNC */
+  syncFallbackCount: number;
+  /** Count of tiles pixel-identical to their previous tile */
+  duplicateFrameCount: number;
   /** Contact sheet PNG payload size in bytes */
   byteLength: number;
   /** Total host wall-clock duration of the high_fps capture pipeline in ms */

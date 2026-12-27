@@ -1208,7 +1208,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+        return '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6  /data/local/tmp/devgen-lite-slice-cleanroom-00b0d63eacf5.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1224,13 +1224,15 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
           sheetHeight: 720,
           tileWidth: 224,
           tileHeight: 360,
+          syncFallbackCount: 0,
+          duplicateFrameCount: 0,
           frames: [
-            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false },
-            { index: 1, row: 0, col: 1, requestedMs: 200, isBlank: false },
-            { index: 2, row: 0, col: 2, requestedMs: 400, isBlank: true },
-            { index: 3, row: 1, col: 0, requestedMs: 600, isBlank: false },
-            { index: 4, row: 1, col: 1, requestedMs: 800, isBlank: false },
-            { index: 5, row: 1, col: 2, requestedMs: 1000, isBlank: false },
+            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 1, row: 0, col: 1, requestedMs: 200, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 2, row: 0, col: 2, requestedMs: 400, isBlank: true, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 3, row: 1, col: 0, requestedMs: 600, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 4, row: 1, col: 1, requestedMs: 800, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 5, row: 1, col: 2, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
           ],
         });
       }
@@ -1298,6 +1300,8 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
   assert.match(text, /3x2 grid/);
   assert.match(text, /1000ms video/);
   assert.match(text, /Blank\/black frame detected.*FLAG_SECURE/);
+  assert.doesNotMatch(text, /OPTION_CLOSEST_SYNC|\[sync-fallback\]/);
+  assert.doesNotMatch(text, /pixel-identical|\[dup\]/);
 });
 
 test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/crop, and cleans up on screenrecord failure', async () => {
@@ -1308,7 +1312,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+        return '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6  /data/local/tmp/devgen-lite-slice-cleanroom-00b0d63eacf5.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1508,7 +1512,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+        return '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6  /data/local/tmp/devgen-lite-slice-cleanroom-00b0d63eacf5.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1524,13 +1528,14 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
         return JSON.stringify({
           status: 'ok', videoDurationMs: 1000, frameCount: 6, gridCols: 3, gridRows: 2,
           sheetWidth: 672, sheetHeight: 720, tileWidth: 224, tileHeight: 360,
+          syncFallbackCount: 0, duplicateFrameCount: 0,
           frames: [
-            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false },
-            { index: 1, row: 0, col: 1, requestedMs: 200, isBlank: false },
-            { index: 2, row: 0, col: 2, requestedMs: 400, isBlank: false },
-            { index: 3, row: 1, col: 0, requestedMs: 600, isBlank: false },
-            { index: 4, row: 1, col: 1, requestedMs: 800, isBlank: false },
-            { index: 5, row: 1, col: 2, requestedMs: 1000, isBlank: false },
+            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 1, row: 0, col: 1, requestedMs: 200, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 2, row: 0, col: 2, requestedMs: 400, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 3, row: 1, col: 0, requestedMs: 600, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 4, row: 1, col: 1, requestedMs: 800, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 5, row: 1, col: 2, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
           ],
         });
       }
@@ -1590,20 +1595,21 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+        return '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6  /data/local/tmp/devgen-lite-slice-cleanroom-00b0d63eacf5.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
         return JSON.stringify({
           status: 'ok', videoDurationMs: 0, frameCount: 6, gridCols: 3, gridRows: 2,
           sheetWidth: 672, sheetHeight: 720, tileWidth: 224, tileHeight: 360,
+          syncFallbackCount: 0, duplicateFrameCount: 5,
           frames: [
-            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false },
-            { index: 1, row: 0, col: 1, requestedMs: 0, isBlank: false },
-            { index: 2, row: 0, col: 2, requestedMs: 0, isBlank: false },
-            { index: 3, row: 1, col: 0, requestedMs: 0, isBlank: false },
-            { index: 4, row: 1, col: 1, requestedMs: 0, isBlank: false },
-            { index: 5, row: 1, col: 2, requestedMs: 0, isBlank: false },
+            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+            { index: 1, row: 0, col: 1, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: true },
+            { index: 2, row: 0, col: 2, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: true },
+            { index: 3, row: 1, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: true },
+            { index: 4, row: 1, col: 1, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: true },
+            { index: 5, row: 1, col: 2, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: true },
           ],
         });
       }
@@ -1636,7 +1642,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+        return '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6  /data/local/tmp/devgen-lite-slice-cleanroom-00b0d63eacf5.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1682,5 +1688,93 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
   assert.match(stopCmd, /kill -INT/);
   assert.match(stopCmd, /kill -KILL/);
   assert.match(rmCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png \/data\/local\/tmp\/devgen_reel_.*\.pid$/);
+});
+
+test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFrameCount, notices, and rejects malformed slice JSON', async () => {
+  SliceHelper.clearDeploymentCache();
+  const sheetPng = coloredFrameBuffer(672, 720, 60, 120, 180);
+  let slicePayload: string = JSON.stringify({
+    status: 'ok', videoDurationMs: 1000, frameCount: 3, gridCols: 2, gridRows: 2,
+    sheetWidth: 448, sheetHeight: 720, tileWidth: 224, tileHeight: 360,
+    syncFallbackCount: 1, duplicateFrameCount: 1,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 500, isBlank: false, usedSyncFallback: true, isDuplicateOfPrevious: false },
+      { index: 2, row: 1, col: 0, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: true },
+    ],
+  });
+  const bridge = {
+    resolveActiveSerial: async () => 'hifps-honesty-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6  /data/local/tmp/devgen-lite-slice-cleanroom-00b0d63eacf5.dex';
+      }
+      if (cmd === 'wm size') return 'Physical size: 1800x2880';
+      if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
+      return '';
+    },
+    startShell: () => ({ promise: Promise.resolve(''), terminate: () => {} }),
+    readBinaryStream: async () => sheetPng,
+  } as unknown as AdbBridge;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
+
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 3 });
+  assert.ok(res);
+  const sc = res.structuredContent as Record<string, unknown>;
+  assert.equal(sc.syncFallbackCount, 1);
+  assert.equal(sc.duplicateFrameCount, 1);
+  const frames = sc.frames as Array<{ usedSyncFallback: boolean; isDuplicateOfPrevious: boolean }>;
+  assert.equal(frames[1].usedSyncFallback, true);
+  assert.equal(frames[2].isDuplicateOfPrevious, true);
+  const text = res.content.map(item => item.text ?? '').join('\n');
+  assert.match(text, /1 tile\(s\) fell back to OPTION_CLOSEST_SYNC/);
+  assert.match(text, /1 tile\(s\) are pixel-identical to the previous tile/);
+  assert.match(text, /#1 \[r0,c1\] @ 500ms \[sync-fallback\]/);
+  assert.match(text, /#2 \[r1,c0\] @ 1000ms \[dup\]/);
+
+  // Malformed: missing syncFallbackCount
+  slicePayload = JSON.stringify({
+    status: 'ok', videoDurationMs: 1000, frameCount: 2, gridCols: 2, gridRows: 1,
+    sheetWidth: 448, sheetHeight: 360, tileWidth: 224, tileHeight: 360,
+    duplicateFrameCount: 0,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
+    /missing valid numeric field "syncFallbackCount"/
+  );
+
+  // Malformed: non-boolean usedSyncFallback
+  slicePayload = JSON.stringify({
+    status: 'ok', videoDurationMs: 1000, frameCount: 2, gridCols: 2, gridRows: 1,
+    sheetWidth: 448, sheetHeight: 360, tileWidth: 224, tileHeight: 360,
+    syncFallbackCount: 0, duplicateFrameCount: 0,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: 'yes', isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
+    /missing valid boolean field "usedSyncFallback"/
+  );
+
+  // Malformed: negative duplicateFrameCount
+  slicePayload = JSON.stringify({
+    status: 'ok', videoDurationMs: 1000, frameCount: 2, gridCols: 2, gridRows: 1,
+    sheetWidth: 448, sheetHeight: 360, tileWidth: 224, tileHeight: 360,
+    syncFallbackCount: 0, duplicateFrameCount: -1,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
+    /invalid non-negative integer field "duplicateFrameCount"/
+  );
 });
 

@@ -10,7 +10,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f';
+const SLICE_DEX_SHA256 = '00b0d63eacf53302bc967191aa850a7f0cab602722f7adbbfca885e04b1590d6';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 4_000_000;
 const MIN_RECORDING_DIM = 160;
@@ -119,6 +119,8 @@ interface RawSliceOutput {
   sheetHeight: number;
   tileWidth: number;
   tileHeight: number;
+  syncFallbackCount: number;
+  duplicateFrameCount: number;
   frames: ContactSheetFrameMetadata[];
   code?: string;
   message?: string;
@@ -152,14 +154,38 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
     'sheetHeight',
     'tileWidth',
     'tileHeight',
+    'syncFallbackCount',
+    'duplicateFrameCount',
   ];
   for (const field of requiredNums) {
     if (typeof obj[field] !== 'number' || !Number.isFinite(obj[field] as number)) {
       throw new Error(`DevGenSlice output is missing valid numeric field "${field}".`);
     }
   }
+  if (!Number.isInteger(obj.syncFallbackCount) || (obj.syncFallbackCount as number) < 0) {
+    throw new Error('DevGenSlice output has invalid non-negative integer field "syncFallbackCount".');
+  }
+  if (!Number.isInteger(obj.duplicateFrameCount) || (obj.duplicateFrameCount as number) < 0) {
+    throw new Error('DevGenSlice output has invalid non-negative integer field "duplicateFrameCount".');
+  }
   if (!Array.isArray(obj.frames)) {
     throw new Error('DevGenSlice output is missing valid "frames" array.');
+  }
+  for (let i = 0; i < obj.frames.length; i++) {
+    const f = obj.frames[i] as unknown as Record<string, unknown>;
+    if (!f || typeof f !== 'object') {
+      throw new Error(`DevGenSlice output frames[${i}] must be an object.`);
+    }
+    for (const nf of ['index', 'row', 'col', 'requestedMs'] as const) {
+      if (typeof f[nf] !== 'number' || !Number.isFinite(f[nf] as number)) {
+        throw new Error(`DevGenSlice output frames[${i}] is missing valid numeric field "${nf}".`);
+      }
+    }
+    for (const bf of ['isBlank', 'usedSyncFallback', 'isDuplicateOfPrevious'] as const) {
+      if (typeof f[bf] !== 'boolean') {
+        throw new Error(`DevGenSlice output frames[${i}] is missing valid boolean field "${bf}".`);
+      }
+    }
   }
   return obj as RawSliceOutput;
 }
@@ -338,11 +364,13 @@ export class SliceHelper {
       }
 
       const frames: ContactSheetFrameMetadata[] = meta.frames.map((frame) => ({
-        index: Number(frame.index),
-        row: Number(frame.row),
-        col: Number(frame.col),
-        requestedMs: Number(frame.requestedMs),
-        isBlank: Boolean(frame.isBlank),
+        index: frame.index,
+        row: frame.row,
+        col: frame.col,
+        requestedMs: frame.requestedMs,
+        isBlank: frame.isBlank,
+        usedSyncFallback: frame.usedSyncFallback,
+        isDuplicateOfPrevious: frame.isDuplicateOfPrevious,
       }));
 
       const zeroDurationNotice = meta.videoDurationMs === 0
@@ -361,6 +389,8 @@ export class SliceHelper {
         sheetHeight: meta.sheetHeight,
         tileWidth: meta.tileWidth,
         tileHeight: meta.tileHeight,
+        syncFallbackCount: meta.syncFallbackCount,
+        duplicateFrameCount: meta.duplicateFrameCount,
         byteLength: pngBuffer.length,
         totalDurationMs: Date.now() - start,
         base64: pngBuffer.toString('base64'),

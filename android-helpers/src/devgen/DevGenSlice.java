@@ -137,6 +137,7 @@ public final class DevGenSlice {
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         FileMediaDataSource dataSource = null;
         Bitmap sheet = null;
+        Bitmap prevTile = null;
         try {
             try {
                 dataSource = new FileMediaDataSource(mp4Path);
@@ -171,6 +172,8 @@ public final class DevGenSlice {
             int tileHeight = 0;
             int sheetWidth = 0;
             int sheetHeight = 0;
+            int syncFallbackCount = 0;
+            int duplicateFrameCount = 0;
 
             StringBuilder framesJson = new StringBuilder();
             framesJson.append('[');
@@ -179,9 +182,14 @@ public final class DevGenSlice {
                 long requestedMs = Math.round(((double) durationMs * (double) i) / (double) (frameCount - 1));
                 long requestedUs = requestedMs * 1000L;
 
+                boolean usedSyncFallback = false;
                 Bitmap raw = retriever.getFrameAtTime(requestedUs, MediaMetadataRetriever.OPTION_CLOSEST);
                 if (raw == null) {
                     raw = retriever.getFrameAtTime(requestedUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    if (raw != null) {
+                        usedSyncFallback = true;
+                        syncFallbackCount++;
+                    }
                 }
                 if (raw == null) {
                     emitError("FRAME_DECODE_FAILED", "No frame decoded at index " + i);
@@ -228,6 +236,10 @@ public final class DevGenSlice {
                     }
 
                     boolean isBlank = isTileBlankOrUniform(tile);
+                    boolean isDuplicate = (prevTile != null && tile.sameAs(prevTile));
+                    if (isDuplicate) {
+                        duplicateFrameCount++;
+                    }
                     int row = i / gridCols;
                     int col = i % gridCols;
                     Rect srcRect = new Rect(0, 0, tileWidth, tileHeight);
@@ -238,6 +250,11 @@ public final class DevGenSlice {
                             (row + 1) * tileHeight);
                     canvas.drawBitmap(tile, srcRect, dstRect, null);
 
+                    if (prevTile != null) {
+                        prevTile.recycle();
+                    }
+                    prevTile = tile;
+
                     if (i > 0) {
                         framesJson.append(',');
                     }
@@ -246,15 +263,19 @@ public final class DevGenSlice {
                             .append(",\"col\":").append(col)
                             .append(",\"requestedMs\":").append(requestedMs)
                             .append(",\"isBlank\":").append(isBlank)
+                            .append(",\"usedSyncFallback\":").append(usedSyncFallback)
+                            .append(",\"isDuplicateOfPrevious\":").append(isDuplicate)
                             .append('}');
                 } finally {
-                    if (tile != null && tile != cropped && tile != raw) {
+                    if (tile != null && tile != prevTile && tile != cropped && tile != raw) {
                         tile.recycle();
                     }
-                    if (cropped != null && cropped != raw) {
+                    if (cropped != null && cropped != prevTile && cropped != raw) {
                         cropped.recycle();
                     }
-                    raw.recycle();
+                    if (raw != prevTile) {
+                        raw.recycle();
+                    }
                 }
             }
             framesJson.append(']');
@@ -295,6 +316,8 @@ public final class DevGenSlice {
                     .append(",\"sheetHeight\":").append(sheetHeight)
                     .append(",\"tileWidth\":").append(tileWidth)
                     .append(",\"tileHeight\":").append(tileHeight)
+                    .append(",\"syncFallbackCount\":").append(syncFallbackCount)
+                    .append(",\"duplicateFrameCount\":").append(duplicateFrameCount)
                     .append(",\"frames\":").append(framesJson.toString())
                     .append('}');
             System.out.println(out.toString());
@@ -304,6 +327,9 @@ public final class DevGenSlice {
             emitError("SLICE_FAILED", safeClassName(err));
             return 6;
         } finally {
+            if (prevTile != null) {
+                prevTile.recycle();
+            }
             if (sheet != null) {
                 sheet.recycle();
             }
