@@ -20,11 +20,12 @@ import {
 import { CLEAN_ROOM_PINCH_DEX_BASE64 } from './clean-room-pinch-dex.js';
 import { Point } from '../types/gesture.js';
 
-export type PinchHelperErrorCode = 'UNSUPPORTED_API_LEVEL';
+export type PinchHelperErrorCode = 'UNSUPPORTED_API_LEVEL' | 'PINCH_EXECUTION_FAILED';
 
 /**
- * Typed, structured compatibility error thrown when clean-room DevGenPinch execution is
- * explicitly requested on an unsupported or unknown Android API level.
+ * Typed, structured error thrown by PinchHelper when clean-room execution fails the Android
+ * API compatibility gate or when the helper fails after launch / with ambiguous output where
+ * dispatching a duplicate parallel-swipe fallback would be unsafe.
  */
 export class PinchHelperError extends Error {
   readonly code: PinchHelperErrorCode;
@@ -34,7 +35,7 @@ export class PinchHelperError extends Error {
   constructor(
     code: PinchHelperErrorCode,
     message: string,
-    sdkVersion: number | undefined,
+    sdkVersion?: number,
     supportedSdkLevels: readonly number[] = CLEAN_ROOM_SUPPORTED_SDK_LEVELS
   ) {
     super(message);
@@ -45,12 +46,6 @@ export class PinchHelperError extends Error {
   }
 }
 
-export interface PinchRuntimeTargetConfig {
-  readonly activeTarget: 'legacyEmbedded' | 'cleanRoom';
-  readonly allowlist: readonly string[];
-  readonly cleanRoomArtifact?: CleanRoomHelperArtifact;
-}
-
 export interface PinchExecutionOptions {
   readonly signal?: AbortSignal;
   readonly deadlineAt?: number;
@@ -59,6 +54,34 @@ export interface PinchExecutionOptions {
    * `PinchHelperError('UNSUPPORTED_API_LEVEL')` instead of routing to `legacyEmbedded`.
    */
   readonly strictCleanRoom?: boolean;
+}
+
+const POST_DISPATCH_OR_UNCERTAIN_PINCH_REGEX =
+  /(?:DEVGEN_PINCH_ERR:INJECT_REJECTED|DEVGEN_PINCH_ERR:INVOKE_FAILED:|DEVGEN_PINCH_ERROR:|^\s*at\s+[A-Za-z0-9_.$<>]+\(|\bCaused\s+by:|\bFATAL\s+EXCEPTION\b|\bException\s+in\s+thread\b|\bSegmentation\s+fault\b|^\s*Aborted(?:\s*\(core\s+dumped\))?\s*$|^\s*Killed\s*$)/m;
+
+const MIXED_PINCH_EXECUTION_TOKEN_REGEX =
+  /(?:DEVGEN_PINCH_ERR:INJECT_REJECTED|DEVGEN_PINCH_ERR:INVOKE_FAILED:|DEVGEN_PINCH_ERROR:|\bDEVGEN_PINCH_OK\b)/m;
+
+function hasTrimmedLine(output: string, token: string): boolean {
+  return output.split(/\r?\n/).some((line) => line.trim() === token);
+}
+
+/**
+ * Returns true only for deterministic pre-dispatch helper rejections that happen before
+ * `IInputManager.injectInputEvent()` can emit any `MotionEvent` on the device.
+ */
+function isPreDispatchPinchRejection(output: string): boolean {
+  if (
+    POST_DISPATCH_OR_UNCERTAIN_PINCH_REGEX.test(output) ||
+    hasTrimmedLine(output, 'DEVGEN_PINCH_OK')
+  ) {
+    return false;
+  }
+  return (
+    hasTrimmedLine(output, 'DEVGEN_PINCH_ERR:INVALID_ARGS') ||
+    hasTrimmedLine(output, 'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE') ||
+    /^Usage:\s*DevGenPinch\b/m.test(output)
+  );
 }
 
 /**
@@ -94,13 +117,14 @@ const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';
 const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);
 
 /**
- * Pre-staged, immutable exact-hash allowlist for a future explicit clean-room DevGenPinch
- * activation (DEX 038, 7,396 bytes, CI run 52075156483, source commit
+ * Pre-staged, immutable, module-private exact-hash allowlist for a future explicit clean-room
+ * DevGenPinch activation (DEX 038, 7,396 bytes, CI run 52075156483, source commit
  * 2dc030bb724d68ca91db9c56ed17b3b02d4b988a, reproduced post-PR #43 in run 52077047045).
- * NOT wired into ACTIVE_PINCH_TARGET or TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST.
- * Verified statically by `scripts/verify-dex.mjs` against `android-helpers/dex-manifest.json`.
+ * Never exported, never mutable, and NOT wired into ACTIVE_PINCH_TARGET or
+ * TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST.
+ * Verified structurally by `scripts/verify-dex.mjs` against `android-helpers/dex-manifest.json`.
  */
-export const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([
+const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([
   '54536cf5f1655c0319bb068f7744d7477bc524e11e01b306194c10f89c5fae00',
 ]);
 
@@ -147,27 +171,19 @@ export class PinchHelper {
   }
 
   /**
-   * Returns a validated, inactive clean-room deployment configuration prepared for future
-   * explicit activation (and deterministic host-side testing). Never modifies production
-   * `ACTIVE_PINCH_TARGET` or `TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST`.
+   * Non-executing integrity check validating the embedded clean-room DevGenPinch DEX against
+   * the module-private `PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST`. Accepts no caller input and
+   * never activates, deploys, or exposes a runnable clean-room configuration.
    */
-  static getPreparedCleanRoomConfig(): PinchRuntimeTargetConfig {
+  static validatePreparedCleanRoomArtifact(): void {
     const expectedSha256 = PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST[0];
-    const validated = validateCleanRoomHelperArtifact({
+    validateCleanRoomHelperArtifact({
       helperName: 'DevGenPinch',
       remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
       legacySha256: LEGACY_PINCH_DEX_SHA256,
       artifact: { base64: CLEAN_ROOM_PINCH_DEX_BASE64, expectedSha256 },
       allowlist: PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST,
     });
-    return {
-      activeTarget: 'cleanRoom',
-      allowlist: PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST,
-      cleanRoomArtifact: {
-        base64: validated.base64,
-        expectedSha256: validated.expectedSha256,
-      },
-    };
   }
 
   /**
@@ -247,7 +263,20 @@ export class PinchHelper {
   /**
    * Executes a synchronized dual-pointer pinch gesture on the device using devgen-pinch.dex.
    * Assigns distinct MotionEvent pointer IDs (Pointer 0 for Finger 1, Pointer 1 for Finger 2).
-   * Production execution remains on `legacyEmbedded` while `ACTIVE_PINCH_TARGET === 'legacyEmbedded'`.
+   *
+   * Trust boundary: always binds exclusively to module-private `ACTIVE_PINCH_TARGET`,
+   * `TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST`, and `CLEAN_ROOM_PINCH_DEX_BASE64` — callers cannot
+   * inject an allowlist or arbitrary DEX artifact.
+   *
+   * Return & error semantics:
+   * - Returns `true` only when the helper emits an exact `DEVGEN_PINCH_OK` line with no error markers.
+   * - Returns `false` only for confirmed pre-dispatch rejections (missing/corrupt DEX,
+   *   `DEVGEN_PINCH_ERR:INVALID_ARGS`, `DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE`, or legacy `Usage:`)
+   *   where no `MotionEvent` could have been injected, allowing safe fallback.
+   * - Throws `DexDeploymentError`, `PinchHelperError`, `AbortError`, or transport errors for
+   *   integrity failures, API incompatibilities, cancellations, post-dispatch rejections
+   *   (`INJECT_REJECTED` / `INVOKE_FAILED`), crashes, or ambiguous output so callers never
+   *   dispatch a duplicate gesture after possible partial execution.
    */
   static async pinch(
     bridge: AdbBridge,
@@ -257,39 +286,6 @@ export class PinchHelper {
     f2From: Point,
     f2To: Point,
     durationMs: number,
-    options?: PinchExecutionOptions
-  ): Promise<boolean> {
-    return PinchHelper.pinchWithConfig(
-      bridge,
-      serial,
-      f1From,
-      f1To,
-      f2From,
-      f2To,
-      durationMs,
-      {
-        activeTarget: ACTIVE_PINCH_TARGET,
-        allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST,
-        cleanRoomArtifact: getInternalCleanRoomCandidate(),
-      },
-      options
-    );
-  }
-
-  /**
-   * Internal execution helper accepting an explicit target configuration for deterministic
-   * host-side regression testing of clean-room SDK gating, integrity failure propagation, and
-   * legacy routing without altering production `ACTIVE_PINCH_TARGET`.
-   */
-  static async pinchWithConfig(
-    bridge: AdbBridge,
-    serial: string,
-    f1From: Point,
-    f1To: Point,
-    f2From: Point,
-    f2To: Point,
-    durationMs: number,
-    config: PinchRuntimeTargetConfig,
     options?: PinchExecutionOptions
   ): Promise<boolean> {
     const signal = options?.signal;
@@ -307,7 +303,7 @@ export class PinchHelper {
     ensureActive();
     let activeDeployer = legacyDeployer;
     let activeRemotePath = REMOTE_PINCH_DEX_PATH;
-    if (config.activeTarget === 'cleanRoom') {
+    if (ACTIVE_PINCH_TARGET === 'cleanRoom') {
       const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial, { signal, deadlineAt });
       ensureActive();
       if (!probe.supported) {
@@ -325,8 +321,8 @@ export class PinchHelper {
           helperName: 'DevGenPinch',
           remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
           legacySha256: LEGACY_PINCH_DEX_SHA256,
-          artifact: config.cleanRoomArtifact,
-          allowlist: config.allowlist,
+          artifact: getInternalCleanRoomCandidate(),
+          allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST,
         });
         activeDeployer = getOrCreateCleanRoomDeployer(validated);
         activeRemotePath = validated.remotePath;
@@ -340,11 +336,20 @@ export class PinchHelper {
     try {
       const out = await bridge.executeShell(serial, cmd, undefined, false, signal);
       ensureActive();
-      if (DexDeployer.isMissingOrCorruptDexError(out)) {
+      if (DexDeployer.hasExactOutputLine(out, 'DEVGEN_PINCH_OK')) {
+        return true;
+      }
+      if (!MIXED_PINCH_EXECUTION_TOKEN_REGEX.test(out) && DexDeployer.isMissingOrCorruptDexError(out)) {
         activeDeployer.clearDeploymentCache(serial);
         return false;
       }
-      return DexDeployer.hasExactOutputLine(out, 'DEVGEN_PINCH_OK');
+      if (isPreDispatchPinchRejection(out)) {
+        return false;
+      }
+      throw new PinchHelperError(
+        'PINCH_EXECUTION_FAILED',
+        'Dual-pointer pinch helper failed after launch or returned ambiguous output; refusing duplicate parallel-swipe fallback.'
+      );
     } catch (err) {
       if (signal?.aborted || isAbortError(err) || isExpired()) {
         throw isAbortError(err) ? err : createAbortError('Pinch gesture deadline exceeded');

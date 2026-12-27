@@ -560,21 +560,28 @@ test('verifyProductionTargetConsistency rejects drift between manifest activeTar
   }
 });
 
-test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, selector, and requireSha256 invariants', () => {
+test('verifyHelperTargetConsistency enforces Inspect and Pinch AST trust-boundary, requireSha256, SDK ordering, and error-propagation invariants', () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-verify-helper-'));
   try {
     const touchDir = path.join(tempRoot, 'src', 'touch');
     fs.mkdirSync(touchDir, { recursive: true });
     const wrapperFile = path.join(touchDir, 'pinch-helper.ts');
     const cleanWrapperFile = path.join(touchDir, 'clean-room-pinch-dex.ts');
+    const engineFile = path.join(touchDir, 'touch-engine.ts');
     const legacySha = '1'.repeat(64);
     const cleanSha = '2'.repeat(64);
     const spec = {
       name: 'DevGenPinch',
+      className: 'PinchHelper',
+      executionMethod: 'pinch',
+      sdkProbeMethod: 'probeCleanRoomSdk',
       activeConst: 'ACTIVE_PINCH_TARGET',
       allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
       cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
       cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
+      requireSdkCheckBeforeDeploy: true,
+      requireCleanRoomAllowlistBinding: true,
+      forbidCallerConfigOverride: true,
     };
     const makeManifest = (activeTarget = 'legacyEmbedded', cleanShaVal = cleanSha) => ({
       helpers: {
@@ -586,143 +593,207 @@ test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, select
         },
       },
     });
+    const makeWrapperSource = ({
+      activeTarget = 'legacyEmbedded',
+      allowlistEntries = [],
+      exportAllowlist = false,
+      preparedEntries = undefined,
+      exportPrepared = false,
+      deployerBody = `return new DexDeployer({ remotePath: validated.remotePath, base64: validated.base64, requireSha256: true });`,
+      extraTopLevel = '',
+      sdkProbeBody = `const sdkInt = await bridge.getSdkVersion(serial); return { supported: CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(sdkInt) };`,
+      cleanBranchBody = `const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial); const validated = validateCleanRoomHelperArtifact({ artifact: getInternalCleanRoomCandidate(), allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST }); activeDeployer = getOrCreateCleanRoomDeployer(validated);`,
+      ensureCallBeforeIf = false,
+      extraClassMember = '',
+    } = {}) => {
+      const allowlistMod = exportAllowlist ? 'export ' : '';
+      const preparedLine =
+        preparedEntries === undefined
+          ? ''
+          : `${exportPrepared ? 'export ' : ''}const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([${preparedEntries.map((e) => `'${e}'`).join(', ')}]);\n`;
+      const ensureLine = `await activeDeployer.ensureDeployed(bridge, serial);\n`;
+      const ifBlock = `if (ACTIVE_PINCH_TARGET === 'cleanRoom') { ${cleanBranchBody} }\n`;
+      return (
+        `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = '${activeTarget}';\n` +
+        `${allowlistMod}const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([${allowlistEntries.map((e) => `'${e}'`).join(', ')}]);\n` +
+        preparedLine +
+        extraTopLevel +
+        `function getOrCreateCleanRoomDeployer(validated: any) { ${deployerBody} }\n` +
+        `export class PinchHelper {\n` +
+        `  private static async probeCleanRoomSdk(bridge: any, serial: string) { ${sdkProbeBody} }\n` +
+        `  static async pinch(bridge: any, serial: string) {\n` +
+        `    let activeDeployer: any;\n` +
+        (ensureCallBeforeIf ? ensureLine + ifBlock : ifBlock + ensureLine) +
+        `  }\n` +
+        extraClassMember +
+        `}\n`
+      );
+    };
+
     fs.writeFileSync(cleanWrapperFile, `export const CLEAN_ROOM_PINCH_DEX_BASE64 = '';\n`, 'utf8');
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET: 'legacyEmbedded' | 'cleanRoom' = 'legacyEmbedded';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST: readonly string[] = Object.freeze([]);\n` +
-      `new DexDeployer({ remotePath: p, base64: b, requireSha256: true });\n`,
-      'utf8'
-    );
+
+    // Valid inactive legacyEmbedded fixture passes
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ activeTarget: 'legacyEmbedded' }), 'utf8');
     assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec), {
       activeTarget: 'legacyEmbedded',
       allowlistEmpty: true,
     });
 
     // Reject non-empty allowlist while legacyEmbedded
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n`,
-      'utf8'
-    );
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ activeTarget: 'legacyEmbedded', allowlistEntries: [cleanSha] }), 'utf8');
     assert.throws(
       () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
       /non-empty/
     );
 
-    // Reject missing requireSha256: true
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
-      `new DexDeployer({ remotePath: p, base64: b });\n`,
-      'utf8'
-    );
+    // Reject exported TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ activeTarget: 'legacyEmbedded', exportAllowlist: true }), 'utf8');
     assert.throws(
       () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
-      /requireSha256: true/
+      /must remain module-private/
     );
 
+    // Reject requireSha256: true only in a comment or unrelated function (AST negative fixtures)
+    for (const [label, opts] of [
+      ['omitted requireSha256', { deployerBody: `return new DexDeployer({ remotePath: validated.remotePath, base64: validated.base64 });` }],
+      ['requireSha256: false', { deployerBody: `return new DexDeployer({ remotePath: validated.remotePath, base64: validated.base64, requireSha256: false });` }],
+      ['requireSha256: true in comment only', { deployerBody: `/* requireSha256: true */ return new DexDeployer({ remotePath: validated.remotePath, base64: validated.base64 });` }],
+      ['requireSha256: true in unrelated function only', {
+        deployerBody: `return new DexDeployer({ remotePath: validated.remotePath, base64: validated.base64 });`,
+        extraTopLevel: `function decoy() { return { requireSha256: true }; }\n`,
+      }],
+    ]) {
+      fs.writeFileSync(wrapperFile, makeWrapperSource(opts), 'utf8');
+      assert.throws(
+        () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+        /requireSha256: true/,
+        `expected ${label} to fail`
+      );
+    }
+
     // Reject active target drift
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n`,
-      'utf8'
-    );
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ activeTarget: 'cleanRoom', allowlistEntries: [cleanSha] }), 'utf8');
     assert.throws(
       () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
       /target mismatch/
     );
 
     // Reject legacy digest in cleanRoom allowlist
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${legacySha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n`,
-      'utf8'
-    );
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ activeTarget: 'cleanRoom', allowlistEntries: [legacySha] }), 'utf8');
     assert.throws(
       () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
       /legacyEmbedded SHA-256/
     );
 
     // Accept valid pinned cleanRoom fixture
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n`,
-      'utf8'
-    );
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ activeTarget: 'cleanRoom', allowlistEntries: [cleanSha] }), 'utf8');
     assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec), {
       activeTarget: 'cleanRoom',
       allowlistEmpty: false,
       allowlistCount: 1,
     });
 
-    // Enforce API 34 SDK check strictly before activeDeployer.ensureDeployed when required
-    const sdkSpec = { ...spec, requireSdkCheckBeforeDeploy: true };
-    assert.throws(
-      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), sdkSpec),
-      /CLEAN_ROOM_SUPPORTED_SDK_LEVELS/
-    );
+    // Reject SDK check moved to unrelated function, placed after validation/deployer, or placed after ensureDeployed
     fs.writeFileSync(
       wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n` +
-      `await activeDeployer.ensureDeployed(bridge, serial);\n` +
-      `CLEAN_ROOM_SUPPORTED_SDK_LEVELS; await bridge.getSdkVersion(serial);\n`,
+      makeWrapperSource({
+        activeTarget: 'cleanRoom',
+        allowlistEntries: [cleanSha],
+        sdkProbeBody: `return { supported: true };`,
+        extraTopLevel: `async function unrelatedSdkCheck(bridge: any) { return CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(await bridge.getSdkVersion('x')); }\n`,
+      }),
       'utf8'
     );
     assert.throws(
-      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), sdkSpec),
-      /strictly before activeDeployer\.ensureDeployed/
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /must call getSdkVersion\(\) and check CLEAN_ROOM_SUPPORTED_SDK_LEVELS\.includes/
     );
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'cleanRoom';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n` +
-      `if (CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(await bridge.getSdkVersion(serial))) {}\n` +
-      `await activeDeployer.ensureDeployed(bridge, serial);\n`,
-      'utf8'
-    );
-    assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), sdkSpec), {
-      activeTarget: 'cleanRoom',
-      allowlistEmpty: false,
-      allowlistCount: 1,
-    });
 
-    // Enforce preparedAllowlistConst while legacyEmbedded (active allowlist stays empty)
-    const preparedSpec = {
-      ...spec,
-      preparedAllowlistConst: 'PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST',
-    };
     fs.writeFileSync(
       wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
-      `export const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}']);\n` +
-      `new DexDeployer({ requireSha256: true });\n`,
+      makeWrapperSource({
+        activeTarget: 'cleanRoom',
+        allowlistEntries: [cleanSha],
+        cleanBranchBody: `const validated = validateCleanRoomHelperArtifact({ artifact: getInternalCleanRoomCandidate(), allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST }); activeDeployer = getOrCreateCleanRoomDeployer(validated); await PinchHelper.probeCleanRoomSdk(bridge, serial);`,
+      }),
       'utf8'
     );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /strictly before validateCleanRoomHelperArtifact/
+    );
+
+    fs.writeFileSync(
+      wrapperFile,
+      makeWrapperSource({
+        activeTarget: 'cleanRoom',
+        allowlistEntries: [cleanSha],
+        ensureCallBeforeIf: true,
+      }),
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /strictly after the cleanRoom SDK compatibility branch/
+    );
+
+    // Reject caller-supplied allowlist or artifact in validateCleanRoomHelperArtifact()
+    fs.writeFileSync(
+      wrapperFile,
+      makeWrapperSource({
+        activeTarget: 'cleanRoom',
+        allowlistEntries: [cleanSha],
+        cleanBranchBody: `const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial); const validated = validateCleanRoomHelperArtifact({ artifact: getInternalCleanRoomCandidate(), allowlist: callerAllowlist }); activeDeployer = getOrCreateCleanRoomDeployer(validated);`,
+      }),
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /strictly to module-private TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST/
+    );
+
+    fs.writeFileSync(
+      wrapperFile,
+      makeWrapperSource({
+        activeTarget: 'cleanRoom',
+        allowlistEntries: [cleanSha],
+        cleanBranchBody: `const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial); const validated = validateCleanRoomHelperArtifact({ artifact: callerArtifact, allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST }); activeDeployer = getOrCreateCleanRoomDeployer(validated);`,
+      }),
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('cleanRoom'), spec),
+      /strictly from getInternalCleanRoomCandidate/
+    );
+
+    // Reject reintroduced pinchWithConfig or getPreparedCleanRoomConfig methods
+    for (const method of ['pinchWithConfig', 'getPreparedCleanRoomConfig']) {
+      fs.writeFileSync(
+        wrapperFile,
+        makeWrapperSource({ extraClassMember: `  static ${method}() {}\n` }),
+        'utf8'
+      );
+      assert.throws(
+        () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), spec),
+        new RegExp(`PinchHelper\\.${method}\\(\\) must not be exposed`)
+      );
+    }
+
+    // Enforce private preparedAllowlistConst while legacyEmbedded
+    const preparedSpec = { ...spec, preparedAllowlistConst: 'PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST' };
+    fs.writeFileSync(wrapperFile, makeWrapperSource({ preparedEntries: [cleanSha] }), 'utf8');
     assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), preparedSpec), {
       activeTarget: 'legacyEmbedded',
       allowlistEmpty: true,
     });
-    for (const [label, body, pattern] of [
-      ['missing prepared allowlist', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nnew DexDeployer({ requireSha256: true });\n`, /PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST/],
-      ['wrong prepared hash', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nexport const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${'9'.repeat(64)}']);\nnew DexDeployer({ requireSha256: true });\n`, /must contain exactly/],
-      ['legacy hash in prepared allowlist', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nexport const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${legacySha}']);\nnew DexDeployer({ requireSha256: true });\n`, /legacyEmbedded SHA-256/],
-      ['extra hash in prepared allowlist', `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\nconst TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\nexport const PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze(['${cleanSha}', '${'9'.repeat(64)}']);\nnew DexDeployer({ requireSha256: true });\n`, /must contain exactly/],
+    for (const [label, opts, pattern] of [
+      ['missing prepared allowlist', { preparedEntries: undefined }, /PREPARED_CLEAN_ROOM_PINCH_ALLOWLIST/],
+      ['exported prepared allowlist', { preparedEntries: [cleanSha], exportPrepared: true }, /must remain module-private/],
+      ['wrong prepared hash', { preparedEntries: ['9'.repeat(64)] }, /must contain exactly/],
+      ['legacy hash in prepared allowlist', { preparedEntries: [legacySha] }, /legacyEmbedded SHA-256/],
+      ['extra hash in prepared allowlist', { preparedEntries: [cleanSha, '9'.repeat(64)] }, /must contain exactly/],
     ]) {
-      fs.writeFileSync(wrapperFile, body, 'utf8');
+      fs.writeFileSync(wrapperFile, makeWrapperSource(opts), 'utf8');
       assert.throws(
         () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), preparedSpec),
         pattern,
@@ -730,47 +801,52 @@ test('verifyHelperTargetConsistency enforces Inspect and Pinch allowlist, select
       );
     }
 
-    // Enforce TouchEngine.pinch error propagation (DexDeploymentError, PinchHelperError, AbortError)
+    // Enforce TouchEngine.pinch error propagation (no swallowing catch block)
     const errPropSpec = { ...spec, requirePinchErrorPropagation: true };
-    const engineFile = path.join(touchDir, 'touch-engine.ts');
-    fs.writeFileSync(
-      wrapperFile,
-      `const ACTIVE_PINCH_TARGET = 'legacyEmbedded';\n` +
-      `const TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST = Object.freeze([]);\n` +
-      `new DexDeployer({ requireSha256: true });\n`,
-      'utf8'
-    );
+    fs.writeFileSync(wrapperFile, makeWrapperSource(), 'utf8');
     fs.writeFileSync(
       engineFile,
-      '    try {\n' +
-      '      dispatchedViaDualPointer = await PinchHelper.pinch(this.bridge);\n' +
-      '    } catch (err) {\n' +
-      '      if (err instanceof DexDeploymentError || err instanceof PinchHelperError || isAbortError(err)) {\n' +
-      '        throw err;\n' +
-      '      }\n' +
-      '      dispatchedViaDualPointer = false;\n' +
-      '    }\n',
+      `export class TouchEngine {\n` +
+      `  async pinch() {\n` +
+      `    const dispatchedViaDualPointer = await PinchHelper.pinch(this.bridge);\n` +
+      `    if (!dispatchedViaDualPointer) { await this.bridge.executeShell('s', 'input swipe'); }\n` +
+      `  }\n` +
+      `}\n`,
       'utf8'
     );
     assert.deepEqual(verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), errPropSpec), {
       activeTarget: 'legacyEmbedded',
       allowlistEmpty: true,
     });
+    // Swallowing catch block setting dispatchedViaDualPointer = false fails
     fs.writeFileSync(
       engineFile,
-      '    try {\n' +
-      '      dispatchedViaDualPointer = await PinchHelper.pinch(this.bridge);\n' +
-      '    } catch (err) {\n' +
-      '      if (err instanceof DexDeploymentError || isAbortError(err)) {\n' +
-      '        throw err;\n' +
-      '      }\n' +
-      '      dispatchedViaDualPointer = false;\n' +
-      '    }\n',
+      `export class TouchEngine {\n` +
+      `  async pinch() {\n` +
+      `    let dispatchedViaDualPointer = false;\n` +
+      `    try { dispatchedViaDualPointer = await PinchHelper.pinch(this.bridge); } catch (err) { dispatchedViaDualPointer = false; }\n` +
+      `    if (!dispatchedViaDualPointer) { await this.bridge.executeShell('s', 'input swipe'); }\n` +
+      `  }\n` +
+      `}\n`,
       'utf8'
     );
     assert.throws(
       () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), errPropSpec),
-      /TouchEngine\.pinch must propagate DexDeploymentError, PinchHelperError, and abort errors/
+      /must not catch and swallow PinchHelper\.pinch\(\) errors/
+    );
+    // Catch block invoking fallback executeShell fails
+    fs.writeFileSync(
+      engineFile,
+      `export class TouchEngine {\n` +
+      `  async pinch() {\n` +
+      `    try { return await PinchHelper.pinch(this.bridge); } catch (err) { await this.bridge.executeShell('s', 'input swipe'); throw err; }\n` +
+      `  }\n` +
+      `}\n`,
+      'utf8'
+    );
+    assert.throws(
+      () => verifyHelperTargetConsistency(tempRoot, makeManifest('legacyEmbedded'), errPropSpec),
+      /must not catch and swallow PinchHelper\.pinch\(\) errors/
     );
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });

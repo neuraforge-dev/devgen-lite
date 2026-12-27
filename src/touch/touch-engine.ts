@@ -34,7 +34,7 @@ import {
   ClipboardHelperError,
   type CleanRoomDexArtifact,
 } from './clipboard-helper.js';
-import { PinchHelper, PinchHelperError } from './pinch-helper.js';
+import { PinchHelper } from './pinch-helper.js';
 import { UiNodeFinder } from './ui-node-finder.js';
 
 const VERIFY_EMPTY_RETRY_DELAY_MS = 250;
@@ -575,30 +575,26 @@ export class TouchEngine {
     const f2To = applyHumanJitter(coords.finger2.to, 1, res);
 
 
-    // Dispatch dual-pointer multi-touch pinch (Pointer 0 for Finger 1, Pointer 1 for Finger 2)
+    // Dispatch dual-pointer multi-touch pinch (Pointer 0 for Finger 1, Pointer 1 for Finger 2).
+    // Only confirmed pre-dispatch rejections (PinchHelper returning false: missing/corrupt DEX,
+    // INVALID_ARGS, SERVICE_UNAVAILABLE, or legacy Usage) fall back to parallel swipe commands.
+    // All thrown errors (integrity, compatibility, abort/deadline, post-dispatch rejection, crash,
+    // transport timeout, or ambiguous output) propagate so we never emit a duplicate gesture.
     const duration = coords.durationMs;
     this.bridge.invalidateHierarchyCache(activeSerial);
 
-    let dispatchedViaDualPointer = false;
-    try {
-      dispatchedViaDualPointer = await PinchHelper.pinch(
-        this.bridge,
-        activeSerial,
-        f1From,
-        f1To,
-        f2From,
-        f2To,
-        duration
-      );
-    } catch (err) {
-      if (err instanceof DexDeploymentError || err instanceof PinchHelperError || isAbortError(err)) {
-        throw err;
-      }
-      dispatchedViaDualPointer = false;
-    }
+    const dispatchedViaDualPointer = await PinchHelper.pinch(
+      this.bridge,
+      activeSerial,
+      f1From,
+      f1To,
+      f2From,
+      f2To,
+      duration
+    );
 
     if (!dispatchedViaDualPointer) {
-      // Fallback: parallel background sub-process swipe
+      // Fallback: parallel background sub-process swipe (confirmed pre-dispatch rejection only)
       await this.bridge.executeShell(
         activeSerial,
         `input swipe ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${duration} & ` +
