@@ -6279,11 +6279,14 @@ test('PinchHelper separates pre-dispatch fallbacks from post-dispatch/uncertain 
   }) as unknown as AdbBridge;
 
   try {
-    // Exact success token returns true
-    assert.equal(
-      await PinchHelper.pinch(makeBridge('DEVGEN_PINCH_OK\n'), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
-      true
-    );
+    // Exact standalone success token returns true (including with benign non-error notice)
+    for (const okOut of ['DEVGEN_PINCH_OK', '  DEVGEN_PINCH_OK  \r\n', 'WARNING: linker notice\nDEVGEN_PINCH_OK\n']) {
+      assert.equal(
+        await PinchHelper.pinch(makeBridge(okOut), serial, { x: 100, y: 200 }, { x: 50, y: 200 }, { x: 300, y: 200 }, { x: 350, y: 200 }, 200),
+        true,
+        `Expected success for: ${JSON.stringify(okOut)}`
+      );
+    }
 
     // Guaranteed pre-dispatch rejections return false (safe for legacy parallel-swipe fallback)
     for (const preDispatch of [
@@ -6300,15 +6303,33 @@ test('PinchHelper separates pre-dispatch fallbacks from post-dispatch/uncertain 
       );
     }
 
-    // Post-dispatch, crash, mixed, or ambiguous outputs throw PINCH_EXECUTION_FAILED (never trigger duplicate gesture)
+    // Post-dispatch, error-only, crash, mixed-marker, or ambiguous outputs throw PINCH_EXECUTION_FAILED (never trigger duplicate gesture)
     for (const uncertain of [
       '',
       'DEVGEN_PINCH_ERR:INJECT_REJECTED',
       'DEVGEN_PINCH_ERR:INJECT_REJECTED\nDEVGEN_PINCH_OK',
       'DEVGEN_PINCH_ERR:INVOKE_FAILED:SecurityException',
+      'DEVGEN_PINCH_ERR:UNKNOWN',
+      'DEVGEN_PINCH_ERROR',
+      'DEVGEN_PINCH_ERROR: unexpected failure',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:INVALID_ARGS',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERR:UNKNOWN',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERROR',
+      'DEVGEN_PINCH_OK\nDEVGEN_PINCH_ERROR: failed',
       'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_ERR:UNKNOWN',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_ERROR: failed',
       'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_OK',
+      'DEVGEN_PINCH_ERR:INVALID_ARGS\nDEVGEN_PINCH_OK_EXTRA',
       'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_ERR:INJECT_REJECTED',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_ERR:CUSTOM',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_ERROR',
+      'java.lang.ClassNotFoundException: devgen.DevGenPinch\nDEVGEN_PINCH_OK',
+      'PREFIX DEVGEN_PINCH_OK',
+      'DEVGEN_PINCH_OK SUFFIX',
+      'DEVGEN_PINCH_OK_EXTRA',
+      'NOT_DEVGEN_PINCH_OK',
       'Killed',
       'Segmentation fault',
       'Aborted (core dumped)',

@@ -56,32 +56,45 @@ export interface PinchExecutionOptions {
   readonly strictCleanRoom?: boolean;
 }
 
+const PINCH_ERROR_MARKER_REGEX = /DEVGEN_PINCH_ERR(?:OR)?/m;
+const PINCH_OK_MARKER_REGEX = /DEVGEN_PINCH_OK/m;
+const PRE_DISPATCH_ERROR_TOKENS = new Set([
+  'DEVGEN_PINCH_ERR:INVALID_ARGS',
+  'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE',
+]);
+
 const POST_DISPATCH_OR_UNCERTAIN_PINCH_REGEX =
-  /(?:DEVGEN_PINCH_ERR:INJECT_REJECTED|DEVGEN_PINCH_ERR:INVOKE_FAILED:|DEVGEN_PINCH_ERROR:|^\s*at\s+[A-Za-z0-9_.$<>]+\(|\bCaused\s+by:|\bFATAL\s+EXCEPTION\b|\bException\s+in\s+thread\b|\bSegmentation\s+fault\b|^\s*Aborted(?:\s*\(core\s+dumped\))?\s*$|^\s*Killed\s*$)/m;
+  /(?:^\s*at\s+[A-Za-z0-9_.$<>]+\(|\bCaused\s+by:|\bFATAL\s+EXCEPTION\b|\bException\s+in\s+thread\b|\bSegmentation\s+fault\b|^\s*Aborted(?:\s*\(core\s+dumped\))?\s*$|^\s*Killed\s*$)/m;
 
-const MIXED_PINCH_EXECUTION_TOKEN_REGEX =
-  /(?:DEVGEN_PINCH_ERR:INJECT_REJECTED|DEVGEN_PINCH_ERR:INVOKE_FAILED:|DEVGEN_PINCH_ERROR:|\bDEVGEN_PINCH_OK\b)/m;
-
-function hasTrimmedLine(output: string, token: string): boolean {
-  return output.split(/\r?\n/).some((line) => line.trim() === token);
+/**
+ * Returns true only when `output` contains an exact standalone `DEVGEN_PINCH_OK` line and no
+ * conflicting `DEVGEN_PINCH_ERR` / `DEVGEN_PINCH_ERROR` or helper error markers.
+ */
+function isConfirmedPinchSuccess(output: string): boolean {
+  if (PINCH_ERROR_MARKER_REGEX.test(output)) {
+    return false;
+  }
+  return DexDeployer.hasExactOutputLine(output, 'DEVGEN_PINCH_OK');
 }
 
 /**
  * Returns true only for deterministic pre-dispatch helper rejections that happen before
- * `IInputManager.injectInputEvent()` can emit any `MotionEvent` on the device.
+ * `IInputManager.injectInputEvent()` can emit any `MotionEvent` on the device, with no
+ * conflicting `DEVGEN_PINCH_OK` or unknown/post-dispatch error markers.
  */
 function isPreDispatchPinchRejection(output: string): boolean {
   if (
-    POST_DISPATCH_OR_UNCERTAIN_PINCH_REGEX.test(output) ||
-    hasTrimmedLine(output, 'DEVGEN_PINCH_OK')
+    PINCH_OK_MARKER_REGEX.test(output) ||
+    POST_DISPATCH_OR_UNCERTAIN_PINCH_REGEX.test(output)
   ) {
     return false;
   }
-  return (
-    hasTrimmedLine(output, 'DEVGEN_PINCH_ERR:INVALID_ARGS') ||
-    hasTrimmedLine(output, 'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE') ||
-    /^Usage:\s*DevGenPinch\b/m.test(output)
-  );
+  const lines = output.split(/\r?\n/).map((line) => line.trim());
+  const pinchErrLines = lines.filter((line) => PINCH_ERROR_MARKER_REGEX.test(line));
+  if (pinchErrLines.length > 0) {
+    return pinchErrLines.every((line) => PRE_DISPATCH_ERROR_TOKENS.has(line));
+  }
+  return /^Usage:\s*DevGenPinch\b/m.test(output);
 }
 
 /**
@@ -336,10 +349,14 @@ export class PinchHelper {
     try {
       const out = await bridge.executeShell(serial, cmd, undefined, false, signal);
       ensureActive();
-      if (DexDeployer.hasExactOutputLine(out, 'DEVGEN_PINCH_OK')) {
+      if (isConfirmedPinchSuccess(out)) {
         return true;
       }
-      if (!MIXED_PINCH_EXECUTION_TOKEN_REGEX.test(out) && DexDeployer.isMissingOrCorruptDexError(out)) {
+      if (
+        !PINCH_OK_MARKER_REGEX.test(out) &&
+        !PINCH_ERROR_MARKER_REGEX.test(out) &&
+        DexDeployer.isMissingOrCorruptDexError(out)
+      ) {
         activeDeployer.clearDeploymentCache(serial);
         return false;
       }
