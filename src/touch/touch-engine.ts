@@ -1,4 +1,4 @@
-import { AdbBridge, SHELL_V2_UNAVAILABLE_MESSAGE, createAbortError, dominantPackageOf, isAbortError } from '../device/adb-bridge.js';
+import { AdbBridge, SHELL_V2_UNAVAILABLE_MESSAGE, createAbortError, dominantPackageOf, isAbortError, sleepAbortable } from '../device/adb-bridge.js';
 import { DexDeploymentError } from './dex-deployer.js';
 import type { DeviceResolution, RefreshRateInfo } from '../types/device.js';
 import type {
@@ -164,13 +164,24 @@ export class TouchEngine {
     serial: string,
     from: Point,
     to: Point,
-    durationMs: number
+    durationMs: number,
+    signal?: AbortSignal
   ): Promise<void> {
     this.bridge.invalidateHierarchyCache(serial);
-    await this.bridge.executeShell(
+    const out = await this.bridge.executeShell(
       serial,
-      `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`
+      `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`,
+      undefined,
+      false,
+      signal
     );
+    if (
+      out &&
+      (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(out) ||
+        /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(out))
+    ) {
+      throw new Error(`Touch gesture failed: ${out.trim()}`);
+    }
   }
 
   /**
@@ -287,7 +298,8 @@ export class TouchEngine {
     x: number,
     y: number,
     durationMs: number = TAP_DWELL_BOUNDS_MS.default,
-    serial?: string
+    serial?: string,
+    signal?: AbortSignal
   ): Promise<GestureResult> {
     const start = Date.now();
     const activeSerial = await this.ensureSerial(serial);
@@ -300,7 +312,7 @@ export class TouchEngine {
     // The pointer never moves (0px stays far inside Android's ~8px touch slop) and the dwell
     // stays below the ~500ms long-press timeout, so this registers as a genuine tap whose
     // contact duration is exactly the requested value across Compose, Flutter, and native views.
-    await this.dispatchTouchGesture(activeSerial, target, target, touchTime);
+    await this.dispatchTouchGesture(activeSerial, target, target, touchTime, signal);
     const totalMs = Date.now() - start;
 
 
@@ -320,14 +332,15 @@ export class TouchEngine {
     x: number,
     y: number,
     durationMs?: number,
-    serial?: string
+    serial?: string,
+    signal?: AbortSignal
   ): Promise<GestureResult> {
     const start = Date.now();
     const activeSerial = await this.ensureSerial(serial);
     const res = await this.getResolution(false, activeSerial);
     const rawTarget = await this.normalizePoint(x, y, activeSerial);
     const target = rawTarget;
-    const requestedHold = durationMs || this.defaultLongPressDurationMs;
+    const requestedHold = durationMs ?? this.defaultLongPressDurationMs;
     const holdTime = Math.max(
       MIN_LONG_PRESS_DURATION_MS,
       Math.min(requestedHold, MAX_LONG_PRESS_DURATION_MS)
@@ -336,7 +349,7 @@ export class TouchEngine {
     // Natural fingertip micro-drift (within Android 8px touch-slop boundary)
     const drift = applyHumanJitter(target, 1, res);
 
-    await this.dispatchTouchGesture(activeSerial, target, drift, holdTime);
+    await this.dispatchTouchGesture(activeSerial, target, drift, holdTime, signal);
     const totalMs = Date.now() - start;
 
     const clampNote =
@@ -364,7 +377,8 @@ export class TouchEngine {
     x2: number,
     y2: number,
     durationMs?: number,
-    serial?: string
+    serial?: string,
+    signal?: AbortSignal
   ): Promise<GestureResult> {
     const start = Date.now();
     const activeSerial = await this.ensureSerial(serial);
@@ -373,9 +387,9 @@ export class TouchEngine {
 
     const distancePx = calculateDistance(from, to);
     const refreshRate = await this.getDisplayRefreshRate(activeSerial);
-    const swipeTime = calculateNaturalSwipeDuration(distancePx, durationMs || this.defaultSwipeDurationMs, refreshRate);
+    const swipeTime = calculateNaturalSwipeDuration(distancePx, durationMs ?? this.defaultSwipeDurationMs, refreshRate);
 
-    await this.dispatchTouchGesture(activeSerial, from, to, swipeTime);
+    await this.dispatchTouchGesture(activeSerial, from, to, swipeTime, signal);
     const totalMs = Date.now() - start;
     const velocity = distancePx > 0 ? (distancePx / swipeTime).toFixed(2) : '0';
 
@@ -432,7 +446,7 @@ export class TouchEngine {
 
     const distancePx = calculateDistance(from, to);
     const refreshRate = await this.getDisplayRefreshRate(activeSerial);
-    const swipeTime = calculateNaturalSwipeDuration(distancePx, options.durationMs || this.defaultSwipeDurationMs, refreshRate);
+    const swipeTime = calculateNaturalSwipeDuration(distancePx, options.durationMs ?? this.defaultSwipeDurationMs, refreshRate);
 
     // Try native atomic motionevent dispatch first.
     // Pre-DOWN unsupported command output falls back safely to input swipe; post-DOWN errors
@@ -473,10 +487,11 @@ export class TouchEngine {
       };
 
       this.bridge.invalidateHierarchyCache(activeSerial);
-      let downDispatched = false;
+      if (options.signal?.aborted) {
+        throw createAbortError('Curved swipe aborted');
+      }
       try {
-        downDispatched = true;
-        const out = await this.bridge.executeShell(activeSerial, commands.join('; '));
+        const out = await this.bridge.executeShell(activeSerial, commands.join('; '), undefined, false, options.signal);
         const isUnsupportedBeforeDispatch =
           /(?:Unknown command|command not found|^Usage:)/im.test(out);
         if (isUnsupportedBeforeDispatch) {
@@ -488,23 +503,27 @@ export class TouchEngine {
           dispatchedViaMotionEvent = true;
         }
       } catch (err) {
-        if (!downDispatched) {
-          dispatchedViaMotionEvent = false;
-        } else {
-          const errMsg = err instanceof Error ? err.message : String(err);
-          // Already handled and cleaned up above
-          if (errMsg.startsWith('Curved swipe motionevent failed:')) {
-            throw err;
-          }
-          const cleanupNote = await attemptCancelOrUp(last);
-          throw new Error(`Curved swipe motionevent failed after DOWN dispatch: ${errMsg} (${cleanupNote})`, { cause: err });
+        if (options.signal?.aborted || isAbortError(err)) {
+          throw err;
         }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        // Already handled and cleaned up above
+        if (errMsg.startsWith('Curved swipe motionevent failed:')) {
+          throw err;
+        }
+        const isPreDispatchTransportErr =
+          /\b(?:ENOENT|device offline|device\b.*not found|no devices\/emulators found)\b/i.test(errMsg);
+        if (isPreDispatchTransportErr) {
+          throw new Error(`Curved swipe failed before DOWN dispatch: ${errMsg}`, { cause: err });
+        }
+        const cleanupNote = await attemptCancelOrUp(last);
+        throw new Error(`Curved swipe motionevent failed after DOWN dispatch: ${errMsg} (${cleanupNote})`, { cause: err });
       }
     }
 
     if (!dispatchedViaMotionEvent) {
       usedFallback = true;
-      await this.dispatchTouchGesture(activeSerial, from, to, swipeTime);
+      await this.dispatchTouchGesture(activeSerial, from, to, swipeTime, options.signal);
     }
 
     const totalMs = Date.now() - start;
@@ -571,7 +590,7 @@ export class TouchEngine {
     }
     const flickDurationMs = calculateCalibratedFlickDuration(refreshRate);
 
-    await this.dispatchTouchGesture(activeSerial, startPoint, dest, flickDurationMs);
+    await this.dispatchTouchGesture(activeSerial, startPoint, dest, flickDurationMs, options.signal);
     const totalMs = Date.now() - start;
 
     return {
@@ -650,7 +669,8 @@ export class TouchEngine {
       f1To,
       f2From,
       f2To,
-      duration
+      duration,
+      options.signal ? { signal: options.signal } : undefined
     );
 
     if (!dispatchedViaDualPointer) {
@@ -658,7 +678,10 @@ export class TouchEngine {
       await this.bridge.executeShell(
         activeSerial,
         `input swipe ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${duration} & ` +
-        `input swipe ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${duration} & wait`
+        `input swipe ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${duration} & wait`,
+        undefined,
+        false,
+        options.signal
       );
     }
 
@@ -754,7 +777,8 @@ export class TouchEngine {
           this.bridge,
           activeSerial,
           activeNonce,
-          cleanRoomSnapshot
+          cleanRoomSnapshot,
+          options.signal ? { signal: options.signal } : undefined
         );
       } catch {
         return { status: 'UNCONFIRMED', reason: 'AMBIGUOUS_WRITE' };
@@ -772,7 +796,8 @@ export class TouchEngine {
               normalizedText,
               activeSerial,
               nonce,
-              cleanRoomSnapshot
+              cleanRoomSnapshot,
+              options.signal ? { signal: options.signal } : undefined
             )
           : await ClipboardHelper.setClipboard(this.bridge, normalizedText, activeSerial);
       } catch (err) {
@@ -805,7 +830,8 @@ export class TouchEngine {
                 this.bridge,
                 activeSerial,
                 nonce,
-                cleanRoomSnapshot
+                cleanRoomSnapshot,
+                options.signal ? { signal: options.signal } : undefined
               );
             } catch {
               recoveryDetail = { status: 'UNCONFIRMED', reason: 'AMBIGUOUS_WRITE' };
@@ -838,7 +864,7 @@ export class TouchEngine {
         activeNonce = nonce;
         shouldClear = Boolean(nonce) && options.clearClipboardAfterPaste !== false;
         try {
-          await this.bridge.executeShell(activeSerial, 'input keyevent 279');
+          await this.bridge.executeShell(activeSerial, 'input keyevent 279', undefined, false, options.signal);
           injectedViaClipboard = true;
         } catch (pasteErr) {
           if (shouldClear && activeNonce) {
@@ -902,6 +928,14 @@ export class TouchEngine {
         ): Promise<{ timedOut: true } | { timedOut: false; xml: string }> => {
           if (remainingMs <= 0) return { timedOut: true };
           const controller = new AbortController();
+          const onOuterAbort = () => controller.abort(options.signal?.reason ?? createAbortError('Input verification aborted'));
+          if (options.signal) {
+            if (options.signal.aborted) {
+              onOuterAbort();
+            } else {
+              options.signal.addEventListener('abort', onOuterAbort, { once: true });
+            }
+          }
           let timer: ReturnType<typeof setTimeout> | undefined;
           let timedOut = false;
           const abortPromise = new Promise<{ timedOut: true }>((resolve) => {
@@ -921,6 +955,9 @@ export class TouchEngine {
               dumpPromise.then((xml) => ({ timedOut: false as const, xml })),
               abortPromise,
             ]);
+            if (options.signal?.aborted) {
+              throw createAbortError('Input verification aborted');
+            }
             if (timedOut || controller.signal.aborted || Date.now() >= verifyDeadlineAt) {
               if (!controller.signal.aborted) {
                 controller.abort(createAbortError('Verification deadline exceeded'));
@@ -929,12 +966,18 @@ export class TouchEngine {
             }
             return result;
           } catch (err) {
+            if (options.signal?.aborted) {
+              throw err;
+            }
             if (timedOut || controller.signal.aborted || Date.now() >= verifyDeadlineAt) {
               return { timedOut: true };
             }
             throw err;
           } finally {
             if (timer !== undefined) clearTimeout(timer);
+            if (options.signal) {
+              options.signal.removeEventListener('abort', onOuterAbort);
+            }
           }
         };
         try {
@@ -1011,7 +1054,7 @@ export class TouchEngine {
               const remainingForRetry = verifyDeadlineAt - Date.now();
               if (remainingForRetry > VERIFY_EMPTY_RETRY_DELAY_MS) {
                 retriedEmpty = true;
-                await new Promise((r) => setTimeout(r, VERIFY_EMPTY_RETRY_DELAY_MS));
+                await sleepAbortable(VERIFY_EMPTY_RETRY_DELAY_MS, options.signal);
                 continue;
               }
               pasteVerification = 'UNVERIFIABLE';
@@ -1047,7 +1090,7 @@ export class TouchEngine {
           const rawDelay = options.clipboardCleanupDelayMs ?? 350;
           const clampedDelay = Number.isFinite(rawDelay) ? Math.min(5000, Math.max(0, Math.round(rawDelay))) : 350;
           if (clampedDelay > 0) {
-            await new Promise((r) => setTimeout(r, clampedDelay));
+            await sleepAbortable(clampedDelay, options.signal);
           }
         }
       }

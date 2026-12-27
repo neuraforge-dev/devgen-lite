@@ -861,7 +861,8 @@ export class ClipboardHelper {
     text: string,
     serial: string,
     nonce: string,
-    cleanRoomDex?: CleanRoomDexArtifact
+    cleanRoomDex?: CleanRoomDexArtifact,
+    options?: ClipboardBudgetOptions
   ): Promise<boolean> {
     const candidate = cleanRoomDex ?? getInternalCleanRoomCandidate();
     return setClipboardWithStdinWithAllowlist(
@@ -870,7 +871,8 @@ export class ClipboardHelper {
       serial,
       nonce,
       candidate,
-      TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST
+      TRUSTED_CLEAN_ROOM_CLIP_ALLOWLIST,
+      options
     );
   }
 

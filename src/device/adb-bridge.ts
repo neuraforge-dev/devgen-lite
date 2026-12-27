@@ -1534,9 +1534,11 @@ export class AdbBridge {
     options: {
       settle?: boolean;
       changedSince?: string;
+      initialDumpSource?: HierarchyDumpSource;
       initialSnapshot?: HierarchySnapshot;
       redactValues?: readonly string[];
       maxWaitMs?: number;
+      signal?: AbortSignal;
     } = {}
   ): Promise<ScreenContext> {
     const first = await this.acquireScreenContext(serial, options);
@@ -1575,21 +1577,31 @@ export class AdbBridge {
     options: {
       settle?: boolean;
       changedSince?: string;
+      initialDumpSource?: HierarchyDumpSource;
       initialSnapshot?: HierarchySnapshot;
       redactValues?: readonly string[];
       maxWaitMs?: number;
+      signal?: AbortSignal;
     }
   ): Promise<ScreenContext> {
     // The caller's baseline is where the watch starts and what its change flag is measured against, so a
     // post-contact read can ask "did this contact change the screen?" without paying for a dump to ask it.
     const settleBudget = options.maxWaitMs ?? SCREEN_SETTLE_BUDGET_MS;
+    const settleOptions =
+      options.initialDumpSource !== undefined || options.signal !== undefined
+        ? {
+            ...(options.initialDumpSource !== undefined ? { initialDumpSource: options.initialDumpSource } : {}),
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+          }
+        : undefined;
     const settling = options.settle
       ? await this.waitForScreenSettled(
           serial,
           options.changedSince,
           settleBudget,
           options.initialSnapshot,
-          options.redactValues
+          options.redactValues,
+          settleOptions
         )
       : undefined;
 
@@ -1607,7 +1619,7 @@ export class AdbBridge {
       focused = await this.getFocusedApp(serial);
     } else {
       const [observation, focusedRead] = await Promise.all([
-        this.readHierarchyObservation(serial),
+        this.readHierarchyObservation(serial, false, options.signal ? { signal: options.signal } : undefined),
         this.getFocusedApp(serial),
       ]);
       xml = observation.xml;

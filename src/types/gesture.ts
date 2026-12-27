@@ -84,6 +84,8 @@ export interface TextInputOptions {
   clearClipboardAfterPaste?: boolean;
   /** Bounded settle delay in ms before invoking nonce-guarded clipboard cleanup (0-5000, default: 350). */
   clipboardCleanupDelayMs?: number;
+  /** Optional cancellation signal propagated into shell calls, verification, and cleanup sleeps. */
+  signal?: AbortSignal;
 }
 
 export interface FlickOptions {
@@ -92,6 +94,8 @@ export interface FlickOptions {
   distanceFactor?: number;
   /** Optional override for display refresh rate in Hz (e.g. 60, 90, 120, 144) to calibrate fling duration */
   refreshRateHz?: number;
+  /** Optional cancellation signal propagated into shell dispatch. */
+  signal?: AbortSignal;
 }
 
 export interface CurvedSwipeOptions {
@@ -107,6 +111,8 @@ export interface CurvedSwipeOptions {
   durationMs?: number;
   /** Target device serial */
   serial?: string;
+  /** Optional cancellation signal propagated into shell dispatch. */
+  signal?: AbortSignal;
 }
 
 interface PinchFingerPoints {
@@ -127,6 +133,8 @@ export interface PinchOptions {
   durationMs?: number;
   /** Target device serial */
   serial?: string;
+  /** Optional cancellation signal propagated into PinchHelper and fallback dispatch. */
+  signal?: AbortSignal;
 }
 
 export interface UiNodeQuery {
