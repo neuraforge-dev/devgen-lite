@@ -95,6 +95,23 @@
         "postPr44CommitSha": "c30feb252e43dad7802e6ddf4609fc69504ea71d",
         "jdkVersion": "javac 17.0.21.1"
       }
+    },
+    "DevGenSlice": {
+      "source": "android-helpers/src/devgen/DevGenSlice.java",
+      "tsWrapper": "src/touch/clean-room-slice-dex.ts",
+      "base64Constant": "CLEAN_ROOM_SLICE_DEX_BASE64",
+      "activeTarget": "cleanRoom",
+      "cleanRoom": {
+        "status": "ci_reproducible_pending_device_validation",
+        "tsWrapper": "src/touch/clean-room-slice-dex.ts",
+        "base64Constant": "CLEAN_ROOM_SLICE_DEX_BASE64",
+        "dexVersion": "038",
+        "byteSize": 10096,
+        "sha256": "40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f",
+        "reproducible": true,
+        "staticPolicyScan": "passed",
+        "jdkVersion": "javac 17.0.21.1"
+      }
     }
   }
 }
