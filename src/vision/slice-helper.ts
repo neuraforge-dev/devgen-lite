@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486';
+const SLICE_DEX_SHA256 = 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 20_000_000;
 const MAX_RECORDING_LONG_EDGE = 2880;
@@ -36,6 +36,20 @@ const DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS = 300;
 const MIN_HIGH_FPS_TRIGGER_DELAY_MS = 100;
 const MAX_TRIGGER_DELAY_MS = 1000;
 const SAFE_KEYCODE_REGEX = /^[A-Z0-9_]+$/;
+export const SAFE_CLIP_ID_REGEX = /^[a-zA-Z0-9_-]{4,32}$/;
+
+/**
+ * Validates a caller-supplied cached clip ID strictly against `[a-zA-Z0-9_-]{4,32}`
+ * so it can never inject shell metacharacters or path traversal segments.
+ */
+export function validateClipId(raw: unknown): string {
+  if (typeof raw !== 'string' || !SAFE_CLIP_ID_REGEX.test(raw)) {
+    throw new Error(
+      `Invalid clipId "${String(raw)}". Expected 4-32 characters matching /^[a-zA-Z0-9_-]{4,32}$/.`
+    );
+  }
+  return raw;
+}
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
@@ -325,6 +339,9 @@ export interface SliceCaptureOptions {
   autoTrim?: boolean;
   autoCrop?: boolean;
   crop?: MotionReelCrop;
+  clipId?: string;
+  startMs?: number;
+  endMs?: number;
   triggerAction?: MotionTriggerAction;
   triggerDelayMs?: number;
   signal?: AbortSignal;
@@ -348,6 +365,27 @@ export class SliceHelper {
     if (signal?.aborted) {
       throw createAbortError('High-FPS motion reel aborted');
     }
+
+    const reusedClip = options.clipId !== undefined;
+    const clipId = reusedClip ? validateClipId(options.clipId) : crypto.randomBytes(6).toString('hex');
+    const startMs =
+      options.startMs !== undefined && Number.isFinite(options.startMs)
+        ? Math.max(0, Math.round(options.startMs))
+        : undefined;
+    const endMs =
+      options.endMs !== undefined && Number.isFinite(options.endMs)
+        ? Math.max(0, Math.round(options.endMs))
+        : undefined;
+    if (options.startMs !== undefined && !Number.isFinite(options.startMs)) {
+      throw new Error(`Invalid startMs "${String(options.startMs)}". Expected a non-negative finite integer.`);
+    }
+    if (options.endMs !== undefined && !Number.isFinite(options.endMs)) {
+      throw new Error(`Invalid endMs "${String(options.endMs)}". Expected a non-negative finite integer.`);
+    }
+    if (startMs !== undefined && endMs !== undefined && endMs <= startMs) {
+      throw new Error(`Invalid time window: endMs (${endMs}) must be greater than startMs (${startMs}).`);
+    }
+
     const serial = await bridge.resolveActiveSerial(options.serial);
     if (signal?.aborted) {
       throw createAbortError('High-FPS motion reel aborted');
@@ -375,8 +413,27 @@ export class SliceHelper {
       options.intervalMs !== undefined && Number.isFinite(options.intervalMs)
         ? Math.max(MIN_INTERVAL_MS, Math.min(Math.round(options.intervalMs), MAX_INTERVAL_MS))
         : undefined;
-    const autoTrim = options.autoTrim ?? true;
+    const autoTrim = startMs !== undefined || endMs !== undefined ? false : (options.autoTrim ?? true);
     const autoCrop = options.autoCrop ?? false;
+
+    const mp4Path = `/data/local/tmp/devgen_clip_${clipId}.mp4`;
+    if (reusedClip) {
+      const existsOut = await bridge.executeShell(
+        serial,
+        `[ -f ${mp4Path} ] && echo EXISTS || echo MISSING`,
+        5000,
+        false,
+        signal
+      );
+      if (signal?.aborted) {
+        throw createAbortError('High-FPS motion reel aborted');
+      }
+      if (!existsOut.includes('EXISTS')) {
+        throw new Error(
+          `Cached clip "${clipId}" was not found on device (missing or expired). Run a new high_fps capture without clipId.`
+        );
+      }
+    }
 
     const displayOut = await bridge
       .executeShell(serial, "dumpsys window displays | grep -E 'cur=[0-9]+x[0-9]+'", 4000, false, signal)
@@ -409,13 +466,13 @@ export class SliceHelper {
       : undefined;
 
     const runId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-    const mp4Path = `/data/local/tmp/devgen_reel_${runId}.mp4`;
     const pngPrefix = `/data/local/tmp/devgen_reel_${runId}`;
     const pngPath = `${pngPrefix}.png`;
     const pidPath = `/data/local/tmp/devgen_reel_${runId}.pid`;
     let recordHandle: { promise: Promise<string>; terminate: () => void } | undefined;
     let triggerResult: MotionTriggerResult | undefined;
     let triggerFailed = false;
+    let keepCachedMp4 = reusedClip;
     const remoteSheetPaths: string[] = [];
 
     const startAndAwaitRecord = async (
@@ -423,7 +480,7 @@ export class SliceHelper {
       bitRate: number
     ): Promise<void> => {
       const recordCmd =
-        `rm -f ${pidPath} ${mp4Path}; ` +
+        `rm -f /data/local/tmp/devgen_clip_*.mp4 ${pidPath} ${mp4Path}; ` +
         `screenrecord --time-limit ${timeLimitSec} --size ${targetSize.width}x${targetSize.height} --bit-rate ${bitRate} ${mp4Path} & ` +
         `SR_PID=$!; echo "$SR_PID" > ${pidPath}; wait "$SR_PID"; EXIT_CODE=$?; rm -f ${pidPath}; exit "$EXIT_CODE"`;
       const recordStart = Date.now();
@@ -460,39 +517,42 @@ export class SliceHelper {
     };
 
     try {
-      try {
-        await startAndAwaitRecord(recordingSize, SLICE_BIT_RATE);
-      } catch (err: unknown) {
-        if (signal?.aborted) {
-          throw createAbortError('High-FPS motion reel aborted');
-        }
-        if (triggerFailed) {
-          throw err;
-        }
-        const fallbackSize = computeRecordingSize(physicalSize.width, physicalSize.height, FALLBACK_RECORDING_LONG_EDGE);
-        const canFallback =
-          !triggerResult &&
-          (recordingSize.width !== fallbackSize.width ||
-            recordingSize.height !== fallbackSize.height ||
-            (SLICE_BIT_RATE as number) > FALLBACK_SLICE_BIT_RATE);
-        if (!canFallback) {
-          const message = err instanceof Error ? err.message : String(err);
-          throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
-        }
-        // Retry once at 1920px long-edge / 10 Mbps if encoder rejected native resolution/bitrate.
-        recordingSize = fallbackSize;
-        scaledCrop = options.crop
-          ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
-          : undefined;
+      if (!reusedClip) {
         try {
-          await startAndAwaitRecord(recordingSize, FALLBACK_SLICE_BIT_RATE);
-        } catch (fallbackErr: unknown) {
+          await startAndAwaitRecord(recordingSize, SLICE_BIT_RATE);
+        } catch (err: unknown) {
           if (signal?.aborted) {
             throw createAbortError('High-FPS motion reel aborted');
           }
-          const message = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
-          throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+          if (triggerFailed) {
+            throw err;
+          }
+          const fallbackSize = computeRecordingSize(physicalSize.width, physicalSize.height, FALLBACK_RECORDING_LONG_EDGE);
+          const canFallback =
+            !triggerResult &&
+            (recordingSize.width !== fallbackSize.width ||
+              recordingSize.height !== fallbackSize.height ||
+              (SLICE_BIT_RATE as number) > FALLBACK_SLICE_BIT_RATE);
+          if (!canFallback) {
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+          }
+          // Retry once at 1920px long-edge / 10 Mbps if encoder rejected native resolution/bitrate.
+          recordingSize = fallbackSize;
+          scaledCrop = options.crop
+            ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
+            : undefined;
+          try {
+            await startAndAwaitRecord(recordingSize, FALLBACK_SLICE_BIT_RATE);
+          } catch (fallbackErr: unknown) {
+            if (signal?.aborted) {
+              throw createAbortError('High-FPS motion reel aborted');
+            }
+            const message = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+            throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+          }
         }
+        keepCachedMp4 = true;
       }
 
       if (signal?.aborted) {
@@ -511,6 +571,12 @@ export class SliceHelper {
       }
       if (autoCrop && !scaledCrop) {
         extraArgs.push('autoCrop=true');
+      }
+      if (startMs !== undefined) {
+        extraArgs.push(`startMs=${startMs}`);
+      }
+      if (endMs !== undefined) {
+        extraArgs.push(`endMs=${endMs}`);
       }
       const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim} ${cropArg} ${extraArgs.join(' ')}`;
       let sliceStdout: string;
@@ -587,6 +653,8 @@ export class SliceHelper {
       const firstSheet = sheets[0];
       return {
         mode: 'high_fps',
+        clipId,
+        ...(reusedClip ? { reusedClip: true } : {}),
         recordingSize,
         videoDurationMs: meta.videoDurationMs,
         frameCount: meta.frameCount,
@@ -632,7 +700,10 @@ export class SliceHelper {
         ]);
         recordHandle.terminate();
       }
-      const cleanupTargets = Array.from(new Set([mp4Path, pngPath, pidPath, ...remoteSheetPaths])).join(' ');
+      const cleanupList = keepCachedMp4
+        ? [pngPath, pidPath, ...remoteSheetPaths]
+        : [mp4Path, pngPath, pidPath, ...remoteSheetPaths];
+      const cleanupTargets = Array.from(new Set(cleanupList)).join(' ');
       await bridge.executeShell(serial, `rm -f ${cleanupTargets} ${pngPrefix}_*.png`, 4000).catch(() => '');
     }
   }
