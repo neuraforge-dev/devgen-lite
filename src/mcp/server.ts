@@ -20,7 +20,7 @@ import {
   GetPromptRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { AdbBridge, describeScreenRead, assertSafePackageName } from '../device/adb-bridge.js';
-import { isAbortError } from '../device/runtime-constants.js';
+import { isAbortError, createAbortError } from '../device/runtime-constants.js';
 import { ScreenCaptureService } from '../vision/screen-capture.js';
 import { DexDeploymentError } from '../touch/dex-deployer.js';
 import { TouchEngine } from '../touch/touch-engine.js';
@@ -124,6 +124,9 @@ function resolveDiagnosticTargetPackage(args?: Record<string, unknown>): string 
 
 function computeSlowToolThreshold(name: string, args?: Record<string, unknown>): number {
   if (INTRINSICALLY_LONG_RUNNING_TOOLS.has(name)) {
+    return Infinity;
+  }
+  if (name === 'devgen_lite_get_app_telemetry' && args?.measureLaunchSpeed === true) {
     return Infinity;
   }
   const base = FrictionLogger.SLOW_TOOL_THRESHOLD_MS;
@@ -485,6 +488,7 @@ export class DevGenLiteMcpServer implements ServerContext {
     this.server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const { name, arguments: args = {} } = request.params;
       const toolStartTime = Date.now();
+      let resolvedSerialForLog: string | undefined;
 
       try {
         const canonicalName = resolveAdmittedToolName(name);
@@ -516,11 +520,15 @@ export class DevGenLiteMcpServer implements ServerContext {
         const rawSerial = typeof argsRecord.serial === 'string' && argsRecord.serial.trim().length > 0
           ? argsRecord.serial.trim()
           : undefined;
+        if (rawSerial !== undefined) {
+          argsRecord.serial = rawSerial;
+        }
         const targetSerial = rawSerial ?? (
           this.bridge?.resolveActiveSerial
             ? await this.bridge.resolveActiveSerial(undefined)
             : 'default'
         );
+        resolvedSerialForLog = targetSerial !== 'default' ? targetSerial : undefined;
 
         const result = await this.serializeForDevice(targetSerial, async () => {
           const touch = await handleTouchTool(this, canonicalName, argsRecord, extra?.signal);
@@ -532,11 +540,11 @@ export class DevGenLiteMcpServer implements ServerContext {
           const motion = await handleMotionTool(this, canonicalName, argsRecord);
           if (motion) return motion;
 
-          const telemetry = await handleTelemetryTool(this, canonicalName, argsRecord);
+          const telemetry = await handleTelemetryTool(this, canonicalName, argsRecord, extra?.signal);
           if (telemetry) return telemetry;
 
           throw new Error(`Unknown DevGen Lite MCP tool: ${name}`);
-        });
+        }, extra?.signal);
 
       const latencyMs = Date.now() - toolStartTime;
       const slowThreshold = computeSlowToolThreshold(name, argsRecord);
@@ -563,7 +571,9 @@ export class DevGenLiteMcpServer implements ServerContext {
         errorMessage,
         type: 'ERROR',
         targetPackage: resolveDiagnosticTargetPackage(args),
-        serial: typeof args?.serial === 'string' ? (args.serial as string) : undefined,
+        serial: typeof args?.serial === 'string' && args.serial.trim().length > 0
+          ? args.serial.trim()
+          : resolvedSerialForLog,
         latencyMs,
         argsSummary: FrictionLogger.sanitizeArgs(args as Record<string, unknown>),
       });
@@ -608,13 +618,19 @@ export class DevGenLiteMcpServer implements ServerContext {
    * and prevent race conditions or physical touch command interleaving on the hardware.
    * Operations targeting distinct device serials execute concurrently.
    */
-  public serializeForDevice<T>(serial: string, task: () => Promise<T>): Promise<T> {
+  public serializeForDevice<T>(serial: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError('Queued device operation aborted before enqueue'));
+    }
     const queues = this.getDeviceQueues();
     const currentQueue = queues.get(serial) ?? Promise.resolve();
 
     const runTask = currentQueue
       .catch(() => {})
       .then(async () => {
+        if (signal?.aborted) {
+          throw createAbortError('Queued device operation aborted before execution');
+        }
         return await task();
       });
 

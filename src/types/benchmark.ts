@@ -33,4 +33,5 @@ export interface BenchmarkOptions {
   packageName?: string;
   iterations?: number;
   onProgress?: (message: string) => void;
+  signal?: AbortSignal;
 }

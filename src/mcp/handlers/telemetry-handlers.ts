@@ -6,7 +6,8 @@ import type { LaunchBenchmarkResult } from '../../types/benchmark.js';
 export async function handleTelemetryTool(
   ctx: ServerContext,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<ToolResult | undefined> {
   switch (name) {
           case 'devgen_lite_get_app_telemetry': {
@@ -17,7 +18,7 @@ export async function handleTelemetryTool(
               assertSafePackageName(explicitPackage);
             }
             const targetPackage = ctx.resolveTargetPackage(explicitPackage);
-            const telemetry = await ctx.telemetryService.collectTelemetry(targetPackage, serial);
+            const telemetry = await ctx.telemetryService.collectTelemetry(targetPackage, serial, signal);
             if (!telemetry) {
               return {
                 content: [
@@ -36,6 +37,7 @@ export async function handleTelemetryTool(
                 serial,
                 packageName: targetPackage,
                 iterations,
+                ...(signal ? { signal } : {}),
               });
             }
 
@@ -48,12 +50,12 @@ export async function handleTelemetryTool(
             const cpuText = telemetry.cpuPercent !== undefined ? `${telemetry.cpuPercent}% load` : 'not measured';
             let renderingText: string;
             if (telemetry.jankPercent !== undefined && telemetry.jankyFrames !== undefined && telemetry.totalFrames !== undefined) {
-              renderingText = `${telemetry.jankPercent}% jank (${telemetry.jankyFrames}/${telemetry.totalFrames} frames)`;
+              renderingText = `${telemetry.jankPercent}% jank (${telemetry.jankyFrames}/${telemetry.totalFrames} frames, process lifetime)`;
             } else if (telemetry.totalFrames !== undefined || telemetry.jankyFrames !== undefined) {
               const jankyText = telemetry.jankyFrames !== undefined ? String(telemetry.jankyFrames) : 'not measured';
               const totalText = telemetry.totalFrames !== undefined ? String(telemetry.totalFrames) : 'not measured';
               const jankPctText = telemetry.jankPercent !== undefined ? `${telemetry.jankPercent}%` : 'not measured';
-              renderingText = `jank ${jankPctText} (janky frames: ${jankyText}, total frames: ${totalText})`;
+              renderingText = `jank ${jankPctText} (janky frames: ${jankyText}, total frames: ${totalText}, process lifetime)`;
             } else {
               renderingText = 'not measured';
             }

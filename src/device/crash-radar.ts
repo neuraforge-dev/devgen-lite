@@ -179,12 +179,15 @@ export class SubconsciousAnomalyRadar {
       }
     }
 
+    const escapedPkg = safePkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pkgBoundaryRegex = new RegExp(`(?<![a-zA-Z0-9._])${escapedPkg}(?![a-zA-Z0-9._])`);
+
     for (let i = incidentStarts.length - 1; i >= 0; i--) {
       const from = incidentStarts[i];
       const to = i + 1 < incidentStarts.length ? incidentStarts[i + 1] : lines.length;
       const incident = lines.slice(from, to).join('\n').trim();
 
-      if (incident.includes(safePkg)) {
+      if (pkgBoundaryRegex.test(incident)) {
         const budget = SubconsciousAnomalyRadar.MAX_CRASH_EXCERPT_CHARS;
         return incident.length <= budget
           ? incident
