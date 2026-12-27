@@ -11,6 +11,8 @@ import { PinchHelper } from '../touch/pinch-helper.js';
 import { createInspectionEvidence, formatInspectionEvidence } from '../mcp/handlers/inspection-evidence.js';
 import { handleTelemetryTool } from '../mcp/handlers/telemetry-handlers.js';
 import { TelemetryService } from '../device/telemetry-service.js';
+import { LaunchSpeedometer } from '../benchmark/launch-speedometer.js';
+import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import { describeContactSettle, describePostObservation, settlePayloadFields } from '../mcp/handlers/handler-context.js';
 import type { ContactObservation, ServerContext } from '../mcp/handlers/handler-context.js';
 import type { ScreenContext } from '../types/device.js';
@@ -396,7 +398,7 @@ test('handleTelemetryTool renders not measured instead of undefined while preser
   const zeroText = zeroRes.content.map(c => c.text ?? '').join('\n');
   assert.match(zeroText, /Memory: 256 MB RAM/);
   assert.match(zeroText, /CPU: 0% load/);
-  assert.match(zeroText, /Rendering: 0% jank \(0\/120 frames\)/);
+  assert.match(zeroText, /Rendering: 0% jank \(0\/120 frames, process lifetime\)/);
 });
 
 test('TelemetryService records warning when gfxinfo reports 0 total frames rendered', async () => {
@@ -429,7 +431,7 @@ test('TelemetryService records warning when gfxinfo reports 0 total frames rende
   });
   const text = toolRes?.content.map(c => c.text ?? '').join('\n') ?? '';
   assert.doesNotMatch(text, /\bundefined\b/);
-  assert.match(text, /jank not measured \(janky frames: 0, total frames: 0\)/);
+  assert.match(text, /jank not measured \(janky frames: 0, total frames: 0, process lifetime\)/);
 });
 
 test('handleTouchTool devgen_dispatch_gesture action text auto-focuses target when coordinates or selectors are passed', async () => {
@@ -1837,5 +1839,92 @@ test('TouchEngine rejects Error stdout on exit 0, clamps explicit durationMs: 0,
   assert.throws(
     () => calculatePinchCoordinates({ x: 500, y: 500 }, 'out', { angleDegrees: Number.NaN }, { width: 1000, height: 1000 }),
     /angleDegrees/
+  );
+});
+
+test('TelemetryService pidof uses ; true, telemetry labels jank as process lifetime, CrashRadar enforces package boundaries, and LaunchSpeedometer handles AbortSignal & iterations: 0', async () => {
+  // 1. pidof absent process emits "pidof returned no process id" (not "pidof failed") and passes "; true"
+  const pidCmds: string[] = [];
+  const pidBridge = {
+    resolveActiveSerial: async () => 'pid-dev',
+    getDeviceName: async () => 'Mock Tablet',
+    executeShell: async (_serial: string, cmd: string) => {
+      pidCmds.push(cmd);
+      if (cmd.startsWith('pidof ')) return '';
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const tel = await new TelemetryService(pidBridge).collectTelemetry('com.example.absent');
+  assert.ok(tel);
+  assert.ok(pidCmds.some((c) => c === 'pidof com.example.absent; true'));
+  assert.ok(tel.warnings.some((w) => w.includes('pidof returned no process id')));
+  assert.ok(!tel.warnings.some((w) => w.includes('pidof failed')));
+
+  // 2. telemetry-handlers labels cumulative gfxinfo jank as process lifetime
+  const telCtx = {
+    bridge: { resolveActiveSerial: async () => 'tel-life' },
+    resolveTargetPackage: (p: unknown) => (typeof p === 'string' ? p : undefined),
+    telemetryService: {
+      collectTelemetry: async () => ({
+        packageName: 'com.example.life',
+        activityName: 'Main',
+        ramMb: 120,
+        cpuPercent: 4.5,
+        totalFrames: 100,
+        jankyFrames: 25,
+        jankPercent: 25,
+        deviceModel: 'Mock Pad',
+        warnings: [],
+        timestamp: Date.now(),
+      }),
+    },
+  } as unknown as ServerContext;
+  const telRes = await handleTelemetryTool(telCtx, 'devgen_lite_get_app_telemetry', { targetPackage: 'com.example.life' });
+  const telText = telRes?.content.find((c) => c.type === 'text')?.text ?? '';
+  assert.match(telText, /25% jank \(25\/100 frames, process lifetime\)/);
+
+  // 3. CrashRadar boundary-aware package match (no prefix collision)
+  const makeLogBridge = (logs: string) => ({ executeShell: async () => logs }) as unknown as AdbBridge;
+  const crashPro = `12-27 10:00:00.123  100  100 E AndroidRuntime: FATAL EXCEPTION: main\nProcess: com.app.pro, PID: 100\njava.lang.NullPointerException: boom`;
+  const crashApp2 = `12-27 10:00:01.123  101  101 E AndroidRuntime: FATAL EXCEPTION: main\nProcess: com.app2, PID: 101\njava.lang.NullPointerException: boom`;
+  const crashExact = `12-27 10:00:02.123  102  102 E AndroidRuntime: FATAL EXCEPTION: main\nProcess: com.app, PID: 102\njava.lang.NullPointerException: boom`;
+  const crashRemote = `12-27 10:00:03.123  103  103 E AndroidRuntime: FATAL EXCEPTION: main\nProcess: com.app:remote, PID: 103\njava.lang.NullPointerException: boom`;
+  assert.equal(await SubconsciousAnomalyRadar.inspectCrash(makeLogBridge(crashPro), 'cr-pro', 'com.app'), null);
+  assert.equal(await SubconsciousAnomalyRadar.inspectCrash(makeLogBridge(crashApp2), 'cr-app2', 'com.app'), null);
+  assert.ok(await SubconsciousAnomalyRadar.inspectCrash(makeLogBridge(crashExact), 'cr-exact', 'com.app'));
+  assert.ok(await SubconsciousAnomalyRadar.inspectCrash(makeLogBridge(crashRemote), 'cr-remote', 'com.app'));
+
+  // 4. LaunchSpeedometer clamps explicit iterations: 0 -> 1 and aborts cleanly on AbortSignal
+  let coldCount = 0;
+  let warmCount = 0;
+  const benchBridge = {
+    resolveActiveSerial: async () => 'bench-dev',
+    getDeviceName: async () => 'Mock Pad',
+    isPackageProcessAlive: async () => true,
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('resolve-activity')) return 'com.example.app/.MainActivity';
+      if (cmd.startsWith('am start -W -S ')) {
+        coldCount++;
+        return 'TotalTime: 400\nWaitTime: 420\nLaunchState: COLD\nActivity: com.example.app/.MainActivity';
+      }
+      if (cmd.startsWith('am start -W ')) {
+        warmCount++;
+        return 'TotalTime: 150\nWaitTime: 160\nLaunchState: WARM\nActivity: com.example.app/.MainActivity';
+      }
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const speedometer = new LaunchSpeedometer(benchBridge);
+  const benchRes = await speedometer.benchmark({ serial: 'bench-dev', packageName: 'com.example.app', iterations: 0 });
+  assert.equal(coldCount, 1);
+  assert.equal(warmCount, 1);
+  assert.equal(benchRes.details.coldRuns.length, 1);
+  assert.equal(benchRes.details.warmRuns.length, 1);
+
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => speedometer.benchmark({ serial: 'bench-dev', packageName: 'com.example.app', iterations: 2, signal: ac.signal }),
+    /aborted/i
   );
 });

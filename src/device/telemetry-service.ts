@@ -1,4 +1,4 @@
-import { AdbBridge, assertSafePackageName } from './adb-bridge.js';
+import { AdbBridge, assertSafePackageName, isAbortError } from './adb-bridge.js';
 import type { AppTelemetry } from '../types/telemetry.js';
 
 export class TelemetryService {
@@ -11,10 +11,17 @@ export class TelemetryService {
   /**
    * Collects real-time memory, CPU, and gfxinfo frame stats
    */
-  async collectTelemetry(targetPackage?: string, targetSerial?: string): Promise<AppTelemetry | null> {
+  async collectTelemetry(
+    targetPackage?: string,
+    targetSerial?: string,
+    signal?: AbortSignal
+  ): Promise<AppTelemetry | null> {
     // Reject unsafe package names before any shell interpolation (throws to the caller)
     if (targetPackage) {
       assertSafePackageName(targetPackage);
+    }
+    if (signal?.aborted) {
+      return null;
     }
     try {
       let serial: string;
@@ -37,26 +44,29 @@ export class TelemetryService {
       const warnings: string[] = [];
       let pid = focused.pid;
 
-      // If pid not resolved yet, discover it via pidof
+      // If pid not resolved yet, discover it via pidof (`; true` prevents non-zero exit when no process runs)
       if (!pid) {
         try {
-          const pidOut = await this.bridge.executeShell(serial, `pidof ${packageName}`);
-          const pids = pidOut.trim().split(/\s+/).filter(Boolean);
+          const pidOut = await this.bridge.executeShell(serial, `pidof ${packageName}; true`, undefined, false, signal);
+          const pids = pidOut.trim().split(/\s+/).filter((token) => /^\d+$/.test(token));
           if (pids.length > 0) {
             pid = parseInt(pids[0], 10);
           } else {
             warnings.push(`pidof returned no process id for ${packageName}; PID-scoped probes were skipped`);
           }
         } catch (error) {
+          if (signal?.aborted || isAbortError(error)) {
+            throw error;
+          }
           warnings.push(`pidof failed (${describeError(error)}); PID-scoped probes were skipped`);
         }
       }
 
       // Execute independent OS probes concurrently to eliminate serial dumpsys latency overhead
       const [ramMb, cpuPercent, frames, deviceModel] = await Promise.all([
-        this.readMemoryMb(serial, packageName, pid, warnings),
-        this.readCpuPercent(serial, packageName, pid, warnings),
-        this.readFrameStats(serial, packageName, pid, warnings),
+        this.readMemoryMb(serial, packageName, pid, warnings, signal),
+        this.readCpuPercent(serial, packageName, pid, warnings, signal),
+        this.readFrameStats(serial, packageName, pid, warnings, signal),
         this.readDeviceModel(serial, warnings),
       ]);
 
@@ -72,7 +82,10 @@ export class TelemetryService {
         warnings,
         timestamp: Date.now(),
       };
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       return null;
     }
   }
@@ -82,13 +95,17 @@ export class TelemetryService {
     serial: string,
     packageName: string,
     pid: number | undefined,
-    warnings: string[]
+    warnings: string[],
+    signal?: AbortSignal
   ): Promise<number | undefined> {
     let lastError: unknown;
     try {
       const memOut = await this.bridge.executeShell(
         serial,
-        `dumpsys meminfo --package ${packageName}`
+        `dumpsys meminfo --package ${packageName}`,
+        undefined,
+        false,
+        signal
       );
       const matches = [...memOut.matchAll(/TOTAL PSS:\s+(\d+)/g)];
       if (matches.length > 0) {
@@ -96,6 +113,9 @@ export class TelemetryService {
         return Math.round(totalKb / 1024);
       }
     } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       lastError = error;
     }
 
@@ -103,13 +123,19 @@ export class TelemetryService {
       try {
         const pidMemOut = await this.bridge.executeShell(
           serial,
-          `dumpsys meminfo ${pid}`
+          `dumpsys meminfo ${pid}`,
+          undefined,
+          false,
+          signal
         );
         const pidMatch = pidMemOut.match(/TOTAL PSS:\s+(\d+)/);
         if (pidMatch) {
           return Math.round(parseInt(pidMatch[1], 10) / 1024);
         }
       } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          throw error;
+        }
         lastError = error;
       }
     }
@@ -133,10 +159,11 @@ export class TelemetryService {
     serial: string,
     packageName: string,
     pid: number | undefined,
-    warnings: string[]
+    warnings: string[],
+    signal?: AbortSignal
   ): Promise<number | undefined> {
     try {
-      const cpuOut = await this.bridge.executeShell(serial, 'dumpsys cpuinfo');
+      const cpuOut = await this.bridge.executeShell(serial, 'dumpsys cpuinfo', undefined, false, signal);
       const cpuPercent = findProcessCpuPercent(cpuOut, packageName, pid);
       if (cpuPercent !== undefined) {
         return cpuPercent;
@@ -144,6 +171,9 @@ export class TelemetryService {
 
       warnings.push('cpuinfo reported no CPU line for this package');
     } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       warnings.push(`cpuinfo failed (${describeError(error)})`);
     }
 
@@ -158,16 +188,23 @@ export class TelemetryService {
     serial: string,
     packageName: string,
     pid: number | undefined,
-    warnings: string[]
+    warnings: string[],
+    signal?: AbortSignal
   ): Promise<{ totalFrames?: number; jankyFrames?: number; jankPercent?: number }> {
     let lastError: unknown;
     let gfxOut = '';
     try {
       gfxOut = await this.bridge.executeShell(
         serial,
-        `dumpsys gfxinfo ${packageName}`
+        `dumpsys gfxinfo ${packageName}`,
+        undefined,
+        false,
+        signal
       );
     } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       lastError = error;
     }
 
@@ -175,9 +212,15 @@ export class TelemetryService {
       try {
         gfxOut = await this.bridge.executeShell(
           serial,
-          `dumpsys gfxinfo ${pid}`
+          `dumpsys gfxinfo ${pid}`,
+          undefined,
+          false,
+          signal
         );
       } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          throw error;
+        }
         lastError = error;
       }
     }

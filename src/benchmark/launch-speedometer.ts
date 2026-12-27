@@ -1,4 +1,4 @@
-import { AdbBridge, assertSafePackageName, assertSafeComponentName } from '../device/adb-bridge.js';
+import { AdbBridge, assertSafePackageName, assertSafeComponentName, createAbortError, sleepAbortable } from '../device/adb-bridge.js';
 import type {
   LaunchBenchmarkResult,
   SingleLaunchResult,
@@ -19,16 +19,26 @@ export class LaunchSpeedometer {
    */
   async resolveLauncherComponent(
     serial: string,
-    packageName: string
+    packageName: string,
+    signal?: AbortSignal
   ): Promise<{ packageName: string; activity: string; fullComponent: string }> {
     assertSafePackageName(packageName);
+    if (signal?.aborted) {
+      throw createAbortError('Launch benchmark aborted');
+    }
     let output = '';
     try {
       output = await this.bridge.executeShell(
         serial,
-        `cmd package resolve-activity --brief ${packageName}`
+        `cmd package resolve-activity --brief ${packageName}`,
+        undefined,
+        false,
+        signal
       );
     } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(`Android could not resolve a launcher activity for "${packageName}": ${reason}`);
     }
@@ -90,15 +100,19 @@ export class LaunchSpeedometer {
   async measureColdStart(
     serial: string,
     packageName: string,
-    component?: string
+    component?: string,
+    signal?: AbortSignal
   ): Promise<SingleLaunchResult> {
     if (component) assertSafeComponentName(component);
+    if (signal?.aborted) {
+      throw createAbortError('Launch benchmark aborted');
+    }
     const targetComp =
-      component || (await this.resolveLauncherComponent(serial, packageName)).fullComponent;
+      component || (await this.resolveLauncherComponent(serial, packageName, signal)).fullComponent;
 
     // Use -W -S to force-stop first and measure cold start
     const cmd = `am start -W -S -n ${targetComp}`;
-    const rawOutput = await this.bridge.executeShell(serial, cmd);
+    const rawOutput = await this.bridge.executeShell(serial, cmd, undefined, false, signal);
     const parsed = this.parseAmOutput(rawOutput);
 
     return {
@@ -116,19 +130,23 @@ export class LaunchSpeedometer {
   async measureWarmStart(
     serial: string,
     packageName: string,
-    component?: string
+    component?: string,
+    signal?: AbortSignal
   ): Promise<SingleLaunchResult> {
     if (component) assertSafeComponentName(component);
+    if (signal?.aborted) {
+      throw createAbortError('Launch benchmark aborted');
+    }
     const targetComp =
-      component || (await this.resolveLauncherComponent(serial, packageName)).fullComponent;
+      component || (await this.resolveLauncherComponent(serial, packageName, signal)).fullComponent;
 
     // Send app to background via Home key
-    await this.bridge.executeShell(serial, 'input keyevent 3');
-    await new Promise((r) => setTimeout(r, 1000));
+    await this.bridge.executeShell(serial, 'input keyevent 3', undefined, false, signal);
+    await sleepAbortable(1000, signal);
 
     // Bring back to foreground without -S
     const cmd = `am start -W -n ${targetComp}`;
-    const rawOutput = await this.bridge.executeShell(serial, cmd);
+    const rawOutput = await this.bridge.executeShell(serial, cmd, undefined, false, signal);
     const parsed = this.parseAmOutput(rawOutput);
 
     return {
@@ -144,7 +162,14 @@ export class LaunchSpeedometer {
    * Execute full Cold & Warm startup latency benchmark
    */
   async benchmark(options: BenchmarkOptions = {}): Promise<LaunchBenchmarkResult> {
-    const iterations = Math.max(1, Math.min(3, options.iterations || 2));
+    const signal = options.signal;
+    if (signal?.aborted) {
+      throw createAbortError('Launch benchmark aborted');
+    }
+    const rawIterations = options.iterations ?? 2;
+    const iterations = Number.isFinite(rawIterations)
+      ? Math.max(1, Math.min(3, Math.round(rawIterations)))
+      : 2;
 
     // Resolve serial via single source of truth
     const serial = await this.bridge.resolveActiveSerial(options.serial);
@@ -163,7 +188,7 @@ export class LaunchSpeedometer {
 
     const [deviceModel, compInfo] = await Promise.all([
       this.bridge.getDeviceName(serial),
-      this.resolveLauncherComponent(serial, packageName),
+      this.resolveLauncherComponent(serial, packageName, signal),
     ]);
 
     // Whether the app was already running decides how this run tidies up after itself: an app DevGen Lite
@@ -179,18 +204,24 @@ export class LaunchSpeedometer {
 
     // Run Cold Starts
     for (let i = 1; i <= iterations; i++) {
+      if (signal?.aborted) {
+        throw createAbortError('Launch benchmark aborted');
+      }
       options.onProgress?.(`Measuring Cold Start (Run ${i}/${iterations})...`);
-      const res = await this.measureColdStart(serial, packageName, compInfo.fullComponent);
+      const res = await this.measureColdStart(serial, packageName, compInfo.fullComponent, signal);
       coldRuns.push(res);
-      await new Promise((r) => setTimeout(r, 800));
+      await sleepAbortable(800, signal);
     }
 
     // Run Warm Starts
     for (let i = 1; i <= iterations; i++) {
+      if (signal?.aborted) {
+        throw createAbortError('Launch benchmark aborted');
+      }
       options.onProgress?.(`Measuring Warm Start (Run ${i}/${iterations})...`);
-      const res = await this.measureWarmStart(serial, packageName, compInfo.fullComponent);
+      const res = await this.measureWarmStart(serial, packageName, compInfo.fullComponent, signal);
       warmRuns.push(res);
-      await new Promise((r) => setTimeout(r, 800));
+      await sleepAbortable(800, signal);
     }
 
     // Calculate averages

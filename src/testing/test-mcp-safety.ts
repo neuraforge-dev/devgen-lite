@@ -1583,6 +1583,89 @@ test('serializeForDevice enforces FIFO concurrency per serial and runs distinct 
   assert.equal(server.getDeviceQueues().get('device-fifo'), undefined, 'Idle device queues must be cleaned up from memory');
   assert.equal(server.getDeviceQueues().get('device-other'), undefined, 'Idle device queues must be cleaned up from memory');
   assert.equal(server.getDeviceQueues().get('device-fault'), undefined, 'Idle device queues must be cleaned up from memory');
+
+  // 5. AbortSignal skips pre-aborted and queued-aborted tasks without breaking subsequent tasks
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let preRan = false;
+  await assert.rejects(
+    () => server.serializeForDevice('device-abort', async () => { preRan = true; return 'nope'; }, preAborted.signal),
+    /aborted/i
+  );
+  assert.equal(preRan, false);
+
+  const queuedAbort = new AbortController();
+  let queuedRan = false;
+  let releaseHead!: () => void;
+  const headStarted = new Promise<void>((r) => { releaseHead = r; });
+  const headTask = server.serializeForDevice('device-abort', async () => {
+    releaseHead();
+    await sleep(30);
+    return 'head-ok';
+  });
+  await headStarted;
+  const abortedQueuedTask = server.serializeForDevice(
+    'device-abort',
+    async () => { queuedRan = true; return 'should-not-run'; },
+    queuedAbort.signal
+  );
+  queuedAbort.abort();
+  const tailTask = server.serializeForDevice('device-abort', async () => 'tail-ok');
+  assert.equal(await headTask, 'head-ok');
+  await assert.rejects(abortedQueuedTask, /aborted/i);
+  assert.equal(queuedRan, false);
+  assert.equal(await tailTask, 'tail-ok');
+  await sleep(10);
+  assert.equal(server.getDeviceQueues().get('device-abort'), undefined);
+});
+
+test('CallTool trims whitespace-padded serial consistently between FIFO queue and handler', async () => {
+  const client = new Client({ name: 'serial-trim-test', version: '1.0.0' });
+  const server = new Server({ name: 'devgen-lite-test', version: '1.0.0' }, { capabilities: { tools: {}, prompts: {} } });
+  const seenSerials: string[] = [];
+  const bridge = {
+    resolveActiveSerial: async (s?: string) => {
+      if (s) { seenSerials.push(s); return s; }
+      return 'fallback';
+    },
+    getDeviceName: async () => 'Mock Pad',
+    executeShell: async () => '',
+  } as unknown as AdbBridge;
+  const app = Object.create(DevGenLiteMcpServer.prototype) as DevGenLiteMcpServer;
+  Object.assign(app, {
+    server,
+    bridge,
+    telemetryService: {
+      collectTelemetry: async (pkg: string, s: string) => {
+        seenSerials.push(`telemetry:${s}`);
+        return {
+          packageName: pkg,
+          activityName: 'Main',
+          ramMb: 100,
+          cpuPercent: 1,
+          deviceModel: 'Mock Pad',
+          warnings: [],
+          timestamp: Date.now(),
+        };
+      },
+    },
+    launchSpeedometer: { benchmark: async () => { throw new Error('unused'); } },
+  });
+  (app as unknown as { registerHandlers(): void }).registerHandlers();
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  try {
+    const res = await client.callTool({
+      name: 'devgen_lite_get_app_telemetry',
+      arguments: { serial: '  73de4a97  ', targetPackage: 'com.example.trim' },
+    });
+    assert.equal(res.isError, undefined);
+    assert.deepEqual(seenSerials, ['73de4a97', 'telemetry:73de4a97']);
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });
 
 test('DexDeployer enforces SHA-256 verification, chmod 444, strict size fallback, path validation, and cache isolation', async () => {
