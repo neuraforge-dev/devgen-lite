@@ -79,10 +79,15 @@
         "usesHiddenApiExemptions": false
       },
       "cleanRoom": {
-        "status": "pending_ci_reproducibility_build",
-        "dexVersion": null,
-        "byteSize": null,
-        "sha256": null
+        "status": "ci_reproducible_pending_device_validation",
+        "dexVersion": "038",
+        "byteSize": 7208,
+        "sha256": "eb04b16e373e18c8612aa93887140e4fcedd1a6840a0bb2dfaee8f90c39ad448",
+        "reproducible": true,
+        "staticPolicyScan": "passed",
+        "workflowRunId": "52061652989",
+        "commitSha": "5a37d06e4603cbae332f4085fb01438cecd9d541",
+        "jdkVersion": "javac 17.0.21.1"
       }
     }
   }

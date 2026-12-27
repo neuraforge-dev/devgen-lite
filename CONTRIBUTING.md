@@ -68,14 +68,17 @@ Use the YAML forms under `.github/ISSUE_TEMPLATE/`:
 
 ## Release & Versioning Strategy
 
-Releases will follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`) and [CHANGELOG.md](CHANGELOG.md):
+Releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`) and [CHANGELOG.md](CHANGELOG.md):
 
-- **Tag format:** Annotated Git tags named `vX.Y.Z` (e.g. `v1.0.0`, `v1.1.0`) matching `package.json` `version`.
+- **Tag format:** Annotated Git tags named `vX.Y.Z` (e.g. `v1.0.3`, `v1.1.0`) matching `package.json` `version`.
+- **Automatic npm publishing (OIDC):** Pushing a `v*` tag automatically triggers [`.github/workflows/publish.yml`](.github/workflows/publish.yml), which validates the tag/commit/version, runs privacy and quality checks, and **publishes directly to npm via GitHub Actions OIDC Trusted Publishing** (no npm tokens or secrets).
+
+> **Warning:** Pushing a `v*` tag triggers actual public npm publication. Never push a release tag unless the release commit, changelog, CI checks, and owner approval for npm publication are complete.
 
 ### Release Checklist
 
-1. Confirm `package.json` `version`, `package-lock.json` root version, and `CHANGELOG.md` heading all match `X.Y.Z`.
-2. Run `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check`, and `npm run test-mcp -- --protocol-only` on a clean checkout.
+1. Confirm `package.json` `version`, `package-lock.json` root `version`, `package-lock.json` `packages[""].version`, the `MCP_SERVER_VERSION` assertion in `src/testing/test-mcp-safety.ts`, and `CHANGELOG.md` heading all match `X.Y.Z`.
+2. Run `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check:privacy`, `npm run check`, `npm run test-mcp -- --protocol-only`, and `npm pack --dry-run` on a clean checkout.
 3. Record clearly in release notes what was verified on a real Android device versus device-independent checks.
 4. Verify GitHub Actions CI passes on `main` for both Node.js `22.x` and `24.x`.
-5. Create the annotated tag (`git tag -a vX.Y.Z -m "DevGen Lite vX.Y.Z"`), push the tag after owner approval, and draft the GitHub Release using [`.github/RELEASE_NOTES_TEMPLATE.md`](.github/RELEASE_NOTES_TEMPLATE.md).
+5. Create the annotated tag (`git tag -a vX.Y.Z -m "DevGen Lite vX.Y.Z"`), push the tag only after explicit owner approval (which triggers `.github/workflows/publish.yml`), verify the npm publish workflow and registry integrity/provenance, and create the GitHub Release using [`.github/RELEASE_NOTES_TEMPLATE.md`](.github/RELEASE_NOTES_TEMPLATE.md).

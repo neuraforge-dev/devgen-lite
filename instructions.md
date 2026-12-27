@@ -39,5 +39,6 @@ Structural text responses avoid image payloads but still consume text tokens; la
 - Inferred motion physics profiles match pixel-change traces against presets rather than recovered animator curves. Only live consistent, settled target reads yield dependable observations.
 
 ## 6. Privacy & Diagnostics Retention
-- Friction logs and crash excerpts are written to `.devgen/logs/friction.jsonl` (or `DEVGEN_FRICTION_LOG_DIR`).
-- Entries record device serial, sanitized numeric/boolean arguments, and up to 4,000 characters of local logcat crash traces. Logs remain strictly local and can be purged at any time by removing the `.devgen/logs` directory.
+- Friction logs are written to `.devgen/logs/friction.jsonl` (or `DEVGEN_FRICTION_LOG_DIR`).
+- Device serials are pseudonymized deterministically (`device:<12-hex-sha256>`), and request args retain only reviewed numeric/boolean metadata. `targetPackage` and `APP_CRASH` `details` are omitted by default unless `DEVGEN_FRICTION_LOG_PACKAGES=1` is set.
+- Raw Android logcat crash excerpts (up to 4,000 characters) are suppressed by default unless `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT=1` is set (and persisted to `friction.jsonl` only when both flags are enabled). Logs remain strictly local and can be purged at any time by removing the `.devgen/logs` directory.

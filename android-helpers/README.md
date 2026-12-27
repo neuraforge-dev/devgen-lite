@@ -26,7 +26,10 @@ node android-helpers/build.mjs --helper DevGenClip --check-reproducible
 
 ## Status & Privacy Limitations
 
-- **Source / CI build reproducibility:** **Verified** (double-build byte-for-byte identical on `main` commit `c5efcc2f91d5193ea4f7b52a66b1108fcf781a9d`, workflow run `51901644862`: `DEX 038`, `8,556 B`, `sha256=a421045dd0a8ab2e13f11eb6c31c4bff066e2add5d49b4b25594acbbd41cd231`).
+- **Source / CI build reproducibility:** **Verified** for all three clean-room helpers (`DEX 038`, double-build byte-for-byte identical in GitHub Actions `main` workflow run `52061652989` on commit `5a37d06e4603cbae332f4085fb01438cecd9d541`):
+  - `DevGenClip`: `8,556 B`, `sha256=a421045dd0a8ab2e13f11eb6c31c4bff066e2add5d49b4b25594acbbd41cd231` (initially verified on `c5efcc2f91d5193ea4f7b52a66b1108fcf781a9d`, run `51901644862`).
+  - `DevGenInspect`: `8,556 B`, `sha256=20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3` (initially verified on `384bee164972a1872e30d695774bee7684f42a9d`, run `52052682869`; reproduced in `52057419986` and `52061652989`).
+  - `DevGenPinch`: `7,208 B`, `sha256=eb04b16e373e18c8612aa93887140e4fcedd1a6840a0bb2dfaee8f90c39ad448` (`ci_reproducible_pending_device_validation`, verified in runs `52052682869`, `52057419986`, and `52061652989`; unprovisioned, `activeTarget: "legacyEmbedded"`).
 - **Static DEX policy scan (`dexdump -d`):** **Passed** in CI.
 - **Helper-level Android runtime validation (Phase 5A, Xiaomi Pad 6):** **Completed and accepted** on Xiaomi Pad 6 (`23043RP34I`, Android 14 / API 34, HyperOS `OS2.0`) against verified `DEX 038` (`8,556 B`, `sha256=a421045dd0a8ab2e13f11eb6c31c4bff066e2add5d49b4b25594acbbd41cd231`), covering ASCII/Bengali/Unicode/emoji `set`, nonce-guarded `clear`, empty-clip `SKIPPED_CHANGED`, replacement protection, structured errors, corrupt-DEX handling and cleanup, unchanged legacy DEX hash, and all three manual UI confirmations.
 - **Integrated clean-room lifecycle validation (`PD-1`–`PD-11`, Gate 5 `S1`–`S7`, Gate 5.1):** **Completed and accepted** on Xiaomi Pad 6 (`73de4a97`, Android 14 / API 34, HyperOS `OS2.0`), including post-PR #26 embedded-substring `verificationSnapshot.xml` redaction and owner-confirmed Bengali/Unicode visual fidelity.

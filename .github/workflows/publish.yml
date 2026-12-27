@@ -1,10 +1,9 @@
 name: Publish to npm
 
-# Note: npm requires a package to already exist on registry.npmjs.org before a Trusted Publisher
-# can be configured. Initial creation of the `devgen-lite` package (if still unpublished / 404)
-# requires a separately authorized bootstrap publication. Once the package and Trusted Publisher
-# (neuraforge-dev / devgen-lite / publish.yml) are configured, this workflow publishes subsequent
-# unpublished release tags via OIDC Trusted Publishing (no NPM_TOKEN / NODE_AUTH_TOKEN / secrets).
+# `devgen-lite` is published on npm with GitHub Actions OIDC Trusted Publishing configured
+# (neuraforge-dev / devgen-lite / publish.yml). This workflow publishes subsequent unpublished
+# release tags via OIDC Trusted Publishing with automatic provenance (no NPM_TOKEN /
+# NODE_AUTH_TOKEN / secrets).
 
 on:
   push:
@@ -52,7 +51,7 @@ jobs:
           fi
 
           if ! [[ "$TAG_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-            echo "ERROR: Invalid release tag format: '$TAG_NAME' (expected strict semver tag like v1.0.2)" >&2
+            echo "ERROR: Invalid release tag format: '$TAG_NAME' (expected strict semver tag like v1.0.3)" >&2
             exit 1
           fi
 
