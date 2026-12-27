@@ -1,0 +1,271 @@
+import crypto from 'node:crypto';
+import type { AdbBridge } from '../device/adb-bridge.js';
+import { DexDeployer, DexDeploymentError } from '../touch/dex-deployer.js';
+import { CLEAN_ROOM_SLICE_DEX_BASE64 } from '../touch/clean-room-slice-dex.js';
+import type {
+  ContactSheetFrameMetadata,
+  HighFpsMotionReelResult,
+  MotionReelCrop,
+} from '../types/vision.js';
+
+const SLICE_DEX_SHA256 = '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f';
+const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
+const SLICE_BIT_RATE = 4_000_000;
+const MIN_RECORDING_DIM = 160;
+
+const DEFAULT_HIGH_FPS_DURATION_MS = 1000;
+const MIN_HIGH_FPS_DURATION_MS = 1000;
+const MAX_HIGH_FPS_DURATION_MS = 5000;
+const DEFAULT_HIGH_FPS_FRAME_COUNT = 6;
+const MIN_HIGH_FPS_FRAME_COUNT = 2;
+const MAX_HIGH_FPS_FRAME_COUNT = 12;
+const DEFAULT_TILE_MAX_DIM = 360;
+const MIN_TILE_MAX_DIM = 120;
+const MAX_TILE_MAX_DIM = 720;
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
+let cachedSliceDeployer: DexDeployer | undefined;
+
+function getOrCreateSliceDeployer(): DexDeployer {
+  if (cachedSliceDeployer) {
+    return cachedSliceDeployer;
+  }
+  const bytes = Buffer.from(CLEAN_ROOM_SLICE_DEX_BASE64, 'base64');
+  const actualSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (actualSha256 !== SLICE_DEX_SHA256) {
+    throw new DexDeploymentError(
+      'DEX_INTEGRITY_FAILED',
+      'slice_digest_mismatch',
+      `Embedded DevGenSlice DEX SHA-256 mismatch (expected ${SLICE_DEX_SHA256}, got ${actualSha256}).`
+    );
+  }
+  cachedSliceDeployer = new DexDeployer({
+    remotePath: SLICE_REMOTE_DEX_PATH,
+    base64: CLEAN_ROOM_SLICE_DEX_BASE64,
+    requireSha256: true,
+  });
+  return cachedSliceDeployer;
+}
+
+function hasValidPngSignature(buffer: Buffer): boolean {
+  if (buffer.length < 24) return false;
+  for (let i = 0; i < PNG_SIGNATURE.length; i++) {
+    if (buffer[i] !== PNG_SIGNATURE[i]) return false;
+  }
+  return true;
+}
+
+function parseWmSize(output: string): { width: number; height: number } | undefined {
+  const physicalMatch = output.match(/Physical size:\s*(\d+)x(\d+)/i);
+  const overrideMatch = output.match(/Override size:\s*(\d+)x(\d+)/i);
+  const genericMatch = output.match(/size:\s*(\d+)x(\d+)/i);
+  const match = physicalMatch || overrideMatch || genericMatch;
+  if (!match) return undefined;
+  const width = parseInt(match[1], 10);
+  const height = parseInt(match[2], 10);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return undefined;
+  }
+  return { width, height };
+}
+
+/**
+ * Computes safe multiple-of-16 recording dimensions roughly half of physical WxH
+ * (each rounded down to a multiple of 16, minimum 160).
+ */
+export function computeRecordingSize(
+  physicalWidth: number,
+  physicalHeight: number
+): { width: number; height: number } {
+  const roundDown16 = (dim: number) => Math.max(MIN_RECORDING_DIM, Math.floor(dim / 2 / 16) * 16);
+  return {
+    width: roundDown16(physicalWidth),
+    height: roundDown16(physicalHeight),
+  };
+}
+
+/**
+ * Scales a crop rectangle from physical display pixel coordinates into the recorded video
+ * coordinate space, clamping safely inside `[0..recW, 0..recH]`.
+ */
+export function scaleCropToRecordingSize(
+  crop: MotionReelCrop,
+  physicalSize: { width: number; height: number },
+  recordingSize: { width: number; height: number }
+): MotionReelCrop {
+  const scaleX = recordingSize.width / physicalSize.width;
+  const scaleY = recordingSize.height / physicalSize.height;
+  const x = Math.max(0, Math.min(recordingSize.width - 1, Math.round(crop.x * scaleX)));
+  const y = Math.max(0, Math.min(recordingSize.height - 1, Math.round(crop.y * scaleY)));
+  const width = Math.max(1, Math.min(recordingSize.width - x, Math.round(crop.width * scaleX)));
+  const height = Math.max(1, Math.min(recordingSize.height - y, Math.round(crop.height * scaleY)));
+  return { x, y, width, height };
+}
+
+interface RawSliceOutput {
+  status: string;
+  videoDurationMs: number;
+  frameCount: number;
+  gridCols: number;
+  gridRows: number;
+  sheetWidth: number;
+  sheetHeight: number;
+  tileWidth: number;
+  tileHeight: number;
+  frames: ContactSheetFrameMetadata[];
+  code?: string;
+  message?: string;
+}
+
+function parseSliceOutput(rawStdout: string): RawSliceOutput {
+  const trimmed = rawStdout.trim();
+  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const jsonLine = [...lines].reverse().find((line) => line.startsWith('{') && line.endsWith('}')) ?? trimmed;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonLine);
+  } catch {
+    throw new Error(`DevGenSlice returned invalid JSON output: ${trimmed.slice(0, 200) || '<empty>'}`);
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('DevGenSlice returned a non-object JSON payload.');
+  }
+  const obj = parsed as Partial<RawSliceOutput>;
+  if (obj.status !== 'ok') {
+    const code = typeof obj.code === 'string' ? obj.code : 'UNKNOWN';
+    const message = typeof obj.message === 'string' ? obj.message : 'Slice failed';
+    throw new Error(`DevGenSlice error (${code}): ${message}`);
+  }
+  const requiredNums: Array<keyof RawSliceOutput> = [
+    'videoDurationMs',
+    'frameCount',
+    'gridCols',
+    'gridRows',
+    'sheetWidth',
+    'sheetHeight',
+    'tileWidth',
+    'tileHeight',
+  ];
+  for (const field of requiredNums) {
+    if (typeof obj[field] !== 'number' || !Number.isFinite(obj[field] as number)) {
+      throw new Error(`DevGenSlice output is missing valid numeric field "${field}".`);
+    }
+  }
+  if (!Array.isArray(obj.frames)) {
+    throw new Error('DevGenSlice output is missing valid "frames" array.');
+  }
+  return obj as RawSliceOutput;
+}
+
+export interface SliceCaptureOptions {
+  serial?: string;
+  durationMs?: number;
+  frameCount?: number;
+  tileMaxDim?: number;
+  crop?: MotionReelCrop;
+}
+
+/**
+ * Clean-room on-device runner for `screenrecord` + `devgen.DevGenSlice` MP4 contact-sheet extraction.
+ * Uses the exact same SHA-256 verified `DexDeployer` caching pattern as `PinchHelper`/`InspectHelper`.
+ */
+export class SliceHelper {
+  static clearDeploymentCache(): void {
+    cachedSliceDeployer = undefined;
+  }
+
+  static async captureContactSheet(
+    bridge: AdbBridge,
+    options: SliceCaptureOptions = {}
+  ): Promise<HighFpsMotionReelResult> {
+    const start = Date.now();
+    const serial = await bridge.resolveActiveSerial(options.serial);
+    const deployer = getOrCreateSliceDeployer();
+    await deployer.ensureDeployed(bridge, serial);
+
+    const durationMs =
+      options.durationMs !== undefined && Number.isFinite(options.durationMs)
+        ? Math.max(MIN_HIGH_FPS_DURATION_MS, Math.min(options.durationMs, MAX_HIGH_FPS_DURATION_MS))
+        : DEFAULT_HIGH_FPS_DURATION_MS;
+    const timeLimitSec = Math.max(1, Math.min(5, Math.ceil(durationMs / 1000)));
+    const frameCount =
+      options.frameCount !== undefined && Number.isFinite(options.frameCount)
+        ? Math.max(MIN_HIGH_FPS_FRAME_COUNT, Math.min(Math.round(options.frameCount), MAX_HIGH_FPS_FRAME_COUNT))
+        : DEFAULT_HIGH_FPS_FRAME_COUNT;
+    const tileMaxDim =
+      options.tileMaxDim !== undefined && Number.isFinite(options.tileMaxDim)
+        ? Math.max(MIN_TILE_MAX_DIM, Math.min(Math.round(options.tileMaxDim), MAX_TILE_MAX_DIM))
+        : DEFAULT_TILE_MAX_DIM;
+
+    const wmOutput = await bridge.executeShell(serial, 'wm size', 6000);
+    const physicalSize = parseWmSize(wmOutput);
+    if (!physicalSize) {
+      throw new Error(`Unable to determine physical display size from "wm size" output: ${wmOutput.trim() || '<empty>'}`);
+    }
+    const recordingSize = computeRecordingSize(physicalSize.width, physicalSize.height);
+    const scaledCrop = options.crop
+      ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
+      : undefined;
+
+    const runId = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const mp4Path = `/data/local/tmp/devgen_reel_${runId}.mp4`;
+    const pngPath = `/data/local/tmp/devgen_reel_${runId}.png`;
+
+    try {
+      const recordCmd = `screenrecord --time-limit ${timeLimitSec} --size ${recordingSize.width}x${recordingSize.height} --bit-rate ${SLICE_BIT_RATE} ${mp4Path}`;
+      try {
+        await bridge.executeShell(serial, recordCmd, (timeLimitSec + 15) * 1000);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
+      }
+
+      const cropArg = scaledCrop
+        ? ` ${scaledCrop.x},${scaledCrop.y},${scaledCrop.width},${scaledCrop.height}`
+        : '';
+      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim}${cropArg}`;
+      let sliceStdout: string;
+      try {
+        sliceStdout = await bridge.executeShell(serial, sliceCmd, 30_000);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`DevGenSlice execution failed: ${message}`);
+      }
+
+      const meta = parseSliceOutput(sliceStdout);
+      const pngBuffer = await bridge.readBinaryStream(serial, ['exec-out', 'cat', pngPath], 15_000);
+      if (!hasValidPngSignature(pngBuffer)) {
+        throw new Error(`DevGenSlice output PNG failed 8-byte PNG signature validation (${pngBuffer.length} bytes).`);
+      }
+
+      const frames: ContactSheetFrameMetadata[] = meta.frames.map((frame) => ({
+        index: Number(frame.index),
+        row: Number(frame.row),
+        col: Number(frame.col),
+        requestedMs: Number(frame.requestedMs),
+        isBlank: Boolean(frame.isBlank),
+      }));
+
+      return {
+        mode: 'high_fps',
+        recordingSize,
+        videoDurationMs: meta.videoDurationMs,
+        frameCount: meta.frameCount,
+        emittedImageCount: 1,
+        gridCols: meta.gridCols,
+        gridRows: meta.gridRows,
+        sheetWidth: meta.sheetWidth,
+        sheetHeight: meta.sheetHeight,
+        tileWidth: meta.tileWidth,
+        tileHeight: meta.tileHeight,
+        byteLength: pngBuffer.length,
+        totalDurationMs: Date.now() - start,
+        base64: pngBuffer.toString('base64'),
+        frames,
+      };
+    } finally {
+      await bridge.executeShell(serial, `rm -f ${mp4Path} ${pngPath}`, 4000).catch(() => '');
+    }
+  }
+}

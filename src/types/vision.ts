@@ -189,22 +189,84 @@ export interface MotionReelResult {
   appliedMaxDimension?: number;
 }
 
+export type MotionReelMode = 'burst' | 'high_fps';
+
+export interface MotionReelCrop {
+  /** Crop top-left X coordinate in physical screen pixels */
+  x: number;
+  /** Crop top-left Y coordinate in physical screen pixels */
+  y: number;
+  /** Crop width in physical screen pixels */
+  width: number;
+  /** Crop height in physical screen pixels */
+  height: number;
+}
+
 export interface MotionReelOptions {
   /** Target device serial */
   serial?: string;
+  /** Capture mode: 'burst' (default, screencap sequence) or 'high_fps' (screenrecord + DevGenSlice contact sheet) */
+  mode?: MotionReelMode;
   /**
    * Intended pause target across the burst (default 450ms, accepted 100..5000ms).
-   * The engine targets `durationMs / (frameCount - 1)` between captures, pausing only when a
-   * capture costs less than that interval. `MotionReelResult.totalDurationMs`, `effectiveFps`,
-   * and each keyframe's `offsetMs` / `intervalMs` report the spacing actually achieved.
+   * In 'high_fps' mode, defaults to 1000ms and clamps to 1000..5000ms (converted to --time-limit seconds).
    */
   durationMs?: number;
-  /** Number of frames to capture in the burst (default: 3, integer clamped to 2..8) */
+  /** Number of frames to capture (default: 3 clamped 2..8 in 'burst'; default: 6 clamped 2..12 in 'high_fps') */
   frameCount?: number;
-  /** Maximum width or height in px preserving aspect ratio (default: 1024, clamped to 1..4096) */
+  /** Maximum width or height in px preserving aspect ratio for 'burst' mode (default: 1024, clamped to 1..4096) */
   maxDimension?: number;
-  /** Optional integer downscale factor for backward compatibility (clamped to 1..8); overrides maxDimension when set */
+  /** Optional integer downscale factor for backward compatibility in 'burst' mode (clamped to 1..8); overrides maxDimension when set */
   downscaleFactor?: number;
+  /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 360, clamped to 120..720) */
+  tileMaxDim?: number;
+  /** Optional crop region in physical screen pixels for 'high_fps' mode (scaled to recording dimensions before slicing) */
+  crop?: MotionReelCrop;
+}
+
+export interface ContactSheetFrameMetadata {
+  /** Zero-based frame position index inside the contact sheet */
+  index: number;
+  /** Zero-based grid row index */
+  row: number;
+  /** Zero-based grid column index */
+  col: number;
+  /** Requested timestamp in ms within the recorded MP4 */
+  requestedMs: number;
+  /** True when sampled pixels in this tile are near-black or uniform */
+  isBlank: boolean;
+}
+
+export interface HighFpsMotionReelResult {
+  mode: 'high_fps';
+  /** Scaled recording resolution passed to screenrecord */
+  recordingSize: { width: number; height: number };
+  /** Video duration reported by MediaMetadataRetriever in ms */
+  videoDurationMs: number;
+  /** Number of tiles extracted into the contact sheet */
+  frameCount: number;
+  /** Always 1 for contact-sheet output */
+  emittedImageCount: 1;
+  /** Contact sheet grid column count */
+  gridCols: number;
+  /** Contact sheet grid row count */
+  gridRows: number;
+  /** Contact sheet PNG width in pixels */
+  sheetWidth: number;
+  /** Contact sheet PNG height in pixels */
+  sheetHeight: number;
+  /** Individual tile width in pixels */
+  tileWidth: number;
+  /** Individual tile height in pixels */
+  tileHeight: number;
+  /** Contact sheet PNG payload size in bytes */
+  byteLength: number;
+  /** Total host wall-clock duration of the high_fps capture pipeline in ms */
+  totalDurationMs: number;
+  /** Base64-encoded contact sheet PNG */
+  base64: string;
+  /** Per-tile grid metadata returned by DevGenSlice */
+  frames: ContactSheetFrameMetadata[];
 }
 
 export interface UnlabeledIcon {

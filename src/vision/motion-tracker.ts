@@ -5,9 +5,11 @@ import { ScreenCaptureService } from './screen-capture.js';
 import { decodePng, type PngSource } from './png-codec.js';
 import { TouchEngine } from '../touch/touch-engine.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
+import { SliceHelper } from './slice-helper.js';
 import type {
   TouchFeedbackResult,
   CroppedFrame,
+  HighFpsMotionReelResult,
   MotionReelOptions,
   MotionReelResult,
   MotionKeyframe,
@@ -347,6 +349,20 @@ export class MotionTracker {
       effectiveFps,
       appliedMaxDimension,
     };
+  }
+
+  /**
+   * Captures a hardware 60fps `screenrecord` clip and slices it on-device via `DevGenSlice`
+   * into a single Contact Sheet PNG for subtle animations, ripples, and transient glitches.
+   */
+  async captureHighFpsMotionReel(options: MotionReelOptions = {}): Promise<HighFpsMotionReelResult> {
+    return SliceHelper.captureContactSheet(this.bridge, {
+      serial: options.serial,
+      durationMs: options.durationMs,
+      frameCount: options.frameCount,
+      tileMaxDim: options.tileMaxDim,
+      crop: options.crop,
+    });
   }
 
   /**
