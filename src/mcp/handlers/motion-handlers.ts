@@ -10,11 +10,90 @@ export async function handleMotionTool(
   switch (name) {
     case 'devgen_capture_motion_reel':
     case 'devgen_lite_capture_motion_reel': {
+      const rawMode = args.mode;
+      if (rawMode !== undefined && rawMode !== 'burst' && rawMode !== 'high_fps') {
+        throw new Error(`Invalid mode "${String(rawMode)}" for devgen_lite_capture_motion_reel. Allowed: "burst", "high_fps".`);
+      }
+      const mode = rawMode ?? 'burst';
       const durationMs = args.durationMs !== undefined ? parseNumeric(args.durationMs, 'durationMs') : undefined;
       const frameCount = args.frameCount !== undefined ? parseNumeric(args.frameCount, 'frameCount') : undefined;
       const maxDimension = args.maxDimension !== undefined ? parseNumeric(args.maxDimension, 'maxDimension') : undefined;
       const downscaleFactor = args.downscaleFactor !== undefined ? parseNumeric(args.downscaleFactor, 'downscaleFactor') : undefined;
+      const tileMaxDim = args.tileMaxDim !== undefined ? parseNumeric(args.tileMaxDim, 'tileMaxDim') : undefined;
       const serial = args.serial as string | undefined;
+
+      if (mode === 'high_fps') {
+        let crop: { x: number; y: number; width: number; height: number } | undefined;
+        if (args.crop !== undefined) {
+          if (!args.crop || typeof args.crop !== 'object' || Array.isArray(args.crop)) {
+            throw new Error('Parameter "crop" must be an object with numeric x, y, width, and height.');
+          }
+          const c = args.crop as Record<string, unknown>;
+          const x = parseNumeric(c.x, 'crop.x');
+          const y = parseNumeric(c.y, 'crop.y');
+          const width = parseNumeric(c.width, 'crop.width');
+          const height = parseNumeric(c.height, 'crop.height');
+          if (x < 0 || y < 0) {
+            throw new Error(`Crop coordinates cannot be negative (received x=${x}, y=${y}).`);
+          }
+          if (width <= 0 || height <= 0) {
+            throw new Error(`Crop dimensions must be positive (received width=${width}, height=${height}).`);
+          }
+          crop = { x, y, width, height };
+        }
+
+        const sheet = await ctx.motionTracker.captureHighFpsMotionReel({
+          mode: 'high_fps',
+          durationMs,
+          frameCount,
+          tileMaxDim,
+          crop,
+          serial,
+        });
+
+        const hasBlankTile = sheet.frames.some((f) => f.isBlank);
+        const payload = {
+          mode: sheet.mode,
+          recordingSize: sheet.recordingSize,
+          videoDurationMs: sheet.videoDurationMs,
+          frameCount: sheet.frameCount,
+          emittedImageCount: sheet.emittedImageCount,
+          gridCols: sheet.gridCols,
+          gridRows: sheet.gridRows,
+          sheetWidth: sheet.sheetWidth,
+          sheetHeight: sheet.sheetHeight,
+          tileWidth: sheet.tileWidth,
+          tileHeight: sheet.tileHeight,
+          byteLength: sheet.byteLength,
+          totalDurationMs: sheet.totalDurationMs,
+          frames: sheet.frames,
+        };
+
+        const lines: string[] = [
+          `🎞️ **Motion Contact Sheet (high_fps):** ${sheet.gridCols}x${sheet.gridRows} grid (${sheet.frameCount} tile(s), ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height})`,
+          ...sheet.frames.map((f) =>
+            `  • #${f.index} [r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}`
+          ),
+        ];
+        if (hasBlankTile) {
+          lines.push(BLANK_FRAME_NOTICE);
+        }
+
+        return {
+          structuredContent: payload,
+          content: [
+            {
+              type: 'text',
+              text: lines.join('\n'),
+            },
+            {
+              type: 'image',
+              data: sheet.base64,
+              mimeType: 'image/png',
+            },
+          ],
+        };
+      }
 
       const reel = await ctx.motionTracker.captureMotionReel({
         durationMs,

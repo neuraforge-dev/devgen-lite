@@ -9,6 +9,7 @@ import { MotionPhysicsEngine } from '../vision/motion-physics-engine.js';
 import { ScreenCaptureService } from '../vision/screen-capture.js';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { MotionTracker } from '../vision/motion-tracker.js';
+import { SliceHelper, computeRecordingSize, scaleCropToRecordingSize } from '../vision/slice-helper.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
 
 async function compactInspectionFixture(xmlOverride?: string): Promise<string> {
@@ -1161,5 +1162,216 @@ test('capture_motion_reel reports effectiveFps 0 when timestamps match and keeps
   assert.equal(result.keyframes[1].isDuplicateOfPrevious, true);
   assert.equal(result.emittedImageCount, 1);
   assert.equal(result.duplicateFrameCount, 1);
+});
+
+test('computeRecordingSize and scaleCropToRecordingSize align safely to multiples of 16', () => {
+  assert.deepEqual(computeRecordingSize(1800, 2880), { width: 896, height: 1440 });
+  assert.deepEqual(computeRecordingSize(1080, 2400), { width: 528, height: 1200 });
+  assert.deepEqual(computeRecordingSize(240, 320), { width: 160, height: 160 });
+
+  assert.deepEqual(
+    scaleCropToRecordingSize(
+      { x: 180, y: 288, width: 900, height: 1440 },
+      { width: 1800, height: 2880 },
+      { width: 896, height: 1440 }
+    ),
+    { x: 90, y: 144, width: 448, height: 720 }
+  );
+  // Out-of-bounds crop clamps cleanly inside recording bounds
+  assert.deepEqual(
+    scaleCropToRecordingSize(
+      { x: 1700, y: 2800, width: 500, height: 500 },
+      { width: 1800, height: 2880 },
+      { width: 896, height: 1440 }
+    ),
+    { x: 846, y: 1400, width: 50, height: 40 }
+  );
+});
+
+test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 Contact Sheet image, reports blank notice, and cleans up temp files', async () => {
+  SliceHelper.clearDeploymentCache();
+  const sheetPng = coloredFrameBuffer(672, 720, 40, 120, 200);
+  const commands: string[] = [];
+  const bridge = {
+    resolveActiveSerial: async () => 'slice-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      commands.push(cmd);
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+      }
+      if (cmd === 'wm size') {
+        return 'Physical size: 1800x2880';
+      }
+      if (cmd.startsWith('screenrecord ')) {
+        return '';
+      }
+      if (cmd.includes('devgen.DevGenSlice')) {
+        return JSON.stringify({
+          status: 'ok',
+          videoDurationMs: 1000,
+          frameCount: 6,
+          gridCols: 3,
+          gridRows: 2,
+          sheetWidth: 672,
+          sheetHeight: 720,
+          tileWidth: 224,
+          tileHeight: 360,
+          frames: [
+            { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false },
+            { index: 1, row: 0, col: 1, requestedMs: 200, isBlank: false },
+            { index: 2, row: 0, col: 2, requestedMs: 400, isBlank: true },
+            { index: 3, row: 1, col: 0, requestedMs: 600, isBlank: false },
+            { index: 4, row: 1, col: 1, requestedMs: 800, isBlank: false },
+            { index: 5, row: 1, col: 2, requestedMs: 1000, isBlank: false },
+          ],
+        });
+      }
+      return '';
+    },
+    readBinaryStream: async (_serial: string, args: string[]) => {
+      assert.equal(args[0], 'exec-out');
+      assert.equal(args[1], 'cat');
+      assert.match(args[2], /^\/data\/local\/tmp\/devgen_reel_.*\.png$/);
+      return sheetPng;
+    },
+  } as unknown as AdbBridge;
+  const ctx = {
+    bridge,
+    motionTracker: new MotionTracker(bridge),
+  } as unknown as ServerContext;
+
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    mode: 'high_fps',
+    crop: { x: 180, y: 288, width: 900, height: 1440 },
+  });
+  assert.ok(res);
+
+  // Verify default high_fps args: 1s time-limit, 896x1440, frameCount 6, tileMaxDim 360, scaled crop 90,144,448,720
+  const recCmd = commands.find(c => c.startsWith('screenrecord '));
+  assert.ok(recCmd);
+  assert.match(recCmd, /--time-limit 1 --size 896x1440 --bit-rate 4000000 \/data\/local\/tmp\/devgen_reel_.*\.mp4/);
+  const sliceCmd = commands.find(c => c.includes('devgen.DevGenSlice'));
+  assert.ok(sliceCmd);
+  assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 360 90,144,448,720$/);
+
+  // Verify cleanup ran for both .mp4 and .png
+  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
+  assert.ok(cleanupCmd);
+  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png$/);
+
+  // Verify single image block and accurate structuredContent
+  const images = res.content.filter(item => item.type === 'image');
+  assert.equal(images.length, 1);
+  assert.equal(images[0].mimeType, 'image/png');
+  assert.equal(images[0].data, sheetPng.toString('base64'));
+
+  const sc = res.structuredContent as Record<string, unknown>;
+  assert.equal(sc.mode, 'high_fps');
+  assert.deepEqual(sc.recordingSize, { width: 896, height: 1440 });
+  assert.equal(sc.videoDurationMs, 1000);
+  assert.equal(sc.frameCount, 6);
+  assert.equal(sc.emittedImageCount, 1);
+  assert.equal(sc.gridCols, 3);
+  assert.equal(sc.gridRows, 2);
+  assert.equal(sc.sheetWidth, 672);
+  assert.equal(sc.sheetHeight, 720);
+  assert.equal(sc.tileWidth, 224);
+  assert.equal(sc.tileHeight, 360);
+  assert.equal(sc.byteLength, sheetPng.length);
+  assert.equal(typeof sc.totalDurationMs, 'number');
+  assert.equal((sc.frames as unknown[]).length, 6);
+
+  const text = res.content.find(item => item.type === 'text')?.text ?? '';
+  assert.match(text, /3x2 grid/);
+  assert.match(text, /1000ms video/);
+  assert.match(text, /Blank\/black frame detected.*FLAG_SECURE/);
+});
+
+test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/crop, and cleans up on screenrecord failure', async () => {
+  SliceHelper.clearDeploymentCache();
+  const commands: string[] = [];
+  const bridge = {
+    resolveActiveSerial: async () => 'slice-err-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      commands.push(cmd);
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '40f54ad0fd7f5ca2026069c2c8329b8ae874618e14e32e1658a9da4b57bc5d4f  /data/local/tmp/devgen-lite-slice-cleanroom-40f54ad0fd7f.dex';
+      }
+      if (cmd === 'wm size') {
+        return 'Physical size: 1080x2400';
+      }
+      if (cmd.startsWith('screenrecord ')) {
+        throw new Error('MediaCodec encoder unavailable');
+      }
+      return '';
+    },
+    readBinaryStream: async () => { throw new Error('Should not pull PNG after screenrecord failure'); },
+  } as unknown as AdbBridge;
+  const ctx = {
+    bridge,
+    motionTracker: new MotionTracker(bridge),
+  } as unknown as ServerContext;
+
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'invalid' }),
+    /Invalid mode/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      mode: 'high_fps',
+      crop: { x: -1, y: 0, width: 100, height: 100 },
+    }),
+    /cannot be negative/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      mode: 'high_fps',
+      durationMs: 99999,
+      frameCount: 20,
+      tileMaxDim: 999,
+    }),
+    /screenrecord failed.*MediaCodec encoder unavailable/
+  );
+
+  // Confirm durationMs clamped to 5000ms -> --time-limit 5
+  const recCmd = commands.find(c => c.startsWith('screenrecord '));
+  assert.ok(recCmd);
+  assert.match(recCmd, /--time-limit 5 --size 528x1200/);
+
+  // Confirm cleanup ran even after screenrecord threw
+  const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
+  assert.ok(cleanupCmd);
+  assert.match(cleanupCmd, /\.mp4 \/data\/local\/tmp\/devgen_reel_.*\.png$/);
+});
+
+test('capture_motion_reel default mode (omitted or burst) remains unchanged', async () => {
+  const buf = coloredFrameBuffer(100, 100, 100, 180, 90);
+  let burstCalls = 0;
+  let highFpsCalls = 0;
+  const bridge = { resolveActiveSerial: async () => 'burst-default-fixture' } as unknown as AdbBridge;
+  const capture = {
+    captureFrame: async () => {
+      burstCalls++;
+      return {
+        buffer: buf, base64: '', rawHash: `h${burstCalls}`, shortCircuited: false,
+        width: 100, height: 100, scale: 1, orientation: 'portrait' as const,
+        aspectRatio: 1, byteLength: buf.length, latencyMs: 5, timestamp: Date.now() + burstCalls * 10, isBlank: false,
+      };
+    },
+  } as unknown as ScreenCaptureService;
+  const tracker = new MotionTracker(bridge, capture);
+  tracker.captureHighFpsMotionReel = async () => {
+    highFpsCalls++;
+    throw new Error('Unexpected high_fps call');
+  };
+  const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
+
+  const omitted = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 100 });
+  const explicit = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'burst', durationMs: 100 });
+  assert.equal(highFpsCalls, 0);
+  assert.equal(burstCalls, 6);
+  assert.equal((omitted?.structuredContent as Record<string, unknown>).frameCount, 3);
+  assert.equal((explicit?.structuredContent as Record<string, unknown>).frameCount, 3);
+  assert.equal((omitted?.structuredContent as Record<string, unknown>).mode, undefined);
 });
 

@@ -91,7 +91,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'durationMs', 'frameCount', 'maxDimension', 'downscaleFactor', 'serial',
+    'mode', 'durationMs', 'frameCount', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -341,25 +341,46 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a 3-frame temporal motion reel by default (configurable frameCount 2-8) with measured offsets, intervals, effective FPS, blank-frame flags, and consecutive duplicate omission. The start, mid/frame_n and settled labels identify burst positions, not verified transition phases or settled state. Sequential screenshot timing depends on transport and processing; no frame-rate, smoothness or physical motion-fidelity guarantee is provided.',
+            description: 'Capture a 3-frame temporal motion reel by default (mode "burst", configurable frameCount 2-8) with measured offsets, intervals, effective FPS, blank-frame flags, and consecutive duplicate omission — best for medium/large UI transitions (navigation, keyboard, bottom sheets, toasts). Mode "high_fps" records hardware 60fps video via screenrecord and slices it on-device with DevGenSlice into a single Contact Sheet PNG (1 image token) — best for subtle animations, ripples, and 16ms frame glitches. Stage labels identify burst positions, not verified transition phases or settled state; no smoothness or physical motion-fidelity guarantee is provided.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
               properties: {
+                mode: {
+                  type: 'string',
+                  enum: ['burst', 'high_fps'],
+                  description: 'Capture mode: "burst" (default, fast screencap burst for navigation/keyboard/sheets/toasts) or "high_fps" (hardware 60fps screenrecord + on-device DevGenSlice returning a single Contact Sheet PNG for subtle animations, ripples, and 16ms frame glitches).',
+                },
                 durationMs: {
                   type: 'number',
                   description:
-                    'Intended total pause target across the burst in ms (default 450, accepted 100-5000). Targets durationMs/(frameCount-1) between captures when a capture costs less than that interval; returned offsetMs, intervalMs, totalDurationMs and effectiveFps are authoritative.',
+                    'Intended duration in ms. In "burst" mode: default 450, accepted 100-5000 (targets durationMs/(frameCount-1) between captures). In "high_fps" mode: default 1000, clamped 1000-5000 (converted to --time-limit seconds via Math.ceil(durationMs/1000)).',
                 },
                 frameCount: {
                   type: 'number',
-                  description: 'Number of burst frames to capture (default: 3, integer clamped to 2-8).',
+                  description: 'Number of frames to capture (burst default: 3, clamped 2-8; high_fps default: 6, clamped 2-12).',
                 },
                 maxDimension: {
                   type: 'number',
-                  description: 'Maximum width or height in px preserving aspect ratio (default: 1024, clamped to 1-4096).',
+                  description: 'Maximum width or height in px preserving aspect ratio for "burst" mode (default: 1024, clamped to 1-4096).',
                 },
-                downscaleFactor: { type: 'number', description: 'Optional integer downscale factor for backward compatibility (clamped to 1-8); overrides maxDimension when supplied.' },
+                downscaleFactor: { type: 'number', description: 'Optional integer downscale factor for backward compatibility in "burst" mode (clamped to 1-8); overrides maxDimension when supplied.' },
+                tileMaxDim: {
+                  type: 'number',
+                  description: 'Maximum width or height of each tile in px for "high_fps" contact sheet mode (default: 360, clamped to 120-720).',
+                },
+                crop: {
+                  type: 'object',
+                  description: 'Optional crop box in physical screen pixels for "high_fps" mode; scaled cleanly to the recording resolution before slicing.',
+                  additionalProperties: false,
+                  required: ['x', 'y', 'width', 'height'],
+                  properties: {
+                    x: { type: 'number' },
+                    y: { type: 'number' },
+                    width: { type: 'number' },
+                    height: { type: 'number' },
+                  },
+                },
                 serial: { type: 'string', description: 'Target device serial. Same serial: FIFO; distinct serials run in parallel.' },
               },
             },
@@ -458,7 +479,7 @@ export class DevGenLiteMcpServer implements ServerContext {
             }
           }
         }
-        if (canonicalName === 'devgen_lite_capture_screen' && argsRecord.crop && typeof argsRecord.crop === 'object') {
+        if ((canonicalName === 'devgen_lite_capture_screen' || canonicalName === 'devgen_lite_capture_motion_reel') && argsRecord.crop && typeof argsRecord.crop === 'object') {
           const allowedCrop = new Set(['x', 'y', 'width', 'height']);
           for (const k of Object.keys(argsRecord.crop as Record<string, unknown>)) {
             if (!allowedCrop.has(k)) {

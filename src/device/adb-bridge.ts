@@ -17,6 +17,7 @@ import { ClipboardHelper } from '../touch/clipboard-helper.js';
 import { PinchHelper } from '../touch/pinch-helper.js';
 import { DexDeploymentError } from '../touch/dex-deployer.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
+import { SliceHelper } from '../vision/slice-helper.js';
 import { extractCompleteHierarchyXml } from '../touch/ui-node-finder.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
 import {
@@ -479,6 +480,7 @@ export class AdbBridge {
     ClipboardHelper.clearDeploymentCache();
     PinchHelper.clearDeploymentCache();
     InspectHelper.clearDeploymentCache();
+    SliceHelper.clearDeploymentCache();
   }
 
   /**
