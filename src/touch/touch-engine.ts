@@ -1,4 +1,5 @@
 import { AdbBridge, SHELL_V2_UNAVAILABLE_MESSAGE, createAbortError, dominantPackageOf, isAbortError } from '../device/adb-bridge.js';
+import { DexDeploymentError } from './dex-deployer.js';
 import type { DeviceResolution, RefreshRateInfo } from '../types/device.js';
 import type {
   Point,
@@ -869,7 +870,7 @@ export class TouchEngine {
             }
             return result;
           } catch (err) {
-            if (timedOut || controller.signal.aborted || isAbortError(err) || Date.now() >= verifyDeadlineAt) {
+            if (timedOut || controller.signal.aborted || Date.now() >= verifyDeadlineAt) {
               return { timedOut: true };
             }
             throw err;
@@ -970,6 +971,9 @@ export class TouchEngine {
             break;
           }
         } catch (err) {
+          if (err instanceof DexDeploymentError || isAbortError(err)) {
+            throw err;
+          }
           if (err instanceof TextInputError) {
             pendingVerificationError = err;
           } else {
@@ -1058,7 +1062,12 @@ export class TouchEngine {
     if (clearCount === 0) return 'No backspaces dispatched — explicit clearCount is 0';
     const activeSerial = await this.ensureSerial(serial);
     const xml = clearCount === undefined
-      ? await this.bridge.dumpUiHierarchy(activeSerial).catch(() => '')
+      ? await this.bridge.dumpUiHierarchy(activeSerial).catch((err) => {
+          if (err instanceof DexDeploymentError || isAbortError(err)) {
+            throw err;
+          }
+          return '';
+        })
       : undefined;
     // An unscoped lookup would measure whatever holds focus, including a foreign overlay window whose text has
     // nothing to do with this caller, so the tree's own dominant package becomes the scope when none is named.
