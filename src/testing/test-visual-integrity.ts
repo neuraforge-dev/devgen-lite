@@ -679,3 +679,137 @@ test('motion engine captures multiple intermediate frames and preserves measured
   assert.ok(profile.durationMs >= profile.sampleWindowMs);
 });
 
+function blackFrameBuffer(width = 100, height = 100): Buffer {
+  const png = new PNG({ width, height });
+  for (let i = 3; i < png.data.length; i += 4) png.data[i] = 255;
+  return PNG.sync.write(png);
+}
+
+test('capture_screen reports isBlank, factual notice, and timing/payload evidence on blank, nonblank, and deduplicated frames', async () => {
+  const black = blackFrameBuffer();
+  const lit = frameBuffer();
+  let activeBuffer = black;
+  const seenOptions: Array<{ checkBlank?: boolean }> = [];
+  const bridge = {
+    resolveActiveSerial: async () => 'blank-evidence-fixture',
+    captureRawFrame: async () => ({ buffer: activeBuffer, latencyMs: 12 }),
+    getFocusedApp: async () => ({ packageName: 'com.example.audit', activityName: 'Main' }),
+  } as unknown as AdbBridge;
+  const realCapture = new ScreenCaptureService(bridge);
+  const wrappedCapture = {
+    captureFrame: async (opts: { serial?: string; scale?: number; maxDimension?: number; checkBlank?: boolean }) => {
+      seenOptions.push({ checkBlank: opts.checkBlank });
+      return realCapture.captureFrame(opts);
+    },
+    captureRegion: realCapture.captureRegion.bind(realCapture),
+  };
+  const ctx = {
+    bridge,
+    captureService: wrappedCapture,
+    resolveTargetPackage: () => 'com.example.audit',
+    lastScreenVisualHash: new Map<string, { hash: string; timestamp: number }>(),
+  } as unknown as ServerContext;
+
+  const firstBlank = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {});
+  assert.ok(firstBlank);
+  assert.equal(seenOptions[0]?.checkBlank, true);
+  const scFirst = firstBlank.structuredContent as Record<string, unknown>;
+  assert.equal(scFirst.isIdentical, false);
+  assert.equal(scFirst.isBlank, true);
+  assert.equal(scFirst.latencyMs, 12);
+  assert.equal(scFirst.byteLength, black.length);
+  assert.equal(typeof scFirst.capturedAt, 'number');
+  assert.ok((scFirst.capturedAt as number) > 0);
+  const firstText = firstBlank.content.map(item => item.text ?? '').join('\n');
+  assert.match(firstText, /Blank\/black frame detected.*FLAG_SECURE/);
+
+  // Deduplicated second call on the same blank frame must preserve latencyMs, capturedAt, byteLength, and isBlank
+  const dedupBlank = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {});
+  assert.ok(dedupBlank);
+  const scDedup = dedupBlank.structuredContent as Record<string, unknown>;
+  assert.equal(scDedup.isIdentical, true);
+  assert.equal(scDedup.isBlank, true);
+  assert.equal(scDedup.latencyMs, 12);
+  assert.equal(scDedup.byteLength, black.length);
+  assert.equal(typeof scDedup.capturedAt, 'number');
+  assert.ok((scDedup.capturedAt as number) > 0);
+  const dedupText = dedupBlank.content.map(item => item.text ?? '').join('\n');
+  assert.match(dedupText, /Blank\/black frame detected.*FLAG_SECURE/);
+
+  // Non-black frame must report isBlank: false without the blank notice
+  activeBuffer = lit;
+  const nonBlank = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {});
+  assert.ok(nonBlank);
+  const scLit = nonBlank.structuredContent as Record<string, unknown>;
+  assert.equal(scLit.isIdentical, false);
+  assert.equal(scLit.isBlank, false);
+  assert.equal(scLit.byteLength, lit.length);
+  assert.equal(scLit.latencyMs, 12);
+  assert.equal(typeof scLit.capturedAt, 'number');
+  const litText = nonBlank.content.map(item => item.text ?? '').join('\n');
+  assert.doesNotMatch(litText, /Blank\/black frame detected/);
+});
+
+test('capture_screen regional crop returns clamped region, screen dimensions, isBlank, and timing/payload evidence', async () => {
+  const mixed = new PNG({ width: 100, height: 80 });
+  mixed.data.fill(255);
+  // Make the bottom-right corner [60,50][100,80] purely black to simulate a secure/blank sub-region
+  for (let y = 50; y < 80; y++) {
+    for (let x = 60; x < 100; x++) {
+      const idx = (y * 100 + x) * 4;
+      mixed.data[idx] = 0;
+      mixed.data[idx + 1] = 0;
+      mixed.data[idx + 2] = 0;
+      mixed.data[idx + 3] = 255;
+    }
+  }
+  const mixedBuffer = PNG.sync.write(mixed);
+  const bridge = {
+    resolveActiveSerial: async () => 'crop-evidence-fixture',
+    captureRawFrame: async () => ({ buffer: mixedBuffer, latencyMs: 7 }),
+    getFocusedApp: async () => ({ packageName: 'com.example.audit', activityName: 'Main' }),
+  } as unknown as AdbBridge;
+  const ctx = {
+    bridge,
+    captureService: new ScreenCaptureService(bridge),
+    resolveTargetPackage: () => 'com.example.audit',
+    lastScreenVisualHash: new Map<string, { hash: string; timestamp: number }>(),
+  } as unknown as ServerContext;
+
+  // Request extends beyond the 100x80 screen bounds
+  const blankCrop = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {
+    x: 60, y: 50, width: 120, height: 100,
+  });
+  assert.ok(blankCrop);
+  const sc = blankCrop.structuredContent as Record<string, unknown>;
+  assert.equal(sc.isRegionalCrop, true);
+  assert.deepEqual(sc.crop, { x: 60, y: 50, width: 40, height: 30 });
+  assert.deepEqual(sc.requestedCrop, { x: 60, y: 50, width: 120, height: 100 });
+  assert.equal(sc.width, 40);
+  assert.equal(sc.height, 30);
+  assert.equal(sc.screenWidth, 100);
+  assert.equal(sc.screenHeight, 80);
+  assert.equal(sc.isBlank, true);
+  assert.equal(typeof sc.byteLength, 'number');
+  assert.ok((sc.byteLength as number) > 0);
+  assert.equal(typeof sc.latencyMs, 'number');
+  assert.ok((sc.latencyMs as number) >= 7);
+  assert.equal(typeof sc.capturedAt, 'number');
+  const cropText = blankCrop.content.map(item => item.text ?? '').join('\n');
+  assert.match(cropText, /\[60,50\]\[100,80\] \(40x30 px/);
+  assert.match(cropText, /Blank\/black frame detected.*FLAG_SECURE/);
+
+  // Non-blank sub-region reports isBlank: false without notice
+  const litCrop = await handleVisionTool(ctx, 'devgen_lite_capture_screen', {
+    x: 0, y: 0, width: 40, height: 30,
+  });
+  assert.ok(litCrop);
+  const scLit = litCrop.structuredContent as Record<string, unknown>;
+  assert.equal(scLit.isBlank, false);
+  assert.deepEqual(scLit.crop, { x: 0, y: 0, width: 40, height: 30 });
+  assert.equal(scLit.screenWidth, 100);
+  assert.equal(scLit.screenHeight, 80);
+  const litCropText = litCrop.content.map(item => item.text ?? '').join('\n');
+  assert.doesNotMatch(litCropText, /Blank\/black frame detected/);
+});
+

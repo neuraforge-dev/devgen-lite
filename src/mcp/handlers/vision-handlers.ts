@@ -12,6 +12,9 @@ import { createInspectionEvidence, formatInspectionEvidence, type InspectionMeas
  */
 const DEFAULT_CAPTURE_MAX_DIMENSION = 1440;
 
+const BLANK_FRAME_NOTICE =
+  'Blank/black frame detected (all sampled visible pixels r,g,b <= 5; display may be off, black, or protected by FLAG_SECURE).';
+
 export async function handleVisionTool(
   ctx: ServerContext,
   name: string,
@@ -71,13 +74,21 @@ export async function handleVisionTool(
                 ? `${telemetry.header}\n${telemetry.driftNotice}`
                 : telemetry.header;
 
+              const actualCrop = cropped.region;
+              const isBlank = Boolean(cropped.isBlank);
               const payload = {
                 isRegionalCrop: true,
-                crop: { x, y, width, height },
+                crop: actualCrop,
+                requestedCrop: { x, y, width, height },
                 width: cropped.width,
                 height: cropped.height,
+                screenWidth: cropped.screenWidth,
+                screenHeight: cropped.screenHeight,
                 dimensions: `${cropped.width}x${cropped.height}`,
+                byteLength: cropped.byteLength,
                 latencyMs: cropped.latencyMs,
+                capturedAt: cropped.timestamp,
+                isBlank,
                 activeWindow: focused,
                 isDrift: telemetry.isDrift,
                 targetPackage,
@@ -86,8 +97,11 @@ export async function handleVisionTool(
 
               const cropTextLines = [
                 headerText,
-                `📸 **Regional Screen Crop:** [${x},${y}][${x + width},${y + height}] (${cropped.width}x${cropped.height} px, ${cropped.latencyMs}ms)`,
+                `📸 **Regional Screen Crop:** [${actualCrop.x},${actualCrop.y}][${actualCrop.x + actualCrop.width},${actualCrop.y + actualCrop.height}] (${cropped.width}x${cropped.height} px, ${cropped.latencyMs}ms)`,
               ];
+              if (isBlank) {
+                cropTextLines.push(BLANK_FRAME_NOTICE);
+              }
 
               return {
                 structuredContent: payload,
@@ -120,10 +134,11 @@ export async function handleVisionTool(
             }
 
             const [frame, focused] = await Promise.all([
-              ctx.captureService.captureFrame({ serial, scale, maxDimension: effectiveMaxDimension }),
+              ctx.captureService.captureFrame({ serial, scale, maxDimension: effectiveMaxDimension, checkBlank: true }),
               ctx.bridge.getFocusedApp(serial).catch(() => ({ packageName: '', activityName: '' })),
             ]);
 
+            const isBlank = Boolean(frame.isBlank);
             const telemetry = formatWindowTelemetry(focused, targetPackage);
             const headerText = telemetry.driftNotice
               ? `${telemetry.header}\n${telemetry.driftNotice}`
@@ -138,6 +153,10 @@ export async function handleVisionTool(
               const payload = {
                 isIdentical: true,
                 visualHash: frameHash,
+                latencyMs: frame.latencyMs,
+                capturedAt: frame.timestamp,
+                byteLength: frame.byteLength,
+                isBlank,
                 activeWindow: focused,
                 isDrift: telemetry.isDrift,
                 targetPackage,
@@ -149,6 +168,9 @@ export async function handleVisionTool(
                 `📸 **Screen Capture (Identical):** Visual hash \`${frameHash}\``,
                 `ℹ️ Full Base64 payload omitted (identical visual hash).`,
               ];
+              if (isBlank) {
+                dedupTextLines.push(BLANK_FRAME_NOTICE);
+              }
               return {
                 structuredContent: payload,
                 content: [
@@ -177,7 +199,10 @@ export async function handleVisionTool(
               scale: frame.scale,
               originalWidth: frame.originalWidth,
               originalHeight: frame.originalHeight,
+              byteLength: frame.byteLength,
               latencyMs: frame.latencyMs,
+              capturedAt: frame.timestamp,
+              isBlank,
               activeWindow: focused,
               isDrift: telemetry.isDrift,
               targetPackage,
@@ -191,6 +216,9 @@ export async function handleVisionTool(
             ];
             if (downscaleNotice) {
               captureTextLines.push(downscaleNotice.trim());
+            }
+            if (isBlank) {
+              captureTextLines.push(BLANK_FRAME_NOTICE);
             }
 
             return {
