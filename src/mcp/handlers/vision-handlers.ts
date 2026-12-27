@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { formatWindowTelemetry, describeScreenRead } from '../../device/adb-bridge.js';
-import type { ScreenContext } from '../../types/device.js';
+import { isAbortError } from '../../device/runtime-constants.js';
+import type { ScreenContext, HierarchySnapshot } from '../../types/device.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
 import { createInspectionEvidence, formatInspectionEvidence, type InspectionMeasurement } from './inspection-evidence.js';
 
@@ -15,7 +16,8 @@ const DEFAULT_CAPTURE_MAX_DIMENSION = 1440;
 export async function handleVisionTool(
   ctx: ServerContext,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<ToolResult | undefined> {
   switch (name) {
     case 'devgen_capture_screen':
@@ -444,26 +446,113 @@ export async function handleVisionTool(
 
     case 'devgen_wait_for_change':
     case 'devgen_lite_wait_for_change': {
-            const rawWait = args.maxWaitMs ?? args.timeoutMs;
-            const maxWaitMs =
-              rawWait !== undefined ? Math.max(100, Math.min(parseNumeric(rawWait, 'maxWaitMs'), 10000)) : 1500;
+            const hasMaxWait = args.maxWaitMs !== undefined;
+            const rawWait = hasMaxWait ? args.maxWaitMs : args.timeoutMs;
+            const requestedWaitMs =
+              rawWait !== undefined ? parseNumeric(rawWait, hasMaxWait ? 'maxWaitMs' : 'timeoutMs') : 1500;
+            const maxWaitMs = Math.max(100, Math.min(requestedWaitMs, 10000));
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
-            const initialXml = await ctx.bridge.dumpUiHierarchy(serial);
-            const settled = await ctx.bridge.waitForScreenSettled(serial, initialXml, maxWaitMs);
+            const startTime = Date.now();
+            const deadlineAt = startTime + maxWaitMs;
+            let baselineSnapshot: HierarchySnapshot | undefined;
+            let initialXml = '';
+            try {
+              initialXml = await ctx.bridge.dumpUiHierarchy(serial, {
+                forceFresh: true,
+                signal,
+                deadlineAt,
+                onSnapshot: (snap) => { baselineSnapshot = snap; },
+              });
+            } catch (err) {
+              ctx.invalidateSettledFreshness(serial);
+              if (signal?.aborted || !isAbortError(err)) {
+                throw err;
+              }
+              initialXml = '';
+            }
+
+            if (!initialXml || !initialXml.trim()) {
+              ctx.invalidateSettledFreshness(serial);
+              const reason = 'EMPTY_BASELINE_DUMP';
+              const text = '❌ Baseline UI hierarchy dump was empty or unavailable (DevGenInspect and uiautomator returned no complete hierarchy XML); cannot watch for changes.';
+              return {
+                isError: true,
+                structuredContent: {
+                  unavailable: true,
+                  reason,
+                  transitionOccurred: false,
+                  settled: false,
+                  maxWaitMs,
+                  ...(requestedWaitMs !== maxWaitMs ? { requestedMaxWaitMs: requestedWaitMs } : {}),
+                },
+                content: [{ type: 'text', text }],
+              };
+            }
+
+            const settled = await ctx.bridge
+              .waitForScreenSettled(
+                serial,
+                initialXml,
+                maxWaitMs,
+                undefined,
+                undefined,
+                {
+                  initialDumpSource: baselineSnapshot?.dumpSource,
+                  signal,
+                  deadlineAt,
+                }
+              )
+              .finally(() => {
+                ctx.invalidateSettledFreshness(serial);
+              });
+
             const delta = UiNodeFinder.computeHierarchyDelta(initialXml, settled.settledXml);
             const inspection = UiNodeFinder.getCompactInspection(settled.settledXml);
+            const effectiveDumpSource = settled.dumpSource ?? baselineSnapshot?.dumpSource;
+            const effectiveFallbackReason = settled.fallbackReason ?? baselineSnapshot?.fallbackReason;
+            const allPollsFailed = settled.validPostBaselineReads === 0 && (settled.failedPollCount ?? 0) > 0;
+            const noPostPollCompleted = settled.validPostBaselineReads === 0 && !settled.settled;
 
             const lines: string[] = [];
-            lines.push(
-              settled.transitionOccurred
-                ? `🔄 Screen Transition Detected (${settled.settleLatencyMs}ms)`
-                : `⏹️ Screen Static (${settled.settleLatencyMs}ms)`
-            );
-            if (!settled.settled) {
+            if (allPollsFailed) {
+              lines.push(
+                `⚠️ No valid post-baseline hierarchy reads (${settled.failedPollCount} failed poll(s) in ${settled.settleLatencyMs}ms); screen state could not be verified.`
+              );
+            } else if (settled.transitionOccurred) {
+              const singleChangeCaveat = settled.settleEvidence === 'SINGLE_CHANGE_AFTER_400MS'
+                ? ', single change after 400ms, stability not proven'
+                : '';
+              lines.push(`🔄 Screen Transition Detected (${settled.settleLatencyMs}ms${singleChangeCaveat})`);
+            } else if (noPostPollCompleted) {
+              lines.push(
+                `⏳ Wait budget exhausted before a confirming post-baseline dump completed (${settled.settleLatencyMs}ms); screen state not verified.`
+              );
+            } else {
+              lines.push(
+                `⏹️ Screen Static (${settled.settleLatencyMs}ms — hierarchy XML unchanged; visual-only/WebView changes are not detected)`
+              );
+            }
+
+            if (requestedWaitMs !== maxWaitMs) {
+              lines.push(`ℹ️ Effective wait budget clamped to ${maxWaitMs}ms (requested ${requestedWaitMs}ms; allowed 100-10000ms).`);
+            }
+            if (effectiveDumpSource && effectiveDumpSource !== 'devgen_inspect') {
+              const reasonSuffix = effectiveFallbackReason ? ` (${effectiveFallbackReason})` : '';
+              lines.push(`ℹ️ Hierarchy fallback: ${effectiveDumpSource}${reasonSuffix}`);
+            }
+            if (!settled.settled && !allPollsFailed && !noPostPollCompleted) {
               lines.push(
                 '⚠️ The hierarchy was still changing when the wait budget ended; the newest dump is what the device shows now, not a confirmed stable state.'
               );
             }
+
+            const hasReportedDelta =
+              delta.addedClickables.length > 0 ||
+              delta.removedClickables.length > 0 ||
+              delta.addedInputs.length > 0 ||
+              delta.removedInputs.length > 0 ||
+              delta.addedTexts.length > 0 ||
+              delta.removedTexts.length > 0;
 
             if (delta.addedClickables.length > 0) {
               lines.push(`➕ Added Actions: ${delta.addedClickables.map((a) => `"${a}"`).join(', ')}`);
@@ -471,11 +560,20 @@ export async function handleVisionTool(
             if (delta.removedClickables.length > 0) {
               lines.push(`➖ Removed Actions: ${delta.removedClickables.map((a) => `"${a}"`).join(', ')}`);
             }
+            if (delta.addedInputs.length > 0) {
+              lines.push(`➕ Added Inputs: ${delta.addedInputs.map((i) => `"${i}"`).join(', ')}`);
+            }
+            if (delta.removedInputs.length > 0) {
+              lines.push(`➖ Removed Inputs: ${delta.removedInputs.map((i) => `"${i}"`).join(', ')}`);
+            }
             if (delta.addedTexts.length > 0) {
               lines.push(`➕ New Content: ${delta.addedTexts.map((t) => `"${t}"`).join(', ')}`);
             }
             if (delta.removedTexts.length > 0) {
               lines.push(`➖ Removed Content: ${delta.removedTexts.map((t) => `"${t}"`).join(', ')}`);
+            }
+            if (settled.transitionOccurred && !hasReportedDelta) {
+              lines.push('ℹ️ Hierarchy XML changed outside top-25 visible elements (attributes/bounds or items beyond cap).');
             }
 
             lines.push(`🔘 Current Clickables: ${inspection.clickables.map((c) => `"${c.label}"`).join(', ') || 'None'}`);
@@ -485,8 +583,20 @@ export async function handleVisionTool(
               settled: settled.settled,
               settleLatencyMs: settled.settleLatencyMs,
               settleEvidence: settled.settleEvidence,
+              maxWaitMs,
+              ...(requestedWaitMs !== maxWaitMs ? { requestedMaxWaitMs: requestedWaitMs } : {}),
+              ...(effectiveDumpSource ? { dumpSource: effectiveDumpSource } : {}),
+              ...(effectiveDumpSource && effectiveDumpSource !== 'devgen_inspect' && effectiveFallbackReason
+                ? { fallbackReason: effectiveFallbackReason }
+                : {}),
+              ...(settled.failedPollCount ? { failedPollCount: settled.failedPollCount } : {}),
+              ...(settled.validPostBaselineReads !== undefined
+                ? { validPostBaselineReads: settled.validPostBaselineReads }
+                : {}),
               addedClickables: delta.addedClickables,
               removedClickables: delta.removedClickables,
+              addedInputs: delta.addedInputs,
+              removedInputs: delta.removedInputs,
               addedTexts: delta.addedTexts,
               removedTexts: delta.removedTexts,
               currentClickables: inspection.clickables.map((c) => c.label),

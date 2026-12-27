@@ -1253,14 +1253,23 @@ export class AdbBridge {
   }
 
   /** Returns capture provenance bound to this invocation, never guessed from a later cache lookup. */
-  private async readHierarchyObservation(serial: string, forceFresh = false): Promise<{
+  private async readHierarchyObservation(
+    serial: string,
+    forceFresh = false,
+    options?: { signal?: AbortSignal; deadlineAt?: number }
+  ): Promise<{
     xml: string;
     capturedAt?: number;
     dumpSource?: HierarchyDumpSource;
     fallbackReason?: string;
   }> {
     let snapshot: HierarchySnapshot | undefined;
-    const xml = await this.dumpUiHierarchy(serial, { forceFresh, onSnapshot: value => { snapshot = value; } });
+    const xml = await this.dumpUiHierarchy(serial, {
+      forceFresh,
+      onSnapshot: value => { snapshot = value; },
+      ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
+    });
     const matched = snapshot?.serial === serial && snapshot.xml === xml;
     const capturedAt = matched &&
       Number.isFinite(snapshot!.timestamp) && snapshot!.timestamp >= 0 && snapshot!.timestamp <= Date.now()
@@ -1285,7 +1294,12 @@ export class AdbBridge {
     initialXml?: string,
     maxWaitMs: number = 1500,
     initialSnapshot?: HierarchySnapshot,
-    redactValues?: readonly string[]
+    redactValues?: readonly string[],
+    options?: {
+      initialDumpSource?: HierarchyDumpSource;
+      signal?: AbortSignal;
+      deadlineAt?: number;
+    }
   ): Promise<{
     settledXml: string;
     settleLatencyMs: number;
@@ -1295,13 +1309,21 @@ export class AdbBridge {
     hierarchyCapturedAt?: number;
     dumpSource?: HierarchyDumpSource;
     fallbackReason?: string;
+    failedPollCount?: number;
+    validPostBaselineReads?: number;
   }> {
     const safeMaxWait =
       Number.isFinite(maxWaitMs) && maxWaitMs >= 100
         ? Math.min(maxWaitMs, 10000)
         : 1500;
     const startTime = Date.now();
-    const snapshotAge = initialSnapshot ? Date.now() - initialSnapshot.timestamp : NaN;
+    const deadlineAt = options?.deadlineAt ?? (startTime + safeMaxWait);
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      throw createAbortError('Screen settle watch aborted');
+    }
+
+    const snapshotAge = initialSnapshot ? startTime - initialSnapshot.timestamp : NaN;
     const reusableSnapshot = initialSnapshot?.serial === serial &&
       Number.isFinite(snapshotAge) && snapshotAge >= 0 && snapshotAge <= 750 &&
       initialSnapshot.xml.includes('<hierarchy') ? initialSnapshot : undefined;
@@ -1311,47 +1333,160 @@ export class AdbBridge {
     const baseline = reusableSnapshot
       ? { xml: reusableSnapshot.xml, capturedAt: reusableSnapshot.timestamp, dumpSource: reusableSnapshot.dumpSource, fallbackReason: reusableSnapshot.fallbackReason }
       : initialXml
-        ? { xml: initialXml, capturedAt: undefined, dumpSource: undefined, fallbackReason: undefined }
-        : await this.readHierarchyObservation(serial, true);
+        ? { xml: initialXml, capturedAt: undefined, dumpSource: options?.initialDumpSource, fallbackReason: undefined }
+        : await this.readHierarchyObservation(serial, true, { signal, deadlineAt });
     let prevXml = baseline.xml;
+    let prevDumpSource: HierarchyDumpSource | undefined = baseline.dumpSource;
     let lastRawXml = baseline.xml;
     let hierarchyCapturedAt = baseline.capturedAt;
     let dumpSource = baseline.dumpSource;
     let fallbackReason = baseline.fallbackReason;
+    let failedPollCount = 0;
+    let validPostBaselineReads = 0;
     let transitionOccurred = !!(
       initialXml &&
       reusableSnapshot &&
       reusableSnapshot.xml !== normalizeForCompare(initialXml)
     );
 
-    // Wait a calibrated micro-delay for animation/render to kick off (75ms for high responsiveness)
-    await new Promise((r) => setTimeout(r, 75));
+    // Wait a calibrated micro-delay for animation/render to kick off (bounded by remaining budget)
+    const initialDelayMs = Math.min(75, deadlineAt - Date.now());
+    if (initialDelayMs > 0) {
+      await sleepAbortable(initialDelayMs, signal);
+    }
 
-    while (Date.now() - startTime < safeMaxWait) {
-      const current = await this.readHierarchyObservation(serial, true);
+    while (Date.now() < deadlineAt) {
+      if (signal?.aborted) {
+        throw createAbortError('Screen settle watch aborted');
+      }
+      let current: {
+        xml: string;
+        capturedAt?: number;
+        dumpSource?: HierarchyDumpSource;
+        fallbackReason?: string;
+      };
+      try {
+        current = await this.readHierarchyObservation(serial, true, { signal, deadlineAt });
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        if (isAbortError(err) && Date.now() >= deadlineAt) {
+          break;
+        }
+        if (err instanceof DexDeploymentError || isAbortError(err)) {
+          throw err;
+        }
+        failedPollCount++;
+        const retryDelayMs = Math.min(75, deadlineAt - Date.now());
+        if (retryDelayMs > 0) {
+          await sleepAbortable(retryDelayMs, signal);
+        }
+        continue;
+      }
+
       const currentXml = current.xml;
+      if (!currentXml || !currentXml.trim()) {
+        // Never treat an empty/failed poll read as a UI transition or overwrite the last valid XML.
+        failedPollCount++;
+        const retryDelayMs = Math.min(75, deadlineAt - Date.now());
+        if (retryDelayMs > 0) {
+          await sleepAbortable(retryDelayMs, signal);
+        }
+        continue;
+      }
+
+      validPostBaselineReads++;
       const comparableXml = normalizeForCompare(currentXml);
-      hierarchyCapturedAt = current.capturedAt;
-      dumpSource = current.dumpSource;
-      fallbackReason = current.fallbackReason;
+      const sourceChanged =
+        prevDumpSource !== undefined &&
+        current.dumpSource !== undefined &&
+        current.dumpSource !== prevDumpSource;
+
       if (comparableXml !== prevXml) {
+        if (sourceChanged) {
+          // Avoid false-positive transitions solely from DevGenInspect <-> uiautomator serialization differences.
+          const semanticDelta = UiNodeFinder.computeHierarchyDelta(prevXml, comparableXml);
+          if (!semanticDelta.hasChanged) {
+            prevXml = comparableXml;
+            prevDumpSource = current.dumpSource;
+            lastRawXml = currentXml;
+            hierarchyCapturedAt = current.capturedAt;
+            dumpSource = current.dumpSource;
+            fallbackReason = current.fallbackReason;
+            return this.settledRead(
+              currentXml,
+              hierarchyCapturedAt,
+              startTime,
+              transitionOccurred,
+              true,
+              transitionOccurred ? 'CONSECUTIVE_DUMPS_AGREED' : 'BASELINE_MATCHED_IMMEDIATELY',
+              dumpSource,
+              fallbackReason,
+              failedPollCount,
+              validPostBaselineReads
+            );
+          }
+        }
         transitionOccurred = true;
         prevXml = comparableXml;
+        prevDumpSource = current.dumpSource ?? prevDumpSource;
         lastRawXml = currentXml;
+        hierarchyCapturedAt = current.capturedAt;
+        dumpSource = current.dumpSource;
+        fallbackReason = current.fallbackReason;
         // Fast-path: When an observation pass already spanned a full UI animation lifecycle (>= 400ms,
         // typical for network/Wi-Fi ADB roundtrips and standard Material transitions), the layout mutation has settled during the read itself.
         if (Date.now() - startTime >= 400) {
-          return this.settledRead(currentXml, hierarchyCapturedAt, startTime, transitionOccurred, true, 'SINGLE_CHANGE_AFTER_400MS', dumpSource, fallbackReason);
+          return this.settledRead(
+            currentXml,
+            hierarchyCapturedAt,
+            startTime,
+            transitionOccurred,
+            true,
+            'SINGLE_CHANGE_AFTER_400MS',
+            dumpSource,
+            fallbackReason,
+            failedPollCount,
+            validPostBaselineReads
+          );
         }
-        await new Promise((r) => setTimeout(r, 75));
+        const nextDelayMs = Math.min(75, deadlineAt - Date.now());
+        if (nextDelayMs > 0) {
+          await sleepAbortable(nextDelayMs, signal);
+        }
       } else {
         // Hierarchy is identical across checks: screen has settled!
-        return this.settledRead(currentXml, hierarchyCapturedAt, startTime, transitionOccurred, true,
-          transitionOccurred ? 'CONSECUTIVE_DUMPS_AGREED' : 'BASELINE_MATCHED_IMMEDIATELY', dumpSource, fallbackReason);
+        hierarchyCapturedAt = current.capturedAt;
+        dumpSource = current.dumpSource;
+        fallbackReason = current.fallbackReason;
+        return this.settledRead(
+          currentXml,
+          hierarchyCapturedAt,
+          startTime,
+          transitionOccurred,
+          true,
+          transitionOccurred ? 'CONSECUTIVE_DUMPS_AGREED' : 'BASELINE_MATCHED_IMMEDIATELY',
+          dumpSource,
+          fallbackReason,
+          failedPollCount,
+          validPostBaselineReads
+        );
       }
     }
 
-    return this.settledRead(lastRawXml, hierarchyCapturedAt, startTime, transitionOccurred, false, 'BUDGET_EXHAUSTED', dumpSource, fallbackReason);
+    return this.settledRead(
+      lastRawXml,
+      hierarchyCapturedAt,
+      startTime,
+      transitionOccurred,
+      false,
+      'BUDGET_EXHAUSTED',
+      dumpSource,
+      fallbackReason,
+      failedPollCount,
+      validPostBaselineReads
+    );
   }
 
   /** Shapes one watched observation: the tree it read, when it was captured, how long settling took. */
@@ -1363,7 +1498,9 @@ export class AdbBridge {
     settled: boolean,
     settleEvidence: SettleEvidence,
     dumpSource?: HierarchyDumpSource,
-    fallbackReason?: string
+    fallbackReason?: string,
+    failedPollCount?: number,
+    validPostBaselineReads?: number
   ) {
     return {
       settledXml,
@@ -1374,6 +1511,8 @@ export class AdbBridge {
       settleEvidence,
       ...(dumpSource ? { dumpSource } : {}),
       ...(fallbackReason ? { fallbackReason } : {}),
+      ...(failedPollCount !== undefined ? { failedPollCount } : {}),
+      ...(validPostBaselineReads !== undefined ? { validPostBaselineReads } : {}),
     };
   }
 
