@@ -115,6 +115,18 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
     byteSize: 5832,
     sha256: 'a79147b2a7a71a95951d09f1950af429fdb7ee4041d2b31b89bded80a2886453',
   });
+  assert.deepEqual(byKey.get('DevGenInspect:cleanRoom'), {
+    name: 'DevGenInspect',
+    target: 'cleanRoom',
+    status: 'verified',
+    dexVersion: '038',
+    byteSize: 8556,
+    sha256: '20013c8e0aa385ef625e344e354602717b649043af9c69c30d51a610cef2cbc3',
+  });
+  assert.notEqual(
+    byKey.get('DevGenInspect:cleanRoom').sha256,
+    byKey.get('DevGenInspect:legacyEmbedded').sha256
+  );
   assert.deepEqual(byKey.get('DevGenPinch:legacyEmbedded'), {
     name: 'DevGenPinch',
     target: 'legacyEmbedded',
@@ -128,6 +140,10 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
   assert.equal(manifest.helpers.DevGenClip.activeTarget, 'cleanRoom');
   assert.equal(manifest.helpers.DevGenClip.cleanRoom.tsWrapper, 'src/touch/clean-room-clip-dex.ts');
   assert.equal(manifest.helpers.DevGenClip.cleanRoom.base64Constant, 'CLEAN_ROOM_CLIP_DEX_BASE64');
+  assert.equal(manifest.helpers.DevGenInspect.activeTarget, 'legacyEmbedded');
+  assert.equal(manifest.helpers.DevGenInspect.cleanRoom.status, 'ci_reproducible_device_verified_inactive');
+  assert.equal(manifest.helpers.DevGenInspect.cleanRoom.tsWrapper, 'src/touch/clean-room-inspect-dex.ts');
+  assert.equal(manifest.helpers.DevGenInspect.cleanRoom.base64Constant, 'CLEAN_ROOM_INSPECT_DEX_BASE64');
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.status, 'pinned_legacy_no_source');
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.sourceAvailable, false);
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.usesHiddenApiExemptions, true);
