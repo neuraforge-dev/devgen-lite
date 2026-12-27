@@ -7,7 +7,7 @@
 - **Tool Contract Discipline:** Use the registered tool definitions (`src/mcp/server.ts` or runtime `tools/list`) rather than probing machine-specific local configuration files.
 
 ## 2. Engineering Quality Gates (Automated Enforcement)
-- **Mandatory Quality Gate:** After every code change, execute `npm run check` (`check:arch && tsc --noEmit && eslint src && npm run build && test:context && test:visual && test:protocol:unit`) with zero errors.
+- **Mandatory Quality Gate:** After every code change, execute `npm run check` (`check:arch && verify:dex && test:dex && tsc --noEmit && eslint src && npm run build && test:context && test:visual && test:protocol:unit`) with zero errors.
 - **Zero Dead Code & Strict DRY:** Purge unused imports, dead variables, obsolete types, and duplicate logic. Keep architecture simple (KISS & YAGNI).
 - **Zero Markdown Bloat:** Rely on programmatic tests, type contracts, and runtime telemetry rather than repetitive markdown logs. Keep `PROGRESS.md` under its enforced size and line limits.
 - **Language Convention:** All code symbols, docstrings, documentation, and Git commit messages should be in clear Standard English.

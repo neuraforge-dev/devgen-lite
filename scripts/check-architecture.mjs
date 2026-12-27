@@ -170,7 +170,7 @@ check('Zero Markdown Bloat: PROGRESS.md must remain an ultra-lean active dashboa
     const MAX_SIZE_BYTES = 4096;
     const MAX_LINES = 50;
     if (stat.size > MAX_SIZE_BYTES || lines > MAX_LINES) {
-      throw new Error(`Zero Markdown Bloat violation: PROGRESS.md is ${stat.size} bytes and ${lines} lines (limits: ${MAX_SIZE_BYTES} bytes, ${MAX_LINES} lines). Historical step logs must strictly be archived to docs/PHASE_HISTORY.md.`);
+      throw new Error(`Zero Markdown Bloat violation: PROGRESS.md is ${stat.size} bytes and ${lines} lines (limits: ${MAX_SIZE_BYTES} bytes, ${MAX_LINES} lines). Record release history concisely in CHANGELOG.md instead.`);
     }
   }
 });

@@ -52,7 +52,7 @@ flowchart LR
 ```
 
 - **Stateless execution:** No persistent app topology cache, operational modes, or disk-backed route graph. Calls targeting the same device `serial` execute strictly FIFO to prevent touch interleaving; distinct serials execute in parallel.
-- **On-device helpers:** Three single-class `.dex` helpers (`devgen.DevGenClip`, `devgen.DevGenInspect`, `devgen.DevGenPinch`) are deployed to `/data/local/tmp/` with read-only permissions (`chmod 444`) and SHA-256 verification via `sha256sum`, and run via `app_process` under shell UID (2000). Legacy embedded helpers fall back to strict `wc -c` byte-size verification only when `sha256sum` is unavailable; clean-room `DevGenClip` (`DEX 038`, `8,556 B`) is the **promoted active target** on `shell_v2`-capable Android 14 (API 34) devices, uses immutable SHA-256-derived remote paths, requires strict single-line `sha256sum` verification with **no** `wc -c` fallback, and fails closed on non-API-34 or non-`shell_v2` devices (no silent legacy fallback).
+- **On-device helpers:** Three single-class `.dex` helpers (`devgen.DevGenClip`, `devgen.DevGenInspect`, `devgen.DevGenPinch`) are deployed to `/data/local/tmp/` with read-only permissions (`chmod 444`) and SHA-256 verification via `sha256sum`, and run via `app_process` under shell UID (2000). Legacy embedded helpers fall back to strict `wc -c` byte-size verification only when `sha256sum` is unavailable. Clean-room `DevGenClip` (`DEX 038`, `8,556 B`) is the **promoted active target** on `shell_v2`-capable Android 14 (API 34) devices and fails closed on non-API-34 or non-`shell_v2` devices (no silent legacy fallback). Clean-room `DevGenInspect` (`DEX 038`, `8,556 B`) is the **promoted active target on Android 14 (API 34)**; non-API-34 and unknown SDK levels route safely to `legacyEmbedded` (`DEX 035`, `5,832 B`). Both promoted clean-room helpers use immutable SHA-256-derived remote paths and require strict single-line `sha256sum` verification with **no** `wc -c` fallback. `DevGenPinch` remains on `legacyEmbedded` (`DEX 035`, `4,268 B`) pending physical-device validation of its CI-reproducible clean-room build (`DEX 038`, `7,208 B`).
 - See [ARCHITECTURE.md](ARCHITECTURE.md) for the full sequence diagram, module responsibilities, error handling, and security boundaries.
 
 ---
@@ -70,8 +70,8 @@ flowchart LR
 | Layer | Status / Evidence |
 | --- | --- |
 | **CI (device-independent)** | Validated on `ubuntu-latest` with Node.js `22.x` and `24.x` (`npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check:privacy`, `npm run check`, `npm run test-mcp -- --protocol-only`). |
-| **Physical device validation** | Xiaomi Pad 6 (`23043RP34I`), Android 14 / API 34, HyperOS `OS2.0` (clean-room `DevGenClip` path over ADB `shell_v2`). |
-| **Unsupported / not yet validated** | Clean-room non-ASCII clipboard input enforces Android 14 (API 34) and ADB `shell_v2` fail-closed (`UNSUPPORTED_API_LEVEL` / `SHELL_V2_UNAVAILABLE`). Other Android API levels, OEM ROMs, emulators, published-package installs, and cross-client compatibility are not yet validated. |
+| **Physical device validation** | Xiaomi Pad 6 (`23043RP34I`), Android 14 / API 34, HyperOS `OS2.0`: clean-room `DevGenClip` over ADB `shell_v2`, plus clean-room `DevGenInspect` (direct `app_process` and post-merge live stdio MCP `devgen_lite_inspect_screen` smoke check on `b6285b88`). |
+| **Unsupported / not yet validated** | Clean-room non-ASCII clipboard input enforces Android 14 (API 34) and ADB `shell_v2` fail-closed (`UNSUPPORTED_API_LEVEL` / `SHELL_V2_UNAVAILABLE`). Clean-room `DevGenPinch` physical-device validation is pending (`legacyEmbedded` remains active). Other Android API levels, OEM ROMs, emulators, and cross-client `npx` installs are not yet validated. |
 
 ---
 
@@ -115,21 +115,7 @@ See [.env.example](.env.example) for the supported environment variables:
 
 **MCP client configuration** (see [.agents/mcp_config.example.json](.agents/mcp_config.example.json)):
 
-Local build (current default):
-
-```json
-{
-  "mcpServers": {
-    "devgen-lite": {
-      "command": "node",
-      "args": ["<absolute-path-to-this-repository>/dist/mcp/index.js"],
-      "env": {}
-    }
-  }
-}
-```
-
-One-command `npx` (available once published to npm; not yet published):
+Published npm package (`devgen-lite@1.0.3`, one-command `npx`):
 
 ```json
 {
@@ -143,7 +129,21 @@ One-command `npx` (available once published to npm; not yet published):
 }
 ```
 
-Client-specific configuration, published-package installation, and cross-client compatibility require separate validation.
+Local build (from a cloned repository):
+
+```json
+{
+  "mcpServers": {
+    "devgen-lite": {
+      "command": "node",
+      "args": ["<absolute-path-to-this-repository>/dist/mcp/index.js"],
+      "env": {}
+    }
+  }
+}
+```
+
+Published package integrity is verified on npm (`devgen-lite@1.0.3`, GitHub Actions OIDC SLSA provenance); client-specific configuration and cross-client `npx` compatibility require separate validation.
 
 ---
 
@@ -287,7 +287,7 @@ The default device harness (`npm run test-mcp`) uses a reviewed no-touch request
 - **Where are failure/latency logs stored?** Under `DEVGEN_FRICTION_LOG_DIR`, or `.devgen/logs/friction.jsonl` relative to the launcher's working directory (which may be your IDE/client directory unless `DEVGEN_FRICTION_LOG_DIR` is set). Device serials are always pseudonymized (`device:<12-hex-sha256>`), request args retain only reviewed numeric/boolean metadata, and `targetPackage` plus `APP_CRASH` `details` are omitted by default. Persisting `targetPackage` and sanitized crash summaries requires `DEVGEN_FRICTION_LOG_PACKAGES=1`; persisting raw Logcat crash excerpts (up to 4,000 characters) requires **both** `DEVGEN_FRICTION_LOG_PACKAGES=1` and `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT=1`. See [SECURITY.md](SECURITY.md) for privacy warnings. Delete the directory to clear logs.
 - **Why does `npm ci` warn about `esbuild` install script?** `esbuild` is a dev-only dependency pulled in by `tsx`. Its platform binary is installed via `optionalDependencies`, so blocking the `postinstall` script does not affect builds or tests.
 - **Wireless ADB feels slow:** Wireless hierarchy dumps can take ~0.5 s each; raise `DEVGEN_SLOW_TOOL_MS` if routine calls trigger latency-spike entries in the friction journal.
-- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** The package manifest (`bin`, `files`, shebang, and symlink-safe CLI entrypoint) is prepared for `npx`, and local tarball packaging is verified via `npm pack --dry-run` / local install testing. However, npm registry publishing has not been executed or validated yet; until published, use the local build (`dist/mcp/index.js`).
+- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** Yes. `devgen-lite@1.0.3` is published on npm via GitHub Actions OIDC Trusted Publishing (SLSA provenance, `latest` dist-tag, verified tarball and `bin.devgen-lite` pointing to `dist/mcp/index.js`). Cross-client `npx` configuration and compatibility outside verified local environments still require separate validation; local clones can run `dist/mcp/index.js` directly.
 
 ---
 
