@@ -309,12 +309,13 @@ public final class DevGenSlice {
                 }
             }
             boolean effectiveAutoTrim = !hasExplicitWindow && autoTrim;
+            boolean dropSettledDuplicates = autoTrim;
             boolean autoTrimApplied = false;
             boolean autoCropApplied = false;
             CropSpec effectiveCrop = cropSpec;
 
             if (!hasExplicitWindow && durationMs > 0L && (effectiveAutoTrim || (autoCrop && cropSpec == null))) {
-                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, effectiveAutoTrim, autoCrop && cropSpec == null);
+                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, effectiveAutoTrim, autoCrop && cropSpec == null, cropSpec);
                 windowStartMs = analysis.windowStartMs;
                 windowEndMs = analysis.windowEndMs;
                 autoTrimApplied = analysis.autoTrimApplied;
@@ -346,17 +347,18 @@ public final class DevGenSlice {
                 }
             }
 
-            int droppedDuplicates = 0;
+            int droppedDuplicateCount = 0;
             long[] requestedTimestamps = candidateTimestamps;
-            if (durationMs > 0L && (effectiveAutoTrim || (autoCrop && cropSpec == null))) {
+            if (durationMs > 0L && (dropSettledDuplicates || (autoCrop && cropSpec == null))) {
                 CandidatePlan plan = refineCandidatesAndCrop(
                         retriever,
                         candidateTimestamps,
-                        effectiveAutoTrim,
-                        autoCrop && cropSpec == null);
-                if (effectiveAutoTrim && plan.timestamps.length >= 1) {
+                        dropSettledDuplicates,
+                        autoCrop && cropSpec == null,
+                        cropSpec);
+                if (dropSettledDuplicates && plan.timestamps.length >= 1) {
                     requestedTimestamps = plan.timestamps;
-                    droppedDuplicates = plan.droppedDuplicates;
+                    droppedDuplicateCount = plan.droppedDuplicates;
                 }
                 if (autoCrop && cropSpec == null && plan.autoCropApplied && plan.autoCrop != null) {
                     effectiveCrop = plan.autoCrop;
@@ -364,7 +366,16 @@ public final class DevGenSlice {
                 }
             }
 
+            boolean allowMultiSheet = frameCount > maxPerSheet;
+            if (!allowMultiSheet && requestedTimestamps.length > maxPerSheet) {
+                requestedTimestamps = downsampleTimestamps(requestedTimestamps, maxPerSheet);
+            }
+
             int finalFrameCount = requestedTimestamps.length;
+            if (finalFrameCount > 0) {
+                windowStartMs = requestedTimestamps[0];
+                windowEndMs = requestedTimestamps[finalFrameCount - 1];
+            }
             long finalSpanMs = finalFrameCount > 1
                     ? Math.max(0L, requestedTimestamps[finalFrameCount - 1] - requestedTimestamps[0])
                     : 0L;
@@ -380,7 +391,7 @@ public final class DevGenSlice {
             int tileWidth = 0;
             int tileHeight = 0;
             int syncFallbackCount = 0;
-            int duplicateFrameCount = droppedDuplicates;
+            int duplicateFrameCount = 0;
 
             StringBuilder framesJson = new StringBuilder();
             framesJson.append('[');
@@ -424,16 +435,13 @@ public final class DevGenSlice {
                         Bitmap tile = null;
                         try {
                             if (effectiveCrop != null) {
+                                int[] rect = clampCropRect(effectiveCrop, raw.getWidth(), raw.getHeight());
                                 int rw = raw.getWidth();
                                 int rh = raw.getHeight();
-                                int cx = clamp(effectiveCrop.x, 0, Math.max(0, rw - 1));
-                                int cy = clamp(effectiveCrop.y, 0, Math.max(0, rh - 1));
-                                int cw = clamp(effectiveCrop.w, 1, Math.max(1, rw - cx));
-                                int ch = clamp(effectiveCrop.h, 1, Math.max(1, rh - cy));
-                                if (cx == 0 && cy == 0 && cw == rw && ch == rh) {
+                                if (rect[0] == 0 && rect[1] == 0 && rect[2] == rw && rect[3] == rh) {
                                     cropped = raw;
                                 } else {
-                                    cropped = Bitmap.createBitmap(raw, cx, cy, cw, ch);
+                                    cropped = Bitmap.createBitmap(raw, rect[0], rect[1], rect[2], rect[3]);
                                 }
                             } else {
                                 cropped = raw;
@@ -587,6 +595,7 @@ public final class DevGenSlice {
             }
             out.append(",\"syncFallbackCount\":").append(syncFallbackCount)
                     .append(",\"duplicateFrameCount\":").append(duplicateFrameCount)
+                    .append(",\"droppedDuplicateCount\":").append(droppedDuplicateCount)
                     .append(",\"sheets\":").append(sheetsJson.toString())
                     .append(",\"frames\":").append(framesJson.toString())
                     .append('}');
@@ -628,21 +637,85 @@ public final class DevGenSlice {
         }
     }
 
-    private static Bitmap fetchProbeFrame(MediaMetadataRetriever retriever, long timeUs) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            Bitmap scaled = retriever.getScaledFrameAtTime(
-                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST, PROBE_MAX_DIM, PROBE_MAX_DIM);
-            if (scaled != null) {
-                return scaled;
-            }
-            return retriever.getScaledFrameAtTime(
-                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PROBE_MAX_DIM, PROBE_MAX_DIM);
+    private static int[] clampCropRect(CropSpec cropSpec, int frameW, int frameH) {
+        int cx = clamp(cropSpec.x, 0, Math.max(0, frameW - 1));
+        int cy = clamp(cropSpec.y, 0, Math.max(0, frameH - 1));
+        int cw = clamp(cropSpec.w, 1, Math.max(1, frameW - cx));
+        int ch = clamp(cropSpec.h, 1, Math.max(1, frameH - cy));
+        return new int[] { cx, cy, cw, ch };
+    }
+
+    private static long[] downsampleTimestamps(long[] timestamps, int targetCount) {
+        if (timestamps.length <= targetCount || targetCount < 2) {
+            return timestamps;
         }
+        long[] out = new long[targetCount];
+        int lastSrc = timestamps.length - 1;
+        for (int i = 0; i < targetCount; i++) {
+            int srcIdx = (int) Math.round(((double) i * (double) lastSrc) / (double) (targetCount - 1));
+            out[i] = timestamps[srcIdx];
+        }
+        return out;
+    }
+
+    private static Bitmap fetchProbeFrame(MediaMetadataRetriever retriever, long timeUs, CropSpec cropSpec) {
+        if (cropSpec == null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                Bitmap scaled = retriever.getScaledFrameAtTime(
+                        timeUs, MediaMetadataRetriever.OPTION_CLOSEST, PROBE_MAX_DIM, PROBE_MAX_DIM);
+                if (scaled != null) {
+                    return scaled;
+                }
+                return retriever.getScaledFrameAtTime(
+                        timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PROBE_MAX_DIM, PROBE_MAX_DIM);
+            }
+            Bitmap raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST);
+            if (raw == null) {
+                raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            }
+            return raw;
+        }
+
         Bitmap raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST);
         if (raw == null) {
             raw = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
         }
-        return raw;
+        if (raw == null) {
+            return null;
+        }
+        Bitmap cropped = null;
+        try {
+            int rw = raw.getWidth();
+            int rh = raw.getHeight();
+            int[] rect = clampCropRect(cropSpec, rw, rh);
+            if (rect[0] == 0 && rect[1] == 0 && rect[2] == rw && rect[3] == rh) {
+                cropped = raw;
+            } else {
+                cropped = Bitmap.createBitmap(raw, rect[0], rect[1], rect[2], rect[3]);
+            }
+            int cw = cropped.getWidth();
+            int ch = cropped.getHeight();
+            int maxDim = Math.max(cw, ch);
+            if (maxDim <= PROBE_MAX_DIM) {
+                Bitmap result = cropped;
+                cropped = null;
+                if (result == raw) {
+                    raw = null;
+                }
+                return result;
+            }
+            double scale = (double) PROBE_MAX_DIM / (double) maxDim;
+            int tw = Math.max(1, (int) Math.round((double) cw * scale));
+            int th = Math.max(1, (int) Math.round((double) ch * scale));
+            return Bitmap.createScaledBitmap(cropped, tw, th, false);
+        } finally {
+            if (cropped != null && cropped != raw) {
+                cropped.recycle();
+            }
+            if (raw != null) {
+                raw.recycle();
+            }
+        }
     }
 
     private static DiffResult computeClusterDiff(
@@ -739,7 +812,8 @@ public final class DevGenSlice {
             MediaMetadataRetriever retriever,
             long[] candidateTimestamps,
             boolean dropSettledDuplicates,
-            boolean wantAutoCrop) {
+            boolean wantAutoCrop,
+            CropSpec cropSpec) {
         int count = candidateTimestamps.length;
         if (count == 0) {
             return new CandidatePlan(candidateTimestamps, 0, false, null);
@@ -762,7 +836,7 @@ public final class DevGenSlice {
         int unionMaxY = -1;
 
         for (int i = 0; i < count; i++) {
-            Bitmap raw = fetchProbeFrame(retriever, candidateTimestamps[i] * 1000L);
+            Bitmap raw = fetchProbeFrame(retriever, candidateTimestamps[i] * 1000L, cropSpec);
             if (raw == null) {
                 keep[i] = true;
                 keptCount++;
@@ -867,7 +941,8 @@ public final class DevGenSlice {
             MediaMetadataRetriever retriever,
             long durationMs,
             boolean wantAutoTrim,
-            boolean wantAutoCrop) {
+            boolean wantAutoCrop,
+            CropSpec cropSpec) {
         int probeCount = clamp((int) Math.ceil((double) durationMs / 65.0) + 1, PROBE_MIN_COUNT, PROBE_MAX_COUNT);
         long[] probeMs = new long[probeCount];
         for (int i = 0; i < probeCount; i++) {
@@ -891,7 +966,7 @@ public final class DevGenSlice {
 
         for (int i = 0; i < probeCount; i++) {
             long us = probeMs[i] * 1000L;
-            Bitmap raw = fetchProbeFrame(retriever, us);
+            Bitmap raw = fetchProbeFrame(retriever, us, cropSpec);
             if (raw == null) {
                 continue;
             }

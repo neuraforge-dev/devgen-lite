@@ -1161,6 +1161,9 @@ test('capture_motion_reel supports configurable frameCount, clamping, and stage 
     } as unknown as AdbBridge;
     const capture = new ScreenCaptureService(bridge);
     const tracker = new MotionTracker(bridge, capture);
+    tracker.captureHighFpsMotionReel = async () => {
+      throw new Error('screenrecord failed on device (test burst fallback)');
+    };
     return { bridge, motionTracker: tracker } as unknown as ServerContext;
   };
 
@@ -1231,6 +1234,9 @@ test('capture_motion_reel performs single-pass PNG decode, applies default maxDi
     },
   } as unknown as ScreenCaptureService;
   const tracker = new MotionTracker(bridge, wrappedCapture);
+  tracker.captureHighFpsMotionReel = async () => {
+    throw new Error('screenrecord failed on device (test burst fallback)');
+  };
   const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
 
   const origRead = PNG.sync.read;
@@ -1357,8 +1363,12 @@ test('capture_motion_reel reports effectiveFps null when timestamps match and ke
   assert.equal(result.emittedImageCount, 1);
   assert.equal(result.duplicateFrameCount, 1);
 
+  const fallbackTracker = new MotionTracker(bridge, capture);
+  fallbackTracker.captureHighFpsMotionReel = async () => {
+    throw new Error('screenrecord failed on device (test burst fallback)');
+  };
   const handlerRes = await handleMotionTool(
-    { bridge, motionTracker: new MotionTracker(bridge, capture) } as unknown as ServerContext,
+    { bridge, motionTracker: fallbackTracker } as unknown as ServerContext,
     'devgen_lite_capture_motion_reel',
     { frameCount: 2, durationMs: 100, downscaleFactor: 2 }
   );
@@ -1406,7 +1416,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1453,7 +1463,6 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
   } as unknown as ServerContext;
 
   const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'high_fps',
     crop: { x: 180, y: 288, width: 900, height: 1440 },
   });
   assert.ok(res);
@@ -1512,7 +1521,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1534,19 +1543,14 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
   } as unknown as ServerContext;
 
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'invalid' }),
-    /Invalid mode/
-  );
-  await assert.rejects(
     () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-      mode: 'high_fps',
       crop: { x: -1, y: 0, width: 100, height: 100 },
     }),
     /cannot be negative/
   );
+  // Direct SliceHelper rejects & cleans up on screenrecord failure after retrying at 1920px / 10Mbps
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-      mode: 'high_fps',
+    () => SliceHelper.captureContactSheet(bridge, {
       durationMs: 99999,
       frameCount: 20,
       tileMaxDim: 999,
@@ -1577,7 +1581,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1630,7 +1634,6 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
   const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
 
   const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'high_fps',
     intervalMs: 50,
     autoTrim: true,
     autoCrop: true,
@@ -1662,22 +1665,20 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
 
   // Verify MIN_INTERVAL_MS floor is 16ms (allows 16ms native 60fps, clamps <16ms up to 16ms)
   await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'high_fps',
     intervalMs: 16,
   });
   assert.match(sliceCmd, /intervalMs=16$/);
   await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'high_fps',
     intervalMs: 8,
   });
   assert.match(sliceCmd, /intervalMs=16$/);
 });
 
-test('capture_motion_reel default mode (omitted or burst) remains unchanged', async () => {
+test('capture_motion_reel routes directly to adaptive high_fps pipeline and silently falls back to burst on encoder failure', async () => {
   const buf = coloredFrameBuffer(100, 100, 100, 180, 90);
   let burstCalls = 0;
   let highFpsCalls = 0;
-  const bridge = { resolveActiveSerial: async () => 'burst-default-fixture' } as unknown as AdbBridge;
+  const bridge = { resolveActiveSerial: async () => 'burst-fallback-fixture' } as unknown as AdbBridge;
   const capture = {
     captureFrame: async () => {
       burstCalls++;
@@ -1691,17 +1692,39 @@ test('capture_motion_reel default mode (omitted or burst) remains unchanged', as
   const tracker = new MotionTracker(bridge, capture);
   tracker.captureHighFpsMotionReel = async () => {
     highFpsCalls++;
-    throw new Error('Unexpected high_fps call');
+    throw new Error('screenrecord failed on device (1072x2400, 1s): encoder unavailable');
   };
   const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
 
-  const omitted = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 100 });
-  const explicit = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'burst', durationMs: 100 });
-  assert.equal(highFpsCalls, 0);
-  assert.equal(burstCalls, 6);
-  assert.equal((omitted?.structuredContent as Record<string, unknown>).frameCount, 3);
-  assert.equal((explicit?.structuredContent as Record<string, unknown>).frameCount, 3);
-  assert.equal((omitted?.structuredContent as Record<string, unknown>).mode, undefined);
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 1000 });
+  assert.ok(res);
+  assert.equal(highFpsCalls, 1);
+  assert.equal(burstCalls, 3);
+  const sc = res.structuredContent as Record<string, unknown>;
+  assert.equal(sc.mode, 'burst');
+  assert.equal(sc.fallbackUsed, true);
+  assert.match(String(sc.fallbackReason), /screenrecord failed/);
+  assert.equal(sc.frameCount, 3);
+  const text = res.content.find((item) => item.type === 'text')?.text ?? '';
+  assert.match(text, /burst fallback/);
+  assert.match(text, /Fell back to screencap burst/);
+
+  // Must NOT fall back on AbortError
+  const abortErr = Object.assign(new Error('Aborted'), { name: 'AbortError' });
+  tracker.captureHighFpsMotionReel = async () => { throw abortErr; };
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 1000 }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  // Must NOT fall back when clipId is explicitly supplied
+  tracker.captureHighFpsMotionReel = async () => {
+    throw new Error('DevGenSlice execution failed: missing clip');
+  };
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { clipId: 'deadbeef1234' }),
+    /DevGenSlice execution failed/
+  );
+  assert.equal(burstCalls, 3);
 });
 
 test('capture_motion_reel validates triggerAction type, coordinates, keycode safety, and triggerDelayMs', async () => {
@@ -1778,10 +1801,13 @@ test('capture_motion_reel mode=burst executes triggerAction strictly between fra
       };
     },
   } as unknown as ScreenCaptureService;
-  const ctx = { bridge, motionTracker: new MotionTracker(bridge, capture) } as unknown as ServerContext;
+  const tracker = new MotionTracker(bridge, capture);
+  tracker.captureHighFpsMotionReel = async () => {
+    throw new Error('screenrecord failed on device (test burst fallback)');
+  };
+  const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
 
   const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'burst',
     frameCount: 3,
     durationMs: 100,
     triggerAction: { type: 'tap', x: 420, y: 680 },
@@ -1820,7 +1846,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1866,7 +1892,6 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
   const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
 
   const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'high_fps',
     triggerAction: { type: 'swipe', x1: 100, y1: 500, x2: 100, y2: 100, durationMs: 250 },
     triggerDelayMs: 100,
   });
@@ -1903,7 +1928,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1928,7 +1953,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
   } as unknown as AdbBridge;
   const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
 
-  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps' });
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {});
   assert.ok(res);
   const sc = res.structuredContent as Record<string, unknown>;
   assert.equal(sc.videoDurationMs, 0);
@@ -1950,7 +1975,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1983,7 +2008,6 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
 
   await assert.rejects(
     () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-      mode: 'high_fps',
       triggerAction: { type: 'key', keycode: 'KEYCODE_HOME' },
       triggerDelayMs: 100,
     }),
@@ -2015,7 +2039,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
@@ -2026,7 +2050,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
   } as unknown as AdbBridge;
   const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
 
-  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 3 });
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 3 });
   assert.ok(res);
   const sc = res.structuredContent as Record<string, unknown>;
   assert.equal(sc.syncFallbackCount, 1);
@@ -2040,6 +2064,27 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
   assert.match(text, /#1 \[r0,c1\] @ 500ms \[sync-fallback\]/);
   assert.match(text, /#2 \[r1,c0\] @ 1000ms \[dup\]/);
 
+  // Honest separation: droppedDuplicateCount > 0 with duplicateFrameCount === 0 must NOT emit pixel-identical notice
+  slicePayload = JSON.stringify({
+    status: 'ok', videoDurationMs: 904, frameCount: 4, gridCols: 2, gridRows: 2,
+    sheetWidth: 448, sheetHeight: 448, tileWidth: 224, tileHeight: 224,
+    syncFallbackCount: 0, duplicateFrameCount: 0, droppedDuplicateCount: 5,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 32, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 2, row: 1, col: 0, requestedMs: 65, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 3, row: 1, col: 1, requestedMs: 97, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
+  const separatedRes = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 4 });
+  assert.ok(separatedRes);
+  const sepSc = separatedRes.structuredContent as Record<string, unknown>;
+  assert.equal(sepSc.duplicateFrameCount, 0);
+  assert.equal(sepSc.droppedDuplicateCount, 5);
+  const sepText = separatedRes.content.map(item => item.text ?? '').join('\n');
+  assert.doesNotMatch(sepText, /pixel-identical/);
+  assert.match(sepText, /dropped 5 settled candidate\(s\)/);
+
   // Malformed: missing syncFallbackCount
   slicePayload = JSON.stringify({
     status: 'ok', videoDurationMs: 1000, frameCount: 2, gridCols: 2, gridRows: 1,
@@ -2051,7 +2096,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     ],
   });
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2 }),
     /missing valid numeric field "syncFallbackCount"/
   );
 
@@ -2066,7 +2111,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     ],
   });
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2 }),
     /missing valid boolean field "usedSyncFallback"/
   );
 
@@ -2081,7 +2126,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     ],
   });
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', frameCount: 2 }),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2 }),
     /invalid non-negative integer field "duplicateFrameCount"/
   );
 });
@@ -2119,7 +2164,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'b622158d919c100bc5cfced63fb3efca11cce943f3483380945910be2ab35f6b  /data/local/tmp/devgen-lite-slice-cleanroom-b622158d919c.dex';
+        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
       }
       if (cmd.includes('echo EXISTS || echo MISSING')) {
         return clipExists ? 'EXISTS' : 'MISSING';
@@ -2174,32 +2219,31 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
   // Reject unsafe clipIds (shell injection, traversal, too short, too long)
   for (const badId of ['ab', '../foo', 'abc;rm', 'abc def', 'a'.repeat(33)]) {
     await assert.rejects(
-      () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', clipId: badId }),
+      () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { clipId: badId }),
       /Invalid clipId/
     );
   }
   // Reject invalid startMs/endMs windows
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', startMs: -10 }),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { startMs: -10 }),
     /cannot be negative/
   );
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', startMs: 300, endMs: 200 }),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { startMs: 300, endMs: 200 }),
     /must be greater than startMs/
   );
 
   // Missing cached clip fails closed with clear error
   clipExists = false;
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'high_fps', clipId: 'deadbeef1234' }),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { clipId: 'deadbeef1234' }),
     /not found on device/
   );
 
-  // Valid cached-clip surgical zoom-in skips screenrecord & triggerAction, keeps clip on device
+  // Valid cached-clip surgical zoom-in skips screenrecord & triggerAction, keeps clip on device, and keeps autoTrim=true for tail dedup
   clipExists = true;
   commands.length = 0;
   const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'high_fps',
     clipId: 'deadbeef1234',
     startMs: 200,
     endMs: 320,
@@ -2214,7 +2258,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
   const sliceCmd = commands.find((c) => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
   assert.match(sliceCmd, /\/data\/local\/tmp\/devgen_clip_deadbeef1234\.mp4/);
-  assert.match(sliceCmd, /autoTrim=false maxPerSheet=9 intervalMs=16 startMs=200 endMs=320$/);
+  assert.match(sliceCmd, /autoTrim=true maxPerSheet=9 intervalMs=16 startMs=200 endMs=320$/);
   const cleanupCmd = commands.find((c) => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
   assert.ok(cleanupCmd);
   assert.doesNotMatch(cleanupCmd, /devgen_clip_/, 'Reused cached clip must not be deleted');
@@ -2248,21 +2292,24 @@ test('handleMotionTool invalidates settled freshness only for mutating calls and
     swipe: async () => ({ success: true }),
   } as unknown as import('../touch/touch-engine.js').TouchEngine;
 
+  const motionTracker = new MotionTracker(bridge, capture, touch);
+  motionTracker.captureHighFpsMotionReel = async () => {
+    throw new Error('screenrecord failed on device (test burst fallback)');
+  };
   const ctx = {
     bridge,
-    motionTracker: new MotionTracker(bridge, capture, touch),
+    motionTracker,
     motionPhysicsEngine: new MotionPhysicsEngine(bridge, capture, touch),
     invalidateSettledFreshness: (serial: string) => { invalidated.push(serial); },
   } as unknown as ServerContext;
 
   // Non-mutating calls must NOT invalidate settled freshness
-  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'burst', frameCount: 2, durationMs: 100 });
+  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 100 });
   await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { action: 'none', sampleWindowMs: 250 });
   assert.deepEqual(invalidated, []);
 
-  // Mutating burst triggerAction MUST invalidate
+  // Mutating capture_motion_reel triggerAction MUST invalidate
   await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    mode: 'burst',
     frameCount: 2,
     durationMs: 100,
     triggerAction: { type: 'tap', x: 10, y: 10 },
@@ -2273,11 +2320,12 @@ test('handleMotionTool invalidates settled freshness only for mutating calls and
   await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { x: 10, y: 10, sampleWindowMs: 250 });
   assert.deepEqual(invalidated, ['motion-fresh-serial', 'motion-fresh-serial']);
 
-  // AbortSignal propagation (pre-aborted)
+  // AbortSignal propagation (pre-aborted) — use real captureHighFpsMotionReel to ensure abort never falls back
+  motionTracker.captureHighFpsMotionReel = MotionTracker.prototype.captureHighFpsMotionReel;
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { mode: 'burst', frameCount: 2, durationMs: 100 }, controller.signal),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 100 }, controller.signal),
     (err: unknown) => err instanceof Error && err.name === 'AbortError'
   );
   await assert.rejects(

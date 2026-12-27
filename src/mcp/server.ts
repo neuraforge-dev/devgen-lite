@@ -90,7 +90,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'mode', 'durationMs', 'frameCount', 'intervalMs', 'autoTrim', 'autoCrop', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
+    'durationMs', 'frameCount', 'intervalMs', 'autoTrim', 'autoCrop', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -141,7 +141,7 @@ const DEVGEN_SERVER_INSTRUCTIONS = `DevGen Lite is a local stateless Android MCP
 
 INVARIANTS:
 - Exclusive Tooling: Use devgen_lite_* tools instead of ad-hoc device scripts for supported operations. Tool availability does not certify latency, fidelity, or UX quality.
-- Routing: Start with devgen_lite_inspect_screen (text tokens; coverage is incomplete). Act with devgen_lite_dispatch_gesture (settle: true by default). Skip devgen_lite_wait_for_change after a settled gesture — use it only after settle: false, key, or external UI changes. Escalate to devgen_lite_capture_screen for visual checks/WebViews/crops, devgen_lite_capture_motion_reel for transitions (burst default vs high_fps Contact Sheet + optional triggerAction), or devgen_lite_extract_motion_physics for numeric pixel-change % without image tokens.
+- Routing: Start with devgen_lite_inspect_screen (text tokens; coverage is incomplete). Act with devgen_lite_dispatch_gesture (settle: true by default). Skip devgen_lite_wait_for_change after a settled gesture — use it only after settle: false, key, or external UI changes. Escalate to devgen_lite_capture_screen for visual checks/WebViews/crops, devgen_lite_capture_motion_reel for transitions (adaptive 60fps Contact Sheet + optional triggerAction), or devgen_lite_extract_motion_physics for numeric pixel-change % without image tokens.
 - Telemetry & Honesty: NOMINAL means implemented checks found no deviations; coverage is incomplete and missing metrics are not health evidence.
 - Concurrency: Calls sharing a device serial execute strictly FIFO; distinct serials run in parallel.
 
@@ -330,48 +330,43 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a 3-frame temporal motion reel (burst default) or high_fps 60fps MP4 exact-frame PNG contact sheets (intervalMs 16-500, up to 24 frames, autoTrim, autoCrop, multi-sheet). burst: lossless screencap (~300-500ms apart, 2-8 frames, dedup). Optional triggerAction/triggerDelayMs. Stage labels are positional, not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a temporal motion reel as an adaptive 60fps MP4 PNG contact sheet (1 sheet, <=9 tiles by default unless frameCount > 9; autoTrim, autoCrop, clipId re-slice, optional triggerAction). Falls back to screencap burst on encoder failure. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
               properties: {
-                mode: {
-                  type: 'string',
-                  enum: ['burst', 'high_fps'],
-                  description: '"burst" (default, screencap) or "high_fps" (60fps MP4 contact sheets).',
-                },
                 durationMs: {
                   type: 'number',
-                  description: 'burst: default 450 (100-5000). high_fps: default 1000 (1000-5000).',
+                  description: 'Duration in ms (default 1000, 1000-5000).',
                 },
                 frameCount: {
                   type: 'number',
-                  description: 'burst: default 3 (2-8). high_fps: default 6 (2-24).',
+                  description: 'Target tiles (default 6, 2-24; >9 allows multi-sheet).',
                 },
                 intervalMs: {
                   type: 'number',
-                  description: 'high_fps target gap in ms (16-500); scales frame count up to 24.',
+                  description: 'Target gap in ms (16-500); capped to 1 sheet unless frameCount > 9.',
                 },
                 autoTrim: {
                   type: 'boolean',
-                  description: 'high_fps trim static lead-in/lead-out (default: true).',
+                  description: 'Trim static lead-in/lead-out and settled tail (default: true).',
                 },
                 autoCrop: {
                   type: 'boolean',
-                  description: 'high_fps crop to moving region when crop omitted (default: false).',
+                  description: 'Crop to moving region when crop omitted (default: false).',
                 },
                 maxDimension: {
                   type: 'number',
-                  description: 'burst max width/height in px (default: 1024, 1-4096).',
+                  description: 'Fallback burst max px (default: 1024, 1-4096).',
                 },
-                downscaleFactor: { type: 'number', description: 'Legacy burst divisor (1-8); overrides maxDimension.' },
+                downscaleFactor: { type: 'number', description: 'Fallback burst divisor (1-8).' },
                 tileMaxDim: {
                   type: 'number',
-                  description: 'high_fps tile max px (default: 720, 120-1080).',
+                  description: 'Tile max px (default: 720, 120-1080).',
                 },
                 crop: {
                   type: 'object',
-                  description: 'high_fps physical crop {x,y,width,height}.',
+                  description: 'Physical crop {x,y,width,height}; scopes probing.',
                   additionalProperties: false,
                   required: ['x', 'y', 'width', 'height'],
                   properties: {
@@ -383,19 +378,19 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 clipId: {
                   type: 'string',
-                  description: 'Cached high_fps clip ID to re-slice without recording.',
+                  description: 'Cached clip ID to re-slice without recording.',
                 },
                 startMs: {
                   type: 'number',
-                  description: 'high_fps window start in ms.',
+                  description: 'Window start in ms.',
                 },
                 endMs: {
                   type: 'number',
-                  description: 'high_fps window end in ms.',
+                  description: 'Window end in ms.',
                 },
                 triggerAction: {
                   type: 'object',
-                  description: 'Optional input fired after frame #0 (burst) or during screenrecord (high_fps).',
+                  description: 'Optional input fired during capture.',
                   oneOf: [
                     {
                       type: 'object',
@@ -433,7 +428,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 triggerDelayMs: {
                   type: 'number',
-                  description: 'Delay before triggerAction in ms (burst: 0 [0-1000]; high_fps: 300 [100-1000]).',
+                  description: 'Delay before triggerAction in ms (default 300, 100-1000).',
                 },
                 serial: { type: 'string', description: 'Device serial (FIFO per serial).' },
               },

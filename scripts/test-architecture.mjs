@@ -122,7 +122,7 @@ const failures = [
   ['missing inspection guidance in capture description', files => fs.writeFileSync(files.server,
     replaceOnce(server, 'use devgen_lite_inspect_screen for text-only evidence', 'inspect hierarchy')), /devgen_lite_capture_screen.*missing mandatory guidance/],
   ['missing temporal reel guidance', files => fs.writeFileSync(files.server,
-    replaceOnce(server, '3-frame temporal motion reel', '3-frame sequence')), /devgen_lite_capture_motion_reel.*missing mandatory guidance/],
+    replaceOnce(server, 'temporal motion reel as an adaptive', 'sequence as an adaptive')), /devgen_lite_capture_motion_reel.*missing mandatory guidance/],
   ['guidance elsewhere does not satisfy screen description', files => fs.writeFileSync(files.server,
     server.replace('use devgen_lite_inspect_screen for', 'use inspection for')), /devgen_lite_capture_screen.*missing mandatory guidance/],
   ['bloated PROGRESS.md exceeding size limit', (_files, root) => {
