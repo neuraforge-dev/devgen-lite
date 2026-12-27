@@ -6,7 +6,12 @@
  */
 
 import crypto from 'node:crypto';
-import { AdbBridge } from '../device/adb-bridge.js';
+import type { AdbBridge } from '../device/adb-bridge.js';
+import {
+  CLEAN_ROOM_SUPPORTED_SDK_LEVELS,
+  createAbortError,
+  isAbortError,
+} from '../device/runtime-constants.js';
 import {
   DexDeployer,
   type CleanRoomHelperArtifact,
@@ -14,6 +19,47 @@ import {
 } from './dex-deployer.js';
 import { CLEAN_ROOM_PINCH_DEX_BASE64 } from './clean-room-pinch-dex.js';
 import { Point } from '../types/gesture.js';
+
+export type PinchHelperErrorCode = 'UNSUPPORTED_API_LEVEL';
+
+/**
+ * Typed, structured compatibility error thrown when clean-room DevGenPinch execution is
+ * explicitly requested on an unsupported or unknown Android API level.
+ */
+export class PinchHelperError extends Error {
+  readonly code: PinchHelperErrorCode;
+  readonly sdkVersion: number | undefined;
+  readonly supportedSdkLevels: readonly number[];
+
+  constructor(
+    code: PinchHelperErrorCode,
+    message: string,
+    sdkVersion: number | undefined,
+    supportedSdkLevels: readonly number[] = CLEAN_ROOM_SUPPORTED_SDK_LEVELS
+  ) {
+    super(message);
+    this.name = 'PinchHelperError';
+    this.code = code;
+    this.sdkVersion = sdkVersion;
+    this.supportedSdkLevels = supportedSdkLevels;
+  }
+}
+
+export interface PinchRuntimeTargetConfig {
+  readonly activeTarget: 'legacyEmbedded' | 'cleanRoom';
+  readonly allowlist: readonly string[];
+  readonly cleanRoomArtifact?: CleanRoomHelperArtifact;
+}
+
+export interface PinchExecutionOptions {
+  readonly signal?: AbortSignal;
+  readonly deadlineAt?: number;
+  /**
+   * When true and clean-room mode is selected, unsupported/unknown SDK levels throw
+   * `PinchHelperError('UNSUPPORTED_API_LEVEL')` instead of routing to `legacyEmbedded`.
+   */
+  readonly strictCleanRoom?: boolean;
+}
 
 /**
  * Precompiled Android DEX binary of devgen.DevGenPinch (DEX 035, 4,268 B).
@@ -90,8 +136,80 @@ export class PinchHelper {
   }
 
   /**
+   * Probes the target device SDK version and returns it when supported for clean-room DevGenPinch
+   * (`CLEAN_ROOM_SUPPORTED_SDK_LEVELS`, currently Android 14 / API 34). Unknown, malformed, or
+   * failed SDK probes fail closed (returning `{ supported: false, sdkVersion: undefined }`).
+   * Abort and deadline errors always propagate immediately.
+   */
+  private static async probeCleanRoomSdk(
+    bridge: AdbBridge,
+    serial: string,
+    options?: { signal?: AbortSignal; deadlineAt?: number }
+  ): Promise<{ supported: boolean; sdkVersion: number | undefined }> {
+    const signal = options?.signal;
+    const deadlineAt = options?.deadlineAt;
+    if (signal?.aborted) {
+      throw createAbortError('Pinch gesture aborted');
+    }
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      throw createAbortError('Pinch gesture deadline exceeded');
+    }
+    const sdkTimeoutMs = deadlineAt !== undefined ? Math.max(1, deadlineAt - Date.now()) : undefined;
+    try {
+      const sdkInt = await bridge.getSdkVersion(serial, {
+        ...(sdkTimeoutMs !== undefined ? { timeoutMs: sdkTimeoutMs } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      if (signal?.aborted) {
+        throw createAbortError('Pinch gesture aborted');
+      }
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        throw createAbortError('Pinch gesture deadline exceeded');
+      }
+      const supported = sdkInt !== undefined && CLEAN_ROOM_SUPPORTED_SDK_LEVELS.includes(sdkInt);
+      return { supported, sdkVersion: sdkInt };
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err) || (deadlineAt !== undefined && Date.now() >= deadlineAt)) {
+        throw isAbortError(err) ? err : createAbortError('Pinch gesture deadline exceeded');
+      }
+      return { supported: false, sdkVersion: undefined };
+    }
+  }
+
+  /** Returns true only when the target device reports an approved clean-room SDK level (API 34). */
+  static async isCleanRoomSdkSupported(
+    bridge: AdbBridge,
+    serial: string,
+    options?: { signal?: AbortSignal; deadlineAt?: number }
+  ): Promise<boolean> {
+    const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial, options);
+    return probe.supported;
+  }
+
+  /**
+   * Asserts that the target device reports an approved clean-room SDK level (API 34), throwing a
+   * structured `PinchHelperError('UNSUPPORTED_API_LEVEL')` on unsupported or unknown devices.
+   */
+  static async assertCleanRoomSdkSupported(
+    bridge: AdbBridge,
+    serial: string,
+    options?: { signal?: AbortSignal; deadlineAt?: number }
+  ): Promise<void> {
+    const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial, options);
+    if (!probe.supported) {
+      throw new PinchHelperError(
+        'UNSUPPORTED_API_LEVEL',
+        `Clean-room DevGenPinch requires Android 14 (API 34); detected SDK ${probe.sdkVersion ?? 'unknown'}.`,
+        probe.sdkVersion,
+        CLEAN_ROOM_SUPPORTED_SDK_LEVELS
+      );
+    }
+  }
+
+  /**
    * Executes a synchronized dual-pointer pinch gesture on the device using devgen-pinch.dex.
    * Assigns distinct MotionEvent pointer IDs (Pointer 0 for Finger 1, Pointer 1 for Finger 2).
+   * Production execution remains on `legacyEmbedded` while `ACTIVE_PINCH_TARGET === 'legacyEmbedded'`.
    */
   static async pinch(
     bridge: AdbBridge,
@@ -100,33 +218,99 @@ export class PinchHelper {
     f1To: Point,
     f2From: Point,
     f2To: Point,
-    durationMs: number
+    durationMs: number,
+    options?: PinchExecutionOptions
   ): Promise<boolean> {
+    return PinchHelper.pinchWithConfig(
+      bridge,
+      serial,
+      f1From,
+      f1To,
+      f2From,
+      f2To,
+      durationMs,
+      {
+        activeTarget: ACTIVE_PINCH_TARGET,
+        allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST,
+        cleanRoomArtifact: getInternalCleanRoomCandidate(),
+      },
+      options
+    );
+  }
+
+  /**
+   * Internal execution helper accepting an explicit target configuration for deterministic
+   * host-side regression testing of clean-room SDK gating, integrity failure propagation, and
+   * legacy routing without altering production `ACTIVE_PINCH_TARGET`.
+   */
+  static async pinchWithConfig(
+    bridge: AdbBridge,
+    serial: string,
+    f1From: Point,
+    f1To: Point,
+    f2From: Point,
+    f2To: Point,
+    durationMs: number,
+    config: PinchRuntimeTargetConfig,
+    options?: PinchExecutionOptions
+  ): Promise<boolean> {
+    const signal = options?.signal;
+    const deadlineAt = options?.deadlineAt;
+    const isExpired = (): boolean => deadlineAt !== undefined && Date.now() >= deadlineAt;
+    const ensureActive = (): void => {
+      if (signal?.aborted) {
+        throw createAbortError('Pinch gesture aborted');
+      }
+      if (isExpired()) {
+        throw createAbortError('Pinch gesture deadline exceeded');
+      }
+    };
+
+    ensureActive();
     let activeDeployer = legacyDeployer;
     let activeRemotePath = REMOTE_PINCH_DEX_PATH;
-    if (ACTIVE_PINCH_TARGET === 'cleanRoom') {
-      const validated = validateCleanRoomHelperArtifact({
-        helperName: 'DevGenPinch',
-        remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
-        legacySha256: LEGACY_PINCH_DEX_SHA256,
-        artifact: getInternalCleanRoomCandidate(),
-        allowlist: TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST,
-      });
-      activeDeployer = getOrCreateCleanRoomDeployer(validated);
-      activeRemotePath = validated.remotePath;
+    if (config.activeTarget === 'cleanRoom') {
+      const probe = await PinchHelper.probeCleanRoomSdk(bridge, serial, { signal, deadlineAt });
+      ensureActive();
+      if (!probe.supported) {
+        if (options?.strictCleanRoom) {
+          throw new PinchHelperError(
+            'UNSUPPORTED_API_LEVEL',
+            `Clean-room DevGenPinch requires Android 14 (API 34); detected SDK ${probe.sdkVersion ?? 'unknown'}.`,
+            probe.sdkVersion,
+            CLEAN_ROOM_SUPPORTED_SDK_LEVELS
+          );
+        }
+        // Fail closed for clean-room: route safely to legacyEmbedded without deploying clean-room DEX.
+      } else {
+        const validated = validateCleanRoomHelperArtifact({
+          helperName: 'DevGenPinch',
+          remotePathPrefix: CLEAN_ROOM_PINCH_DEX_PREFIX,
+          legacySha256: LEGACY_PINCH_DEX_SHA256,
+          artifact: config.cleanRoomArtifact,
+          allowlist: config.allowlist,
+        });
+        activeDeployer = getOrCreateCleanRoomDeployer(validated);
+        activeRemotePath = validated.remotePath;
+      }
     }
 
-    await activeDeployer.ensureDeployed(bridge, serial);
+    await activeDeployer.ensureDeployed(bridge, serial, { signal, deadlineAt });
+    ensureActive();
 
     const cmd = `CLASSPATH=${activeRemotePath} app_process /data/local/tmp devgen.DevGenPinch ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${durationMs}`;
     try {
-      const out = await bridge.executeShell(serial, cmd);
+      const out = await bridge.executeShell(serial, cmd, undefined, false, signal);
+      ensureActive();
       if (DexDeployer.isMissingOrCorruptDexError(out)) {
         activeDeployer.clearDeploymentCache(serial);
         return false;
       }
       return DexDeployer.hasExactOutputLine(out, 'DEVGEN_PINCH_OK');
     } catch (err) {
+      if (signal?.aborted || isAbortError(err) || isExpired()) {
+        throw isAbortError(err) ? err : createAbortError('Pinch gesture deadline exceeded');
+      }
       if (err instanceof Error && DexDeployer.isMissingOrCorruptDexError(err.message)) {
         activeDeployer.clearDeploymentCache(serial);
       }

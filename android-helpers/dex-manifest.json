@@ -79,12 +79,16 @@
         "usesHiddenApiExemptions": false
       },
       "cleanRoom": {
-        "status": "pending_ci_reproducibility_build",
+        "status": "ci_reproducible_device_verified_inactive",
+        "tsWrapper": "src/touch/clean-room-pinch-dex.ts",
+        "base64Constant": "CLEAN_ROOM_PINCH_DEX_BASE64",
         "dexVersion": "038",
         "byteSize": 7396,
         "sha256": "54536cf5f1655c0319bb068f7744d7477bc524e11e01b306194c10f89c5fae00",
         "reproducible": true,
         "staticPolicyScan": "passed",
+        "workflowRunId": "52075156483",
+        "commitSha": "2dc030bb724d68ca91db9c56ed17b3b02d4b988a",
         "jdkVersion": "javac 17.0.21.1"
       }
     }

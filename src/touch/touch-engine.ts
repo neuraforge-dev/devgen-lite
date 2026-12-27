@@ -590,7 +590,10 @@ export class TouchEngine {
         f2To,
         duration
       );
-    } catch {
+    } catch (err) {
+      if (err instanceof DexDeploymentError || isAbortError(err)) {
+        throw err;
+      }
       dispatchedViaDualPointer = false;
     }
 
