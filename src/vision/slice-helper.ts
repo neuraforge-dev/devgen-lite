@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = 'af047724e1fa0f482332f229b9c8af31f594fc66becbe6a0d5ea63459be36696';
+const SLICE_DEX_SHA256 = '66a23a8f74df9c9fe65e20f22d0b7c38da27dff2f2fbcc27f858062cd3ac6486';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 20_000_000;
 const MAX_RECORDING_LONG_EDGE = 2880;
@@ -29,7 +29,7 @@ const MAX_HIGH_FPS_FRAME_COUNT = 24;
 const DEFAULT_TILE_MAX_DIM = 720;
 const MIN_TILE_MAX_DIM = 120;
 const MAX_TILE_MAX_DIM = 1080;
-const MIN_INTERVAL_MS = 33;
+const MIN_INTERVAL_MS = 16;
 const MAX_INTERVAL_MS = 500;
 const MAX_TILES_PER_SHEET = 9;
 const DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS = 300;

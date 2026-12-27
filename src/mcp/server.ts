@@ -330,7 +330,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a 3-frame temporal motion reel (burst default) or high_fps 60fps MP4 exact-frame PNG contact sheets (intervalMs 33-500, up to 24 frames, autoTrim, autoCrop, multi-sheet). burst: lossless screencap (~300-500ms apart, 2-8 frames, dedup). Optional triggerAction/triggerDelayMs. Stage labels are positional, not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a 3-frame temporal motion reel (burst default) or high_fps 60fps MP4 exact-frame PNG contact sheets (intervalMs 16-500, up to 24 frames, autoTrim, autoCrop, multi-sheet). burst: lossless screencap (~300-500ms apart, 2-8 frames, dedup). Optional triggerAction/triggerDelayMs. Stage labels are positional, not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -350,7 +350,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 intervalMs: {
                   type: 'number',
-                  description: 'high_fps target gap in ms (33-500); scales frame count up to 24.',
+                  description: 'high_fps target gap in ms (16-500); scales frame count up to 24.',
                 },
                 autoTrim: {
                   type: 'boolean',
