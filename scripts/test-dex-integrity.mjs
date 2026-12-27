@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 22392);
-  assert.equal(slice.cleanRoom.sha256, '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398');
+  assert.equal(slice.cleanRoom.byteSize, 25900);
+  assert.equal(slice.cleanRoom.sha256, '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1479,7 +1479,9 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.match(javaCodeOnly, /duplicateFrameCount/);
   assert.match(javaCodeOnly, /droppedDuplicateCount/);
   assert.match(javaCodeOnly, /clampCropRect/);
-  assert.match(javaCodeOnly, /downsampleTimestamps/);
+  assert.match(javaCodeOnly, /selectMotionEnergyIndices/);
+  assert.match(javaCodeOnly, /buildFocusProbeCrop/);
+  assert.match(javaCodeOnly, /focusPoint/);
   assert.match(javaCodeOnly, /DIFF_CHANNEL_THRESHOLD/);
   assert.match(javaCodeOnly, /AUTO_CROP_PAD_RATIO/);
   assert.match(javaCodeOnly, /GRID_GAP_PX/);

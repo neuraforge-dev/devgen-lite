@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398';
+const SLICE_DEX_SHA256 = '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 20_000_000;
 const MAX_RECORDING_LONG_EDGE = 2880;
@@ -218,7 +218,10 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
   if (obj.status !== 'ok') {
     const code = typeof obj.code === 'string' ? obj.code : 'UNKNOWN';
     const message = typeof obj.message === 'string' ? obj.message : 'Slice failed';
-    throw new Error(`DevGenSlice error (${code}): ${message}`);
+    const secureHint = code === 'OPEN_FAILED' || code === 'MISSING_DURATION'
+      ? ' (this can also occur on FLAG_SECURE screens or empty/truncated MP4 recordings)'
+      : '';
+    throw new Error(`DevGenSlice error (${code}): ${message}${secureHint}`);
   }
   const requiredNums: Array<keyof RawSliceOutput> = [
     'videoDurationMs',
@@ -558,7 +561,6 @@ export class SliceHelper {
             throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
           }
         }
-        keepCachedMp4 = true;
       }
 
       if (signal?.aborted) {
@@ -577,6 +579,11 @@ export class SliceHelper {
       }
       if (autoCrop && !scaledCrop) {
         extraArgs.push('autoCrop=true');
+      }
+      if (!scaledCrop && options.triggerAction?.type === 'tap') {
+        const fx = Math.max(0, Math.min(recordingSize.width - 1, Math.round(options.triggerAction.x * (recordingSize.width / physicalSize.width))));
+        const fy = Math.max(0, Math.min(recordingSize.height - 1, Math.round(options.triggerAction.y * (recordingSize.height / physicalSize.height))));
+        extraArgs.push(`focusPoint=${fx},${fy}`);
       }
       if (startMs !== undefined) {
         extraArgs.push(`startMs=${startMs}`);
@@ -597,6 +604,7 @@ export class SliceHelper {
       }
 
       const meta = parseSliceOutput(sliceStdout);
+      keepCachedMp4 = true;
       const rawSheets: RawSliceSheet[] = Array.isArray(meta.sheets) && meta.sheets.length > 0
         ? meta.sheets
         : [

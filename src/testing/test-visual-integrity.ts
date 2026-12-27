@@ -1184,7 +1184,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1289,7 +1289,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1349,7 +1349,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1462,6 +1462,67 @@ test('capture_motion_reel propagates screenrecord and DevGenSlice errors directl
   }
 });
 
+test('SliceHelper deletes failed/truncated MP4 after DevGenSlice error, adds FLAG_SECURE hint, and emits focusPoint for tap triggers', async () => {
+  SliceHelper.clearDeploymentCache();
+  let lastSliceCmd = '';
+  let lastCleanupCmd = '';
+  let sliceResponse = JSON.stringify({ status: 'error', code: 'MISSING_DURATION', message: 'Video duration metadata unavailable' });
+  const sheetPng = coloredFrameBuffer(240, 240, 10, 20, 30);
+  const bridge = {
+    resolveActiveSerial: async () => 'slice-hardening-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
+      }
+      if (cmd.includes('dumpsys window displays')) {
+        return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
+      }
+      if (cmd.startsWith('input tap ')) {
+        return '';
+      }
+      if (cmd.includes('devgen.DevGenSlice')) {
+        lastSliceCmd = cmd;
+        return sliceResponse;
+      }
+      if (cmd.startsWith('rm -f /data/local/tmp/devgen_clip_') && !cmd.includes('screenrecord')) {
+        lastCleanupCmd = cmd;
+        return '';
+      }
+      return '';
+    },
+    startShell: () => ({ promise: Promise.resolve(''), terminate: () => {} }),
+    readBinaryStream: async () => sheetPng,
+  } as unknown as AdbBridge;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
+
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+      triggerAction: { type: 'tap', x: 1440, y: 900 },
+      triggerDelayMs: 100,
+    }),
+    /MISSING_DURATION.*FLAG_SECURE/
+  );
+  assert.match(lastSliceCmd, /focusPoint=1440,896$/);
+  assert.match(lastCleanupCmd, /devgen_clip_[a-f0-9]{12}\.mp4/, 'Failed/truncated MP4 must be deleted when DevGenSlice fails');
+
+  // Successful parse keeps cached clip for subsequent clipId zoom-in
+  lastCleanupCmd = '';
+  sliceResponse = JSON.stringify({
+    status: 'ok', videoDurationMs: 1000, frameCount: 2, gridCols: 2, gridRows: 1,
+    sheetWidth: 482, sheetHeight: 240, tileWidth: 240, tileHeight: 240,
+    syncFallbackCount: 0, duplicateFrameCount: 0,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
+  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    triggerAction: { type: 'tap', x: 1440, y: 900 },
+    triggerDelayMs: 100,
+  });
+  assert.equal(lastCleanupCmd, '');
+});
+
 test('capture_motion_reel validates triggerAction type, coordinates, keycode safety, and triggerDelayMs', async () => {
   const ctx = {
     bridge: { resolveActiveSerial: async () => 'val-fixture' },
@@ -1525,7 +1586,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1607,7 +1668,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1654,7 +1715,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1718,7 +1779,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
@@ -1843,7 +1904,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '0f9b556ae484491efca9126033210d880bf27413582fc429da66c4a7adf58398  /data/local/tmp/devgen-lite-slice-cleanroom-0f9b556ae484.dex';
+        return '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa  /data/local/tmp/devgen-lite-slice-cleanroom-38a60a8f64cc.dex';
       }
       if (cmd.includes('echo EXISTS || echo MISSING')) {
         return clipExists ? 'EXISTS' : 'MISSING';

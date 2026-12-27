@@ -404,15 +404,42 @@ export class DexDeployer {
         );
       }
 
-      // Remove any existing read-only/corrupt file before recreating with chmod 444
-      const deployTimeout = this.boundedTimeoutMs(entry);
-      await bridge.executeShell(
-        serial,
-        `rm -f ${this.deployment.remotePath} && echo '${this.deployment.base64}' | base64 -d > ${this.deployment.remotePath} && chmod 444 ${this.deployment.remotePath}`,
-        deployTimeout,
-        false,
-        signal
-      );
+      // Remove any existing read-only/corrupt file before recreating with chmod 444.
+      // Chunk large base64 payloads so Windows CreateProcessW (32,767-char limit) never throws ENAMETOOLONG.
+      const B64_SINGLE_CMD_LIMIT = 24_000;
+      const B64_CHUNK_SIZE = 16_000;
+      const b64 = this.deployment.base64;
+      if (b64.length <= B64_SINGLE_CMD_LIMIT) {
+        const deployTimeout = this.boundedTimeoutMs(entry);
+        await bridge.executeShell(
+          serial,
+          `rm -f ${this.deployment.remotePath} && echo '${b64}' | base64 -d > ${this.deployment.remotePath} && chmod 444 ${this.deployment.remotePath}`,
+          deployTimeout,
+          false,
+          signal
+        );
+      } else {
+        const b64Path = `${this.deployment.remotePath}.b64`;
+        try {
+          await bridge.executeShell(serial, `rm -f ${this.deployment.remotePath} ${b64Path}`, this.boundedTimeoutMs(entry), false, signal);
+          for (let offset = 0; offset < b64.length; offset += B64_CHUNK_SIZE) {
+            this.ensureEntryActive(entry);
+            const chunk = b64.slice(offset, offset + B64_CHUNK_SIZE);
+            await bridge.executeShell(serial, `printf '%s' '${chunk}' >> ${b64Path}`, this.boundedTimeoutMs(entry), false, signal);
+          }
+          this.ensureEntryActive(entry);
+          await bridge.executeShell(
+            serial,
+            `base64 -d < ${b64Path} > ${this.deployment.remotePath} && rm -f ${b64Path} && chmod 444 ${this.deployment.remotePath}`,
+            this.boundedTimeoutMs(entry),
+            false,
+            signal
+          );
+        } catch (chunkErr) {
+          await bridge.executeShell(serial, `rm -f ${b64Path}`, 4000).catch(() => '');
+          throw chunkErr;
+        }
+      }
       this.ensureEntryActive(entry);
 
       const postCheck = await this.verifyRemote(bridge, serial, entry);
