@@ -98,6 +98,8 @@ export interface CroppedFrame {
   screenWidth?: number;
   /** Total physical screen height before cropping */
   screenHeight?: number;
+  /** Whether the cropped region is detected as completely blank/black (e.g. FLAG_SECURE window or display off) */
+  isBlank?: boolean;
   /** Parsed PNGjs object to allow zero-copy direct comparison without re-decoding */
   png?: PNG;
 }

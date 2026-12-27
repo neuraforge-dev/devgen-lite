@@ -309,7 +309,9 @@ export class ScreenCaptureService {
     resolveRoundedCropExtents(options);
 
     if (options.sourceFrame) {
-      return ScreenCaptureService.cropRegionFromSource(options.sourceFrame, options);
+      const cropped = ScreenCaptureService.cropRegionFromSource(options.sourceFrame, options);
+      cropped.isBlank = ScreenCaptureService.isBufferBlank(cropped.png ?? cropped.buffer);
+      return cropped;
     }
 
     const fullFrame = await this.captureFrame({ serial: options.serial, skipBase64: true });
@@ -321,6 +323,7 @@ export class ScreenCaptureService {
         screenHeight: fullFrame.height,
       }
     );
+    cropped.isBlank = ScreenCaptureService.isBufferBlank(cropped.png ?? cropped.buffer);
     cropped.latencyMs += fullFrame.latencyMs;
     return cropped;
   }
