@@ -123,6 +123,14 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
     byteSize: 4268,
     sha256: 'ecef011d7a31be8c27326b043163b0ab1707eb93cea9b5e34c3710a8f9650a3a',
   });
+  assert.deepEqual(byKey.get('DevGenPinch:cleanRoom'), {
+    name: 'DevGenPinch',
+    target: 'cleanRoom',
+    status: 'verified',
+    dexVersion: '038',
+    byteSize: 7396,
+    sha256: '54536cf5f1655c0319bb068f7744d7477bc524e11e01b306194c10f89c5fae00',
+  });
 
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
   // Independently verify retained legacyEmbedded DevGenInspect payload (used for non-API-34 fallback and rollback)
@@ -155,6 +163,14 @@ test('verifyEmbeddedDexManifest validates legacy helpers, promoted cleanRoom DEX
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.status, 'pinned_legacy_no_source');
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.sourceAvailable, false);
   assert.equal(manifest.helpers.DevGenInspect.legacyEmbedded.usesHiddenApiExemptions, true);
+  assert.equal(manifest.helpers.DevGenPinch.activeTarget, 'legacyEmbedded');
+  assert.equal(manifest.helpers.DevGenPinch.cleanRoom.status, 'ci_reproducible_device_verified_inactive');
+  assert.equal(manifest.helpers.DevGenPinch.cleanRoom.tsWrapper, 'src/touch/clean-room-pinch-dex.ts');
+  assert.equal(manifest.helpers.DevGenPinch.cleanRoom.base64Constant, 'CLEAN_ROOM_PINCH_DEX_BASE64');
+  assert.notEqual(
+    byKey.get('DevGenPinch:cleanRoom').sha256,
+    byKey.get('DevGenPinch:legacyEmbedded').sha256
+  );
   assert.equal(manifest.helpers.DevGenPinch.legacyEmbedded.status, 'pinned_legacy_no_source');
   assert.equal(manifest.helpers.DevGenPinch.legacyEmbedded.sourceAvailable, false);
   assert.equal(manifest.helpers.DevGenPinch.legacyEmbedded.usesHiddenApiExemptions, false);

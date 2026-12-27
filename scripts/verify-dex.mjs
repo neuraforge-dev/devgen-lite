@@ -345,6 +345,7 @@ export function verifyEmbeddedDexManifest(options = {}) {
         allowlistConst: 'TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST',
         cleanRoomWrapper: 'src/touch/clean-room-pinch-dex.ts',
         cleanRoomConst: 'CLEAN_ROOM_PINCH_DEX_BASE64',
+        requireSdkCheckBeforeDeploy: true,
       },
     ]) {
       const helperConsistency = verifyHelperTargetConsistency(rootDir, manifest, helperSpec);
