@@ -115,7 +115,7 @@ See [.env.example](.env.example) for the supported environment variables:
 
 **MCP client configuration** (see [.agents/mcp_config.example.json](.agents/mcp_config.example.json)):
 
-Published npm package (`devgen-lite@1.0.3`, one-command `npx`):
+Published npm package (`devgen-lite@1.0.4`, one-command `npx`):
 
 ```json
 {
@@ -143,7 +143,7 @@ Local build (from a cloned repository):
 }
 ```
 
-Published package integrity is verified on npm (`devgen-lite@1.0.3`, GitHub Actions OIDC SLSA provenance); client-specific configuration and cross-client `npx` compatibility require separate validation.
+Published package integrity is verified on npm (`devgen-lite@1.0.4`, GitHub Actions OIDC SLSA provenance); client-specific configuration and cross-client `npx` compatibility require separate validation.
 
 ---
 
@@ -287,7 +287,7 @@ The default device harness (`npm run test-mcp`) uses a reviewed no-touch request
 - **Where are failure/latency logs stored?** Under `DEVGEN_FRICTION_LOG_DIR`, or `.devgen/logs/friction.jsonl` relative to the launcher's working directory (which may be your IDE/client directory unless `DEVGEN_FRICTION_LOG_DIR` is set). Device serials are always pseudonymized (`device:<12-hex-sha256>`), request args retain only reviewed numeric/boolean metadata, and `targetPackage` plus `APP_CRASH` `details` are omitted by default. Persisting `targetPackage` and sanitized crash summaries requires `DEVGEN_FRICTION_LOG_PACKAGES=1`; persisting raw Logcat crash excerpts (up to 4,000 characters) requires **both** `DEVGEN_FRICTION_LOG_PACKAGES=1` and `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT=1`. See [SECURITY.md](SECURITY.md) for privacy warnings. Delete the directory to clear logs.
 - **Why does `npm ci` warn about `esbuild` install script?** `esbuild` is a dev-only dependency pulled in by `tsx`. Its platform binary is installed via `optionalDependencies`, so blocking the `postinstall` script does not affect builds or tests.
 - **Wireless ADB feels slow:** Wireless hierarchy dumps can take ~0.5 s each; raise `DEVGEN_SLOW_TOOL_MS` if routine calls trigger latency-spike entries in the friction journal.
-- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** Yes. `devgen-lite@1.0.3` is published on npm via GitHub Actions OIDC Trusted Publishing (SLSA provenance, `latest` dist-tag, verified tarball and `bin.devgen-lite` pointing to `dist/mcp/index.js`). Cross-client `npx` configuration and compatibility outside verified local environments still require separate validation; local clones can run `dist/mcp/index.js` directly.
+- **Does DevGen Lite work as a published npm package (`npx -y devgen-lite`)?** Yes. `devgen-lite@1.0.4` is published on npm via GitHub Actions OIDC Trusted Publishing (SLSA provenance, `latest` dist-tag, verified tarball and `bin.devgen-lite` pointing to `dist/mcp/index.js`). Cross-client `npx` configuration and compatibility outside verified local environments still require separate validation; local clones can run `dist/mcp/index.js` directly.
 
 ---
 

@@ -1383,7 +1383,7 @@ test('real stdio handshake and tool catalogue work without ADB or device tool ca
     version: string;
   };
   assert.equal(MCP_SERVER_VERSION, manifest.version, 'MCP_SERVER_VERSION must match package.json.');
-  assert.equal(MCP_SERVER_VERSION, '1.0.3', 'MCP server version must report 1.0.3.');
+  assert.equal(MCP_SERVER_VERSION, '1.0.4', 'MCP server version must report 1.0.4.');
   assert.match(stdout, new RegExp(`Handshake \\(devgen-lite-mcp-server@${manifest.version.replaceAll('.', '\\.')}\\)`));
   assert.match(stdout, /Protocol-only verification passed/);
   assert.match(stdout, /No tools\/call requests were sent/);

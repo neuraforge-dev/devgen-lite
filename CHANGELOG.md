@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-27
+
+### Changed
+- Activated reproducible clean-room `DevGenPinch` **DEX 038** (`7,396` bytes, SHA-256 `54536cf5f1655c0319bb068f7744d7477bc524e11e01b306194c10f89c5fae00`, CI runs `52075156483` / `52077047045` / `52082714942`) strictly for **Android 14 / API 34** (`ACTIVE_PINCH_TARGET = 'cleanRoom'`, single-digest pinned `TRUSTED_CLEAN_ROOM_PINCH_ALLOWLIST`, no hidden-API exemptions) (`3e9e9d7`, #43, #44, #45, #46).
+- Enforced strict single-line `sha256sum` verification (`requireSha256: true`, immutable SHA-256-derived remote path, no `wc -c` fallback) and fail-closed behavior (`DexDeploymentError` on integrity/hash failure; `PinchHelperError('UNSUPPORTED_API_LEVEL')` on strict API checks for unsupported or unknown SDK levels).
+- Retained safe routing to `legacyEmbedded` (`DEX 035`, `4,268` bytes) for non-API-34 (including API 35+) and unknown SDK levels without deploying the clean-room DEX.
+- Bumped `package.json`, `package-lock.json`, and `README.md` to `1.0.4` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Aligned repository documentation and `DevGenPinch` CI metadata (#41).
+
+### Fixed
+- Eliminated `DevGenPinch` exit lag and switched dual-pointer injection to deadline-based pacing (#42).
+
 ## [1.0.3] - 2026-12-27
 
 ### Changed
