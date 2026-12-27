@@ -84,12 +84,12 @@ for (const scenario of ['normal', 'unknown-time', 'invalid-time', 'future-time',
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st); await client.connect(ct);
     const registration = (await client.listTools()).tools.find(tool => tool.name === 'devgen_lite_inspect_screen');
-    assert.deepEqual(registration?.outputSchema, INSPECTION_OUTPUT_SCHEMA);
+    assert.equal(registration?.outputSchema, undefined, 'inspect_screen omits outputSchema to save startup context tokens');
     const optional = scenario.startsWith('optional-');
     const result = await client.callTool({ name: 'devgen_lite_inspect_screen', arguments: { includeIcons: optional, trackLayoutShift: optional, ...(scenario === 'foreign' ? { targetPackage: 'com.other' } : {}) } });
     assert.notEqual(result.isError, true);
     const evidence = result.structuredContent as unknown as ReturnType<typeof createInspectionEvidence>;
-    assert.equal(new AjvJsonSchemaValidator().getValidator(registration!.outputSchema!)(evidence).valid, true);
+    assert.equal(new AjvJsonSchemaValidator().getValidator(INSPECTION_OUTPUT_SCHEMA)(evidence).valid, true);
     const text = (result.content as Array<{ type: string; text?: string }>)[0].text!;
     assert.equal(text, formatInspectionEvidence(evidence));
     assert.equal(evidence.deviceSerial, 'inspection-device');
