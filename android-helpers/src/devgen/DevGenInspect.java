@@ -5,26 +5,36 @@
 
 package devgen;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.graphics.Rect;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Stateless Android UI hierarchy inspector executed via app_process under shell UID (2000).
  *
- * Connects to UiAutomation directly in memory using a dedicated HandlerThread and streams the
- * active window AccessibilityNodeInfo tree as UTF-8 XML to stdout without writing temporary
+ * Connects to UiAutomation directly in memory using a dedicated HandlerThread and streams visible
+ * TYPE_APPLICATION AccessibilityNodeInfo window trees (falling back to getRootInActiveWindow()
+ * when getWindows() yields no application roots) as UTF-8 XML to stdout without writing temporary
  * files to disk.
  *
  * Privacy and safety invariants:
  * - Zero network, filesystem, or subprocess operations.
  * - Uses narrowly scoped VMRuntime.setHiddenApiExemptions prefixes solely to access UiAutomation /
  *   UiAutomationConnection / IUiAutomationConnection under app_process shell UID (2000).
+ * - Filters out system chrome (TYPE_SYSTEM, TYPE_INPUT_METHOD, overlays) using public SDK APIs.
  * - Never emits raw exception messages or Java stack traces.
  */
 public final class DevGenInspect {
@@ -44,6 +54,20 @@ public final class DevGenInspect {
         boolean limitHit;
     }
 
+    private static final class WindowEntry {
+        final AccessibilityNodeInfo root;
+        final Rect bounds;
+        final int layer;
+        final int windowId;
+
+        WindowEntry(AccessibilityNodeInfo root, Rect bounds, int layer, int windowId) {
+            this.root = root;
+            this.bounds = bounds;
+            this.layer = layer;
+            this.windowId = windowId;
+        }
+    }
+
     private DevGenInspect() {
     }
 
@@ -61,6 +85,7 @@ public final class DevGenInspect {
         HandlerThread handlerThread = null;
         Object uiAutomation = null;
         Method disconnectMethod = null;
+        List<AccessibilityNodeInfo> rootsToRecycle = new ArrayList<AccessibilityNodeInfo>();
         try {
             exemptHiddenApis();
 
@@ -91,6 +116,7 @@ public final class DevGenInspect {
             getRootMethod.setAccessible(true);
 
             connectMethod.invoke(uiAutomation);
+            enableInteractiveWindows(uiAutomationClass, uiAutomation);
 
             Object rootObj = null;
             for (int attempt = 0; attempt < ROOT_POLL_MAX_ATTEMPTS; attempt++) {
@@ -115,6 +141,9 @@ public final class DevGenInspect {
             }
 
             AccessibilityNodeInfo root = (AccessibilityNodeInfo) rootObj;
+            rootsToRecycle.add(root);
+            List<AccessibilityNodeInfo> roots = collectApplicationRoots(
+                    uiAutomationClass, uiAutomation, root, rootsToRecycle);
             Integer rotation = readDisplayRotation();
             StringBuilder xml = new StringBuilder(16_384);
             xml.append("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n");
@@ -126,7 +155,12 @@ public final class DevGenInspect {
 
             DumpBudget budget = new DumpBudget();
             Rect bounds = new Rect();
-            dumpNode(root, 0, 0, xml, bounds, budget);
+            for (int i = 0; i < roots.size(); i++) {
+                if (budget.limitHit) {
+                    break;
+                }
+                dumpNode(roots.get(i), i, 0, xml, bounds, budget);
+            }
 
             xml.append("</hierarchy>");
             if (budget.limitHit) {
@@ -141,6 +175,9 @@ public final class DevGenInspect {
             emitFailure(err);
             return 5;
         } finally {
+            for (int i = rootsToRecycle.size() - 1; i >= 0; i--) {
+                recycleNode(rootsToRecycle.get(i));
+            }
             if (uiAutomation != null && disconnectMethod != null) {
                 try {
                     disconnectMethod.invoke(uiAutomation);
@@ -187,6 +224,133 @@ public final class DevGenInspect {
             // Best-effort only: omit rotation attribute rather than emitting a hardcoded guess.
         }
         return null;
+    }
+
+    private static void enableInteractiveWindows(Class<?> uiAutomationClass, Object uiAutomation) {
+        try {
+            Method getServiceInfo = uiAutomationClass.getMethod("getServiceInfo");
+            Method setServiceInfo = uiAutomationClass.getMethod("setServiceInfo", AccessibilityServiceInfo.class);
+            Object infoObj = getServiceInfo.invoke(uiAutomation);
+            if (infoObj instanceof AccessibilityServiceInfo) {
+                AccessibilityServiceInfo info = (AccessibilityServiceInfo) infoObj;
+                info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                setServiceInfo.invoke(uiAutomation, info);
+            }
+        } catch (Throwable ignored) {
+            // Best-effort only: falls back cleanly to getRootInActiveWindow() if unavailable.
+        }
+    }
+
+    private static List<AccessibilityNodeInfo> collectApplicationRoots(
+            Class<?> uiAutomationClass,
+            Object uiAutomation,
+            AccessibilityNodeInfo activeRoot,
+            List<AccessibilityNodeInfo> rootsToRecycle) {
+        List<WindowEntry> entries = new ArrayList<WindowEntry>();
+        Set<Integer> seenWindowIds = new HashSet<Integer>();
+        try {
+            Method getWindowsMethod = uiAutomationClass.getMethod("getWindows");
+            Object windowsObj = getWindowsMethod.invoke(uiAutomation);
+            if (windowsObj instanceof List<?>) {
+                List<?> windows = (List<?>) windowsObj;
+                for (int i = 0; i < windows.size(); i++) {
+                    Object item = windows.get(i);
+                    if (!(item instanceof AccessibilityWindowInfo)) {
+                        continue;
+                    }
+                    AccessibilityWindowInfo window = (AccessibilityWindowInfo) item;
+                    try {
+                        if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                            continue;
+                        }
+                        Rect winBounds = new Rect();
+                        window.getBoundsInScreen(winBounds);
+                        if (winBounds.isEmpty()) {
+                            continue;
+                        }
+                        AccessibilityNodeInfo winRoot = window.getRoot();
+                        if (winRoot == null) {
+                            continue;
+                        }
+                        int winId = window.getId();
+                        if (winId != -1 && !seenWindowIds.add(Integer.valueOf(winId))) {
+                            recycleNode(winRoot);
+                            continue;
+                        }
+                        boolean duplicate = false;
+                        for (int j = 0; j < entries.size(); j++) {
+                            if (entries.get(j).root.equals(winRoot)) {
+                                duplicate = true;
+                                break;
+                            }
+                        }
+                        if (duplicate) {
+                            recycleNode(winRoot);
+                            continue;
+                        }
+                        rootsToRecycle.add(winRoot);
+                        entries.add(new WindowEntry(winRoot, winBounds, window.getLayer(), winId));
+                    } finally {
+                        recycleWindow(window);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort only: fall back cleanly to activeRoot below.
+        }
+
+        if (entries.isEmpty()) {
+            return Collections.singletonList(activeRoot);
+        }
+
+        Collections.sort(entries, new Comparator<WindowEntry>() {
+            @Override
+            public int compare(WindowEntry a, WindowEntry b) {
+                int c = Integer.compare(a.bounds.left, b.bounds.left);
+                if (c != 0) {
+                    return c;
+                }
+                c = Integer.compare(a.bounds.top, b.bounds.top);
+                if (c != 0) {
+                    return c;
+                }
+                c = Integer.compare(b.layer, a.layer);
+                if (c != 0) {
+                    return c;
+                }
+                return Integer.compare(a.windowId, b.windowId);
+            }
+        });
+
+        List<AccessibilityNodeInfo> ordered = new ArrayList<AccessibilityNodeInfo>(entries.size());
+        for (int i = 0; i < entries.size(); i++) {
+            ordered.add(entries.get(i).root);
+        }
+        return ordered;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void recycleNode(AccessibilityNodeInfo node) {
+        if (node == null) {
+            return;
+        }
+        try {
+            node.recycle();
+        } catch (Throwable ignored) {
+            // Best-effort cleanup only.
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void recycleWindow(AccessibilityWindowInfo window) {
+        if (window == null) {
+            return;
+        }
+        try {
+            window.recycle();
+        } catch (Throwable ignored) {
+            // Best-effort cleanup only.
+        }
     }
 
     private static void exemptHiddenApis() throws Exception {
@@ -262,7 +426,11 @@ public final class DevGenInspect {
             }
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                dumpNode(child, i, depth + 1, out, scratchBounds, budget);
+                try {
+                    dumpNode(child, i, depth + 1, out, scratchBounds, budget);
+                } finally {
+                    recycleNode(child);
+                }
             }
         }
         out.append("  </node>\n");
