@@ -10,6 +10,7 @@ import type {
   KeyboardDismissResult,
   ScreenContext,
   HierarchySnapshot,
+  HierarchyDumpSource,
   RefreshRateInfo,
   SettleEvidence,
 } from '../types/device.js';
@@ -408,7 +409,7 @@ export class AdbBridge {
   private resolutionCache: Map<string, { resolution: DeviceResolution; timestamp: number }> = new Map();
   private shellV2Cache: Map<string, boolean> = new Map();
   private cachedActiveSerial?: string;
-  private cachedHierarchy: Map<string, { xml: string; timestamp: number }> = new Map();
+  private cachedHierarchy: Map<string, { xml: string; timestamp: number; dumpSource?: HierarchyDumpSource; fallbackReason?: string }> = new Map();
 
   constructor(options: AdbBridgeOptions = {}) {
     this.adbPath = resolveDefaultAdbPath(options.adbPath);
@@ -1113,21 +1114,34 @@ export class AdbBridge {
     if (!options?.forceFresh) {
       const cached = this.cachedHierarchy.get(serial);
       if (cached && Date.now() - cached.timestamp < maxAgeMs) {
-        options?.onSnapshot?.({ serial, xml: cached.xml, timestamp: cached.timestamp });
+        options?.onSnapshot?.({
+          serial,
+          xml: cached.xml,
+          timestamp: cached.timestamp,
+          ...(cached.dumpSource ? { dumpSource: cached.dumpSource } : {}),
+          ...(cached.fallbackReason ? { fallbackReason: cached.fallbackReason } : {}),
+        });
         return cached.xml;
       }
     }
 
-    const rememberSnapshot = (xml: string): void => {
+    const rememberSnapshot = (xml: string, dumpSource: HierarchyDumpSource, fallbackReason?: string): void => {
       if (signal?.aborted || isExpired()) {
         return;
       }
       const timestamp = Date.now();
-      this.cachedHierarchy.set(serial, { xml, timestamp });
-      options?.onSnapshot?.({ serial, xml, timestamp });
+      this.cachedHierarchy.set(serial, { xml, timestamp, dumpSource, fallbackReason });
+      options?.onSnapshot?.({
+        serial,
+        xml,
+        timestamp,
+        dumpSource,
+        ...(fallbackReason ? { fallbackReason } : {}),
+      });
     };
 
     // 0. Primary Fast Path: in-memory DEX inspection (direct stdout, zero disk flash overhead)
+    let fallbackReason: string | undefined;
     try {
       ensureActive();
       const fastXml = await InspectHelper.dumpHierarchy(this, serial, { signal, deadlineAt });
@@ -1135,9 +1149,12 @@ export class AdbBridge {
       if (fastXml) {
         const completeFastXml = extractCompleteHierarchyXml(fastXml);
         if (completeFastXml !== undefined) {
-          rememberSnapshot(completeFastXml);
+          rememberSnapshot(completeFastXml, 'devgen_inspect');
           return completeFastXml;
         }
+        fallbackReason = 'DevGenInspect returned incomplete hierarchy XML.';
+      } else {
+        fallbackReason = 'DevGenInspect returned no complete hierarchy XML.';
       }
     } catch (err) {
       if (signal?.aborted || isAbortError(err) || isExpired()) {
@@ -1146,6 +1163,7 @@ export class AdbBridge {
       if (err instanceof DexDeploymentError) {
         throw err;
       }
+      fallbackReason = `DevGenInspect failed: ${(err as Error)?.message || String(err)}`;
       // Fall through to standard uiautomator dump on ordinary DEX execution or reflection anomalies
     }
 
@@ -1174,7 +1192,7 @@ export class AdbBridge {
         if (res) {
           const finalXml = extractCompleteHierarchyXml(res);
           if (finalXml !== undefined) {
-            rememberSnapshot(finalXml);
+            rememberSnapshot(finalXml, 'uiautomator_compressed', fallbackReason);
             return finalXml;
           }
         }
@@ -1205,7 +1223,7 @@ export class AdbBridge {
       if (res) {
         const finalXml = extractCompleteHierarchyXml(res);
         if (finalXml !== undefined) {
-          rememberSnapshot(finalXml);
+          rememberSnapshot(finalXml, 'uiautomator', fallbackReason);
           return finalXml;
         }
       }
@@ -1219,13 +1237,24 @@ export class AdbBridge {
   }
 
   /** Returns capture provenance bound to this invocation, never guessed from a later cache lookup. */
-  private async readHierarchyObservation(serial: string, forceFresh = false): Promise<{ xml: string; capturedAt?: number }> {
+  private async readHierarchyObservation(serial: string, forceFresh = false): Promise<{
+    xml: string;
+    capturedAt?: number;
+    dumpSource?: HierarchyDumpSource;
+    fallbackReason?: string;
+  }> {
     let snapshot: HierarchySnapshot | undefined;
     const xml = await this.dumpUiHierarchy(serial, { forceFresh, onSnapshot: value => { snapshot = value; } });
-    const capturedAt = snapshot?.serial === serial && snapshot.xml === xml &&
-      Number.isFinite(snapshot.timestamp) && snapshot.timestamp >= 0 && snapshot.timestamp <= Date.now()
-      ? snapshot.timestamp : undefined;
-    return { xml, capturedAt };
+    const matched = snapshot?.serial === serial && snapshot.xml === xml;
+    const capturedAt = matched &&
+      Number.isFinite(snapshot!.timestamp) && snapshot!.timestamp >= 0 && snapshot!.timestamp <= Date.now()
+      ? snapshot!.timestamp : undefined;
+    return {
+      xml,
+      capturedAt,
+      ...(matched && snapshot?.dumpSource ? { dumpSource: snapshot.dumpSource } : {}),
+      ...(matched && snapshot?.fallbackReason ? { fallbackReason: snapshot.fallbackReason } : {}),
+    };
   }
 
   /**
@@ -1248,6 +1277,8 @@ export class AdbBridge {
     settled: boolean;
     settleEvidence: SettleEvidence;
     hierarchyCapturedAt?: number;
+    dumpSource?: HierarchyDumpSource;
+    fallbackReason?: string;
   }> {
     const safeMaxWait =
       Number.isFinite(maxWaitMs) && maxWaitMs >= 100
@@ -1261,11 +1292,16 @@ export class AdbBridge {
     const useRedactedCompare = reusableSnapshot?.redacted === true;
     const normalizeForCompare = (xml: string): string =>
       useRedactedCompare ? UiNodeFinder.redactInputFieldText(xml, undefined, redactValues) : xml;
-    const baseline = reusableSnapshot ? { xml: reusableSnapshot.xml, capturedAt: reusableSnapshot.timestamp }
-      : initialXml ? { xml: initialXml, capturedAt: undefined } : await this.readHierarchyObservation(serial, true);
+    const baseline = reusableSnapshot
+      ? { xml: reusableSnapshot.xml, capturedAt: reusableSnapshot.timestamp, dumpSource: reusableSnapshot.dumpSource, fallbackReason: reusableSnapshot.fallbackReason }
+      : initialXml
+        ? { xml: initialXml, capturedAt: undefined, dumpSource: undefined, fallbackReason: undefined }
+        : await this.readHierarchyObservation(serial, true);
     let prevXml = baseline.xml;
     let lastRawXml = baseline.xml;
     let hierarchyCapturedAt = baseline.capturedAt;
+    let dumpSource = baseline.dumpSource;
+    let fallbackReason = baseline.fallbackReason;
     let transitionOccurred = !!(
       initialXml &&
       reusableSnapshot &&
@@ -1280,6 +1316,8 @@ export class AdbBridge {
       const currentXml = current.xml;
       const comparableXml = normalizeForCompare(currentXml);
       hierarchyCapturedAt = current.capturedAt;
+      dumpSource = current.dumpSource;
+      fallbackReason = current.fallbackReason;
       if (comparableXml !== prevXml) {
         transitionOccurred = true;
         prevXml = comparableXml;
@@ -1287,17 +1325,17 @@ export class AdbBridge {
         // Fast-path: When an observation pass already spanned a full UI animation lifecycle (>= 400ms,
         // typical for network/Wi-Fi ADB roundtrips and standard Material transitions), the layout mutation has settled during the read itself.
         if (Date.now() - startTime >= 400) {
-          return this.settledRead(currentXml, hierarchyCapturedAt, startTime, transitionOccurred, true, 'SINGLE_CHANGE_AFTER_400MS');
+          return this.settledRead(currentXml, hierarchyCapturedAt, startTime, transitionOccurred, true, 'SINGLE_CHANGE_AFTER_400MS', dumpSource, fallbackReason);
         }
         await new Promise((r) => setTimeout(r, 75));
       } else {
         // Hierarchy is identical across checks: screen has settled!
         return this.settledRead(currentXml, hierarchyCapturedAt, startTime, transitionOccurred, true,
-          transitionOccurred ? 'CONSECUTIVE_DUMPS_AGREED' : 'BASELINE_MATCHED_IMMEDIATELY');
+          transitionOccurred ? 'CONSECUTIVE_DUMPS_AGREED' : 'BASELINE_MATCHED_IMMEDIATELY', dumpSource, fallbackReason);
       }
     }
 
-    return this.settledRead(lastRawXml, hierarchyCapturedAt, startTime, transitionOccurred, false, 'BUDGET_EXHAUSTED');
+    return this.settledRead(lastRawXml, hierarchyCapturedAt, startTime, transitionOccurred, false, 'BUDGET_EXHAUSTED', dumpSource, fallbackReason);
   }
 
   /** Shapes one watched observation: the tree it read, when it was captured, how long settling took. */
@@ -1307,7 +1345,9 @@ export class AdbBridge {
     startTime: number,
     transitionOccurred: boolean,
     settled: boolean,
-    settleEvidence: SettleEvidence
+    settleEvidence: SettleEvidence,
+    dumpSource?: HierarchyDumpSource,
+    fallbackReason?: string
   ) {
     return {
       settledXml,
@@ -1316,6 +1356,8 @@ export class AdbBridge {
       transitionOccurred,
       settled,
       settleEvidence,
+      ...(dumpSource ? { dumpSource } : {}),
+      ...(fallbackReason ? { fallbackReason } : {}),
     };
   }
 
@@ -1398,11 +1440,15 @@ export class AdbBridge {
 
     let xml: string;
     let hierarchyCapturedAt: number | undefined;
+    let dumpSource: HierarchyDumpSource | undefined;
+    let fallbackReason: string | undefined;
     let focused: { packageName: string; activityName: string; pid?: number };
 
     if (settling) {
       xml = settling.settledXml;
       hierarchyCapturedAt = settling.hierarchyCapturedAt;
+      dumpSource = settling.dumpSource;
+      fallbackReason = settling.fallbackReason;
       focused = await this.getFocusedApp(serial);
     } else {
       const [observation, focusedRead] = await Promise.all([
@@ -1411,6 +1457,8 @@ export class AdbBridge {
       ]);
       xml = observation.xml;
       hierarchyCapturedAt = observation.capturedAt;
+      dumpSource = observation.dumpSource;
+      fallbackReason = observation.fallbackReason;
       focused = focusedRead;
     }
 
@@ -1427,6 +1475,8 @@ export class AdbBridge {
       settleLatencyMs: settling?.settleLatencyMs,
       transitionOccurred: settling?.transitionOccurred,
       settleEvidence: settling?.settleEvidence,
+      ...(dumpSource ? { dumpSource } : {}),
+      ...(fallbackReason ? { fallbackReason } : {}),
     };
   }
 
@@ -1553,6 +1603,7 @@ export class AdbBridge {
         keyboardVisible: isKeyboardOpen,
         keyboardHeight,
         occludedY,
+        probeSucceeded: true,
         imePackage: pkgMatch ? pkgMatch[1] : undefined,
         focusedPackage,
         focusedActivity,
@@ -1561,9 +1612,11 @@ export class AdbBridge {
       if (requireVisibilityEvidence) throw error;
       return {
         isKeyboardOpen: false,
-        keyboardVisible: false,
+        keyboardVisible: undefined,
         keyboardHeight: 0,
-        occludedY: screenHeight,
+        occludedY: null,
+        probeSucceeded: false,
+        probeError: error instanceof Error ? error.message : String(error),
       };
     }
   }

@@ -312,36 +312,12 @@ export async function handleVisionTool(
             if (readProblem) {
               lines.push(`⚠️ Screen identity unconfirmed: ${readProblem}.`);
             }
-            if (focused.packageName) {
-              lines.push(`📱 Active App: ${focused.packageName}${focused.activityName ? `/${focused.activityName}` : ''}`);
-            }
 
-            const complexity = UiNodeFinder.computeTreeComplexity(xml);
+            const complexity = UiNodeFinder.computeTreeComplexity(xml, targetPkg || undefined);
             const redundantText = complexity.redundantContainers > 0 ? `, ${complexity.redundantContainers} single-child wrapper(s)` : '';
             lines.push(
               `🏗️ Tree Architecture: ${complexity.totalNodes} nodes, max depth ${complexity.maxDepth}${redundantText}`
             );
-
-            if (inspection.clickables.length > 0) {
-              const clickCountStr =
-                inspection.totalClickables > inspection.clickables.length
-                  ? ` (showing ${inspection.clickables.length} of ${inspection.totalClickables}; pass verbose: true to see all)`
-                  : ` (${inspection.clickables.length})`;
-              lines.push(`🔘 Clickable Elements${clickCountStr}`);
-            }
-            if (inspection.inputs.length > 0) {
-              const inputCountStr =
-                inspection.totalInputs > inspection.inputs.length
-                  ? ` (showing ${inspection.inputs.length} of ${inspection.totalInputs}; pass verbose: true to see all)`
-                  : ` (${inspection.inputs.length})`;
-              lines.push(`📝 Editable Inputs${inputCountStr}`);
-            }
-            if (inspection.texts.length > 0) {
-              const more = !showAllTexts && inspection.totalTexts > inspection.texts.length
-                ? ` (+${inspection.totalTexts - inspection.texts.length} more visible texts; pass allTexts: true to see all)`
-                : '';
-              lines.push(`📄 Visible Text (${inspection.totalTexts})${more}`);
-            }
 
             // 📐 Touch Target Ergonomics & Human Finger Comfort
             if (inspection.smallTargetWarnings && inspection.smallTargetWarnings.length > 0) {
@@ -382,12 +358,16 @@ export async function handleVisionTool(
             }
 
             const keyboard = await keyboardState;
-            if (keyboard.status === 'UNAVAILABLE') {
-              lines.push(`Measurement keyboard: UNAVAILABLE${keyboard.reason ? ` (${keyboard.reason})` : ''}`);
+            const kb = keyboard.data as { isKeyboardOpen?: boolean; keyboardVisible?: boolean; keyboardHeight?: number; occludedY?: number | null; probeSucceeded?: boolean; probeError?: string } | null;
+            const keyboardProbeFailed = keyboard.status === 'AVAILABLE' && kb?.probeSucceeded === false;
+            const effectiveKeyboard: InspectionMeasurement = keyboardProbeFailed
+              ? { status: 'UNAVAILABLE', data: null, reason: kb?.probeError || 'Keyboard visibility probe failed.' }
+              : keyboard;
+            if (effectiveKeyboard.status === 'UNAVAILABLE') {
+              lines.push(`Measurement keyboard: UNAVAILABLE${effectiveKeyboard.reason ? ` (${effectiveKeyboard.reason})` : ''}`);
             }
-            const kb = keyboard.data as { isKeyboardOpen?: boolean; keyboardVisible?: boolean; keyboardHeight?: number; occludedY?: number | null } | null;
-            const keyboardVisible = kb ? Boolean(kb.keyboardVisible ?? kb.isKeyboardOpen) : false;
-            if (keyboard.status === 'AVAILABLE' && kb) {
+            const keyboardVisible = effectiveKeyboard.status === 'AVAILABLE' && kb ? Boolean(kb.keyboardVisible ?? kb.isKeyboardOpen) : false;
+            if (effectiveKeyboard.status === 'AVAILABLE' && kb) {
               if (keyboardVisible) {
                 lines.push(kb.occludedY === null
                   ? `⌨️ Active Keyboard: Open (keyboardVisible: true); occlusion boundary is unavailable.`
@@ -396,7 +376,7 @@ export async function handleVisionTool(
                 lines.push(`⌨️ Keyboard: Closed (keyboardVisible: false).`);
               }
             }
-            const activeKeyboard: InspectionMeasurement = keyboard.status === 'AVAILABLE' && kb
+            const activeKeyboard: InspectionMeasurement = effectiveKeyboard.status === 'AVAILABLE' && kb
               ? {
                   status: 'AVAILABLE',
                   data: {
@@ -406,7 +386,7 @@ export async function handleVisionTool(
                   },
                   reason: null,
                 }
-              : keyboard;
+              : effectiveKeyboard;
 
             if (args.includeIcons === true) {
               try {

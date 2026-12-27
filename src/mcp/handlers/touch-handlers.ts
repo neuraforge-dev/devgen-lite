@@ -130,7 +130,7 @@ export async function handleTouchTool(
               );
               if (!element) {
                 const available = UiNodeFinder.getScreenSummary(baselineSource.xml, 6, targetPackage);
-                const hint = UiNodeFinder.getDiagnosticHint(baselineSource.xml);
+                const hint = UiNodeFinder.getDiagnosticHint(baselineSource.xml, undefined, targetPackage || baselineSource.foregroundPackage || undefined);
                 throw new Error(`UI element matching the provided selector was not found on screen. Visible elements: [${available}]${hint}`);
               }
               x = element.center.x;
