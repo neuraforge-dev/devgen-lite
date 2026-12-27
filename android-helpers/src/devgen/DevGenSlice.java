@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Clean-room implementation of devgen.DevGenSlice for DevGen Lite.
-// Extracts evenly spaced frames from a local MP4 via MediaMetadataRetriever,
-// composites them onto a single contact-sheet PNG, and prints a single JSON
-// metadata object to stdout.
+// Extracts frames from a local MP4 via MediaMetadataRetriever with optional
+// intervalMs density, auto-trim of static lead-in/lead-out, auto-crop of the
+// moving region, and multi-sheet PNG output (max 9 tiles per sheet).
 
 package devgen;
 
@@ -20,30 +20,51 @@ import java.io.RandomAccessFile;
  * Stateless Android MP4 contact-sheet extractor executed via app_process under shell UID (2000).
  *
  * Usage:
- *   DevGenSlice <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [cropX,cropY,cropW,cropH]
+ *   DevGenSlice <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [cropX,cropY,cropW,cropH|none] [key=value...]
+ *
+ * Optional key=value flags:
+ * - intervalMs=<33..500>: derive frame count dynamically across active window (up to 24).
+ * - autoTrim=<true|false>: trim static lead-in/lead-out frames while keeping anchor frames.
+ * - autoCrop=<true|false>: crop to moving-region bounding box when no explicit crop is supplied.
+ * - maxPerSheet=<1..9>: maximum tiles per PNG contact sheet (default 9, 3x3).
  *
  * Constraints:
- * - frameCount: integer clamped to [2, 12] (default 6 if empty).
- * - tileMaxDim: integer clamped to [120, 720] (default 360).
+ * - frameCount: integer clamped to [2, 24] (default 6 if empty).
+ * - tileMaxDim: integer clamped to [120, 720] (default 480).
  * - crop: optional x,y,w,h in video pixel coordinates, clamped safely to frame bounds.
  *
  * Privacy and safety invariants:
  * - Zero network, subprocess, VMRuntime, or hidden-API operations.
- * - Writes only to the explicitly supplied outputPngPath.
+ * - Writes only to the explicitly supplied outputPngPath (or <prefix>_<idx>.png for multi-sheet).
  * - Never emits raw exception messages or Java stack traces.
  */
 public final class DevGenSlice {
     private static final int MIN_FRAME_COUNT = 2;
-    private static final int MAX_FRAME_COUNT = 12;
+    private static final int MAX_FRAME_COUNT = 24;
     private static final int DEFAULT_FRAME_COUNT = 6;
 
     private static final int MIN_TILE_MAX_DIM = 120;
     private static final int MAX_TILE_MAX_DIM = 720;
-    private static final int DEFAULT_TILE_MAX_DIM = 360;
+    private static final int DEFAULT_TILE_MAX_DIM = 480;
+
+    private static final int MIN_INTERVAL_MS = 33;
+    private static final int MAX_INTERVAL_MS = 500;
+
+    private static final int MIN_PER_SHEET = 1;
+    private static final int MAX_PER_SHEET = 9;
+    private static final int DEFAULT_PER_SHEET = 9;
 
     private static final int BLANK_BLACK_THRESHOLD = 5;
     private static final int UNIFORM_CHANNEL_TOLERANCE = 2;
     private static final int BLANK_SAMPLE_GRID = 16;
+
+    private static final int PROBE_MAX_DIM = 160;
+    private static final int PROBE_MIN_COUNT = 10;
+    private static final int PROBE_MAX_COUNT = 28;
+    private static final int DIFF_CHANNEL_SUM_THRESHOLD = 24;
+    private static final double ACTIVE_DIFF_RATIO_THRESHOLD = 0.002;
+    private static final int AUTO_CROP_MIN_PAD_PX = 24;
+    private static final double AUTO_CROP_MAX_AREA_RATIO = 0.85;
 
     private static final class CropSpec {
         final int x;
@@ -56,6 +77,22 @@ public final class DevGenSlice {
             this.y = y;
             this.w = w;
             this.h = h;
+        }
+    }
+
+    private static final class MotionAnalysis {
+        final long windowStartMs;
+        final long windowEndMs;
+        final boolean autoTrimApplied;
+        final boolean autoCropApplied;
+        final CropSpec autoCrop;
+
+        MotionAnalysis(long windowStartMs, long windowEndMs, boolean autoTrimApplied, boolean autoCropApplied, CropSpec autoCrop) {
+            this.windowStartMs = windowStartMs;
+            this.windowEndMs = windowEndMs;
+            this.autoTrimApplied = autoTrimApplied;
+            this.autoCropApplied = autoCropApplied;
+            this.autoCrop = autoCrop;
         }
     }
 
@@ -101,8 +138,8 @@ public final class DevGenSlice {
     }
 
     private static int run(String[] args) {
-        if (args == null || args.length < 3 || args.length > 5) {
-            emitError("INVALID_ARGS", "Expected 3 to 5 arguments: <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [cropX,cropY,cropW,cropH]");
+        if (args == null || args.length < 3 || args.length > 9) {
+            emitError("INVALID_ARGS", "Expected 3 to 9 arguments: <mp4Path> <outputPngPath> <frameCount> [tileMaxDim] [crop|none] [key=value...]");
             return 2;
         }
 
@@ -116,6 +153,10 @@ public final class DevGenSlice {
         int frameCount;
         int tileMaxDim = DEFAULT_TILE_MAX_DIM;
         CropSpec cropSpec = null;
+        int intervalMs = 0;
+        boolean autoTrim = false;
+        boolean autoCrop = false;
+        int maxPerSheet = DEFAULT_PER_SHEET;
 
         try {
             if (args[2] == null || args[2].length() == 0) {
@@ -126,17 +167,42 @@ public final class DevGenSlice {
             if (args.length >= 4 && args[3] != null && args[3].length() > 0) {
                 tileMaxDim = clamp(Integer.parseInt(args[3]), MIN_TILE_MAX_DIM, MAX_TILE_MAX_DIM);
             }
-            if (args.length == 5 && args[4] != null && args[4].length() > 0) {
+            if (args.length >= 5 && args[4] != null && args[4].length() > 0
+                    && !"none".equalsIgnoreCase(args[4]) && !"-".equals(args[4])) {
                 cropSpec = parseCrop(args[4]);
             }
+            for (int a = 5; a < args.length; a++) {
+                String token = args[a];
+                if (token == null || token.length() == 0) {
+                    continue;
+                }
+                int eq = token.indexOf('=');
+                if (eq <= 0 || eq == token.length() - 1) {
+                    emitError("INVALID_ARGS", "Optional arguments must use key=value syntax");
+                    return 2;
+                }
+                String key = token.substring(0, eq);
+                String val = token.substring(eq + 1);
+                if ("intervalMs".equals(key)) {
+                    intervalMs = clamp(Integer.parseInt(val), MIN_INTERVAL_MS, MAX_INTERVAL_MS);
+                } else if ("autoTrim".equals(key)) {
+                    autoTrim = parseBooleanStrict(val);
+                } else if ("autoCrop".equals(key)) {
+                    autoCrop = parseBooleanStrict(val);
+                } else if ("maxPerSheet".equals(key)) {
+                    maxPerSheet = clamp(Integer.parseInt(val), MIN_PER_SHEET, MAX_PER_SHEET);
+                } else {
+                    emitError("INVALID_ARGS", "Unknown option key");
+                    return 2;
+                }
+            }
         } catch (IllegalArgumentException badArg) {
-            emitError("INVALID_ARGS", "Failed to parse numeric argument");
+            emitError("INVALID_ARGS", "Failed to parse argument");
             return 2;
         }
 
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         FileMediaDataSource dataSource = null;
-        Bitmap sheet = null;
         Bitmap prevTile = null;
         try {
             try {
@@ -164,160 +230,256 @@ public final class DevGenSlice {
                 return 3;
             }
 
-            int gridCols = (int) Math.ceil(Math.sqrt(frameCount));
-            int gridRows = (int) Math.ceil((double) frameCount / (double) gridCols);
+            long windowStartMs = 0L;
+            long windowEndMs = durationMs;
+            boolean autoTrimApplied = false;
+            boolean autoCropApplied = false;
+            CropSpec effectiveCrop = cropSpec;
 
-            Canvas canvas = null;
+            if (durationMs > 0L && (autoTrim || (autoCrop && cropSpec == null))) {
+                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, autoTrim, autoCrop && cropSpec == null);
+                windowStartMs = analysis.windowStartMs;
+                windowEndMs = analysis.windowEndMs;
+                autoTrimApplied = analysis.autoTrimApplied;
+                if (analysis.autoCropApplied && analysis.autoCrop != null) {
+                    effectiveCrop = analysis.autoCrop;
+                    autoCropApplied = true;
+                }
+            }
+
+            long windowSpanMs = Math.max(0L, windowEndMs - windowStartMs);
+            int finalFrameCount = frameCount;
+            if (intervalMs > 0 && windowSpanMs > 0L) {
+                int derived = (int) Math.floor((double) windowSpanMs / (double) intervalMs) + 1;
+                finalFrameCount = clamp(derived, MIN_FRAME_COUNT, MAX_FRAME_COUNT);
+            }
+
+            long[] requestedTimestamps = new long[finalFrameCount];
+            for (int i = 0; i < finalFrameCount; i++) {
+                if (windowSpanMs == 0L || finalFrameCount <= 1) {
+                    requestedTimestamps[i] = windowStartMs;
+                } else {
+                    requestedTimestamps[i] = windowStartMs
+                            + Math.round(((double) windowSpanMs * (double) i) / (double) (finalFrameCount - 1));
+                }
+            }
+
+            int effectiveIntervalMs = finalFrameCount > 1
+                    ? (int) Math.round((double) windowSpanMs / (double) (finalFrameCount - 1))
+                    : 0;
+
+            int sheetCount = (finalFrameCount + maxPerSheet - 1) / maxPerSheet;
+            int firstGridCols = 0;
+            int firstGridRows = 0;
+            int firstSheetWidth = 0;
+            int firstSheetHeight = 0;
             int tileWidth = 0;
             int tileHeight = 0;
-            int sheetWidth = 0;
-            int sheetHeight = 0;
             int syncFallbackCount = 0;
             int duplicateFrameCount = 0;
 
             StringBuilder framesJson = new StringBuilder();
             framesJson.append('[');
+            StringBuilder sheetsJson = new StringBuilder();
+            sheetsJson.append('[');
 
-            for (int i = 0; i < frameCount; i++) {
-                long requestedMs = Math.round(((double) durationMs * (double) i) / (double) (frameCount - 1));
-                long requestedUs = requestedMs * 1000L;
+            for (int s = 0; s < sheetCount; s++) {
+                int sheetFrameStart = s * maxPerSheet;
+                int sheetFrameCount = Math.min(maxPerSheet, finalFrameCount - sheetFrameStart);
+                int gridCols = (int) Math.ceil(Math.sqrt(sheetFrameCount));
+                int gridRows = (int) Math.ceil((double) sheetFrameCount / (double) gridCols);
+                String sheetPath = resolveSheetPath(outputPngPath, s, sheetCount);
 
-                boolean usedSyncFallback = false;
-                Bitmap raw = retriever.getFrameAtTime(requestedUs, MediaMetadataRetriever.OPTION_CLOSEST);
-                if (raw == null) {
-                    raw = retriever.getFrameAtTime(requestedUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                    if (raw != null) {
-                        usedSyncFallback = true;
-                        syncFallbackCount++;
-                    }
-                }
-                if (raw == null) {
-                    emitError("FRAME_DECODE_FAILED", "No frame decoded at index " + i);
-                    return 4;
-                }
-
-                Bitmap cropped = null;
-                Bitmap tile = null;
+                Bitmap sheet = null;
+                Canvas canvas = null;
+                int sheetWidth = 0;
+                int sheetHeight = 0;
                 try {
-                    if (cropSpec != null) {
-                        int rw = raw.getWidth();
-                        int rh = raw.getHeight();
-                        int cx = clamp(cropSpec.x, 0, Math.max(0, rw - 1));
-                        int cy = clamp(cropSpec.y, 0, Math.max(0, rh - 1));
-                        int cw = clamp(cropSpec.w, 1, Math.max(1, rw - cx));
-                        int ch = clamp(cropSpec.h, 1, Math.max(1, rh - cy));
-                        if (cx == 0 && cy == 0 && cw == rw && ch == rh) {
-                            cropped = raw;
-                        } else {
-                            cropped = Bitmap.createBitmap(raw, cx, cy, cw, ch);
+                    for (int localIdx = 0; localIdx < sheetFrameCount; localIdx++) {
+                        int globalIdx = sheetFrameStart + localIdx;
+                        long requestedMs = requestedTimestamps[globalIdx];
+                        long requestedUs = requestedMs * 1000L;
+
+                        boolean usedSyncFallback = false;
+                        Bitmap raw = retriever.getFrameAtTime(requestedUs, MediaMetadataRetriever.OPTION_CLOSEST);
+                        if (raw == null) {
+                            raw = retriever.getFrameAtTime(requestedUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                            if (raw != null) {
+                                usedSyncFallback = true;
+                                syncFallbackCount++;
+                            }
                         }
-                    } else {
-                        cropped = raw;
+                        if (raw == null) {
+                            emitError("FRAME_DECODE_FAILED", "No frame decoded at index " + globalIdx);
+                            return 4;
+                        }
+
+                        Bitmap cropped = null;
+                        Bitmap tile = null;
+                        try {
+                            if (effectiveCrop != null) {
+                                int rw = raw.getWidth();
+                                int rh = raw.getHeight();
+                                int cx = clamp(effectiveCrop.x, 0, Math.max(0, rw - 1));
+                                int cy = clamp(effectiveCrop.y, 0, Math.max(0, rh - 1));
+                                int cw = clamp(effectiveCrop.w, 1, Math.max(1, rw - cx));
+                                int ch = clamp(effectiveCrop.h, 1, Math.max(1, rh - cy));
+                                if (cx == 0 && cy == 0 && cw == rw && ch == rh) {
+                                    cropped = raw;
+                                } else {
+                                    cropped = Bitmap.createBitmap(raw, cx, cy, cw, ch);
+                                }
+                            } else {
+                                cropped = raw;
+                            }
+
+                            int srcW = cropped.getWidth();
+                            int srcH = cropped.getHeight();
+                            if (globalIdx == 0) {
+                                double maxDim = (double) Math.max(srcW, srcH);
+                                double scale = maxDim > (double) tileMaxDim ? ((double) tileMaxDim / maxDim) : 1.0;
+                                tileWidth = Math.max(1, (int) Math.round((double) srcW * scale));
+                                tileHeight = Math.max(1, (int) Math.round((double) srcH * scale));
+                            }
+                            if (localIdx == 0) {
+                                sheetWidth = gridCols * tileWidth;
+                                sheetHeight = gridRows * tileHeight;
+                                sheet = Bitmap.createBitmap(sheetWidth, sheetHeight, Bitmap.Config.ARGB_8888);
+                                canvas = new Canvas(sheet);
+                                canvas.drawColor(Color.BLACK);
+                            }
+
+                            if (srcW == tileWidth && srcH == tileHeight) {
+                                tile = cropped;
+                            } else {
+                                tile = Bitmap.createScaledBitmap(cropped, tileWidth, tileHeight, true);
+                            }
+
+                            boolean isBlank = isTileBlankOrUniform(tile);
+                            boolean isDuplicate = (prevTile != null && tile.sameAs(prevTile));
+                            if (isDuplicate) {
+                                duplicateFrameCount++;
+                            }
+                            int row = localIdx / gridCols;
+                            int col = localIdx % gridCols;
+                            Rect srcRect = new Rect(0, 0, tileWidth, tileHeight);
+                            Rect dstRect = new Rect(
+                                    col * tileWidth,
+                                    row * tileHeight,
+                                    (col + 1) * tileWidth,
+                                    (row + 1) * tileHeight);
+                            canvas.drawBitmap(tile, srcRect, dstRect, null);
+
+                            if (prevTile != null) {
+                                prevTile.recycle();
+                            }
+                            prevTile = tile;
+
+                            if (globalIdx > 0) {
+                                framesJson.append(',');
+                            }
+                            framesJson.append("{\"index\":").append(globalIdx)
+                                    .append(",\"sheetIndex\":").append(s)
+                                    .append(",\"row\":").append(row)
+                                    .append(",\"col\":").append(col)
+                                    .append(",\"requestedMs\":").append(requestedMs)
+                                    .append(",\"isBlank\":").append(isBlank)
+                                    .append(",\"usedSyncFallback\":").append(usedSyncFallback)
+                                    .append(",\"isDuplicateOfPrevious\":").append(isDuplicate)
+                                    .append('}');
+                        } finally {
+                            if (tile != null && tile != prevTile && tile != cropped && tile != raw) {
+                                tile.recycle();
+                            }
+                            if (cropped != null && cropped != prevTile && cropped != raw) {
+                                cropped.recycle();
+                            }
+                            if (raw != prevTile) {
+                                raw.recycle();
+                            }
+                        }
                     }
 
-                    int srcW = cropped.getWidth();
-                    int srcH = cropped.getHeight();
-                    if (i == 0) {
-                        double maxDim = (double) Math.max(srcW, srcH);
-                        double scale = maxDim > (double) tileMaxDim ? ((double) tileMaxDim / maxDim) : 1.0;
-                        tileWidth = Math.max(1, (int) Math.round((double) srcW * scale));
-                        tileHeight = Math.max(1, (int) Math.round((double) srcH * scale));
-                        sheetWidth = gridCols * tileWidth;
-                        sheetHeight = gridRows * tileHeight;
-                        sheet = Bitmap.createBitmap(sheetWidth, sheetHeight, Bitmap.Config.ARGB_8888);
-                        canvas = new Canvas(sheet);
-                        canvas.drawColor(Color.BLACK);
+                    if (sheet == null) {
+                        emitError("SHEET_EMPTY", "No contact sheet bitmap was created");
+                        return 4;
                     }
 
-                    if (srcW == tileWidth && srcH == tileHeight) {
-                        tile = cropped;
-                    } else {
-                        tile = Bitmap.createScaledBitmap(cropped, tileWidth, tileHeight, true);
+                    FileOutputStream fos = null;
+                    try {
+                        fos = new FileOutputStream(sheetPath);
+                        if (!sheet.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                            emitError("PNG_ENCODE_FAILED", "Bitmap.compress returned false");
+                            return 5;
+                        }
+                        fos.flush();
+                    } catch (IOException ioErr) {
+                        emitError("OUTPUT_WRITE_FAILED", safeClassName(ioErr));
+                        return 5;
+                    } finally {
+                        if (fos != null) {
+                            try {
+                                fos.close();
+                            } catch (IOException ignored) {
+                                // Ignore close failure after write attempt.
+                            }
+                        }
                     }
 
-                    boolean isBlank = isTileBlankOrUniform(tile);
-                    boolean isDuplicate = (prevTile != null && tile.sameAs(prevTile));
-                    if (isDuplicate) {
-                        duplicateFrameCount++;
+                    if (s == 0) {
+                        firstGridCols = gridCols;
+                        firstGridRows = gridRows;
+                        firstSheetWidth = sheetWidth;
+                        firstSheetHeight = sheetHeight;
                     }
-                    int row = i / gridCols;
-                    int col = i % gridCols;
-                    Rect srcRect = new Rect(0, 0, tileWidth, tileHeight);
-                    Rect dstRect = new Rect(
-                            col * tileWidth,
-                            row * tileHeight,
-                            (col + 1) * tileWidth,
-                            (row + 1) * tileHeight);
-                    canvas.drawBitmap(tile, srcRect, dstRect, null);
 
-                    if (prevTile != null) {
-                        prevTile.recycle();
+                    if (s > 0) {
+                        sheetsJson.append(',');
                     }
-                    prevTile = tile;
-
-                    if (i > 0) {
-                        framesJson.append(',');
-                    }
-                    framesJson.append("{\"index\":").append(i)
-                            .append(",\"row\":").append(row)
-                            .append(",\"col\":").append(col)
-                            .append(",\"requestedMs\":").append(requestedMs)
-                            .append(",\"isBlank\":").append(isBlank)
-                            .append(",\"usedSyncFallback\":").append(usedSyncFallback)
-                            .append(",\"isDuplicateOfPrevious\":").append(isDuplicate)
+                    sheetsJson.append("{\"index\":").append(s)
+                            .append(",\"path\":\"").append(sanitizeJson(sheetPath)).append("\"")
+                            .append(",\"gridCols\":").append(gridCols)
+                            .append(",\"gridRows\":").append(gridRows)
+                            .append(",\"sheetWidth\":").append(sheetWidth)
+                            .append(",\"sheetHeight\":").append(sheetHeight)
+                            .append(",\"frameStart\":").append(sheetFrameStart)
+                            .append(",\"frameCount\":").append(sheetFrameCount)
                             .append('}');
                 } finally {
-                    if (tile != null && tile != prevTile && tile != cropped && tile != raw) {
-                        tile.recycle();
-                    }
-                    if (cropped != null && cropped != prevTile && cropped != raw) {
-                        cropped.recycle();
-                    }
-                    if (raw != prevTile) {
-                        raw.recycle();
+                    if (sheet != null) {
+                        sheet.recycle();
                     }
                 }
             }
             framesJson.append(']');
-
-            if (sheet == null) {
-                emitError("SHEET_EMPTY", "No contact sheet bitmap was created");
-                return 4;
-            }
-
-            FileOutputStream fos = null;
-            try {
-                fos = new FileOutputStream(outputPngPath);
-                if (!sheet.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
-                    emitError("PNG_ENCODE_FAILED", "Bitmap.compress returned false");
-                    return 5;
-                }
-                fos.flush();
-            } catch (IOException ioErr) {
-                emitError("OUTPUT_WRITE_FAILED", safeClassName(ioErr));
-                return 5;
-            } finally {
-                if (fos != null) {
-                    try {
-                        fos.close();
-                    } catch (IOException ignored) {
-                        // Ignore close failure after write attempt.
-                    }
-                }
-            }
+            sheetsJson.append(']');
 
             StringBuilder out = new StringBuilder();
             out.append("{\"status\":\"ok\"")
                     .append(",\"videoDurationMs\":").append(durationMs)
-                    .append(",\"frameCount\":").append(frameCount)
-                    .append(",\"gridCols\":").append(gridCols)
-                    .append(",\"gridRows\":").append(gridRows)
-                    .append(",\"sheetWidth\":").append(sheetWidth)
-                    .append(",\"sheetHeight\":").append(sheetHeight)
+                    .append(",\"frameCount\":").append(finalFrameCount)
+                    .append(",\"sheetCount\":").append(sheetCount)
+                    .append(",\"gridCols\":").append(firstGridCols)
+                    .append(",\"gridRows\":").append(firstGridRows)
+                    .append(",\"sheetWidth\":").append(firstSheetWidth)
+                    .append(",\"sheetHeight\":").append(firstSheetHeight)
                     .append(",\"tileWidth\":").append(tileWidth)
                     .append(",\"tileHeight\":").append(tileHeight)
-                    .append(",\"syncFallbackCount\":").append(syncFallbackCount)
+                    .append(",\"effectiveIntervalMs\":").append(effectiveIntervalMs)
+                    .append(",\"activeWindowStartMs\":").append(windowStartMs)
+                    .append(",\"activeWindowEndMs\":").append(windowEndMs)
+                    .append(",\"autoTrimApplied\":").append(autoTrimApplied)
+                    .append(",\"autoCropApplied\":").append(autoCropApplied);
+            if (effectiveCrop != null) {
+                out.append(",\"effectiveCrop\":{\"x\":").append(effectiveCrop.x)
+                        .append(",\"y\":").append(effectiveCrop.y)
+                        .append(",\"width\":").append(effectiveCrop.w)
+                        .append(",\"height\":").append(effectiveCrop.h)
+                        .append('}');
+            }
+            out.append(",\"syncFallbackCount\":").append(syncFallbackCount)
                     .append(",\"duplicateFrameCount\":").append(duplicateFrameCount)
+                    .append(",\"sheets\":").append(sheetsJson.toString())
                     .append(",\"frames\":").append(framesJson.toString())
                     .append('}');
             System.out.println(out.toString());
@@ -329,9 +491,6 @@ public final class DevGenSlice {
         } finally {
             if (prevTile != null) {
                 prevTile.recycle();
-            }
-            if (sheet != null) {
-                sheet.recycle();
             }
             try {
                 retriever.release();
@@ -346,6 +505,177 @@ public final class DevGenSlice {
                 }
             }
         }
+    }
+
+    private static MotionAnalysis analyzeMotion(
+            MediaMetadataRetriever retriever,
+            long durationMs,
+            boolean wantAutoTrim,
+            boolean wantAutoCrop) {
+        int probeCount = clamp((int) Math.ceil((double) durationMs / 65.0) + 1, PROBE_MIN_COUNT, PROBE_MAX_COUNT);
+        long[] probeMs = new long[probeCount];
+        for (int i = 0; i < probeCount; i++) {
+            probeMs[i] = Math.round(((double) durationMs * (double) i) / (double) (probeCount - 1));
+        }
+
+        int rawW = 0;
+        int rawH = 0;
+        int thumbW = 0;
+        int thumbH = 0;
+        int[] prevPixels = null;
+        int[] currPixels = null;
+
+        int firstActiveIdx = -1;
+        int lastActiveIdx = -1;
+        int unionMinX = Integer.MAX_VALUE;
+        int unionMinY = Integer.MAX_VALUE;
+        int unionMaxX = -1;
+        int unionMaxY = -1;
+
+        for (int i = 0; i < probeCount; i++) {
+            long us = probeMs[i] * 1000L;
+            Bitmap raw = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST);
+            if (raw == null) {
+                raw = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            }
+            if (raw == null) {
+                continue;
+            }
+            Bitmap thumb = null;
+            try {
+                if (rawW == 0) {
+                    rawW = raw.getWidth();
+                    rawH = raw.getHeight();
+                    double maxDim = (double) Math.max(rawW, rawH);
+                    double scale = maxDim > (double) PROBE_MAX_DIM ? ((double) PROBE_MAX_DIM / maxDim) : 1.0;
+                    thumbW = Math.max(1, (int) Math.round((double) rawW * scale));
+                    thumbH = Math.max(1, (int) Math.round((double) rawH * scale));
+                    prevPixels = new int[thumbW * thumbH];
+                    currPixels = new int[thumbW * thumbH];
+                }
+                if (raw.getWidth() == thumbW && raw.getHeight() == thumbH) {
+                    thumb = raw;
+                } else {
+                    thumb = Bitmap.createScaledBitmap(raw, thumbW, thumbH, false);
+                }
+                thumb.getPixels(currPixels, 0, thumbW, 0, 0, thumbW, thumbH);
+
+                if (i > 0) {
+                    int total = thumbW * thumbH;
+                    int changed = 0;
+                    int pairMinX = thumbW;
+                    int pairMinY = thumbH;
+                    int pairMaxX = -1;
+                    int pairMaxY = -1;
+
+                    for (int y = 0; y < thumbH; y++) {
+                        int rowOffset = y * thumbW;
+                        for (int x = 0; x < thumbW; x++) {
+                            int idx = rowOffset + x;
+                            int p0 = prevPixels[idx];
+                            int p1 = currPixels[idx];
+                            int dr = Math.abs(Color.red(p1) - Color.red(p0));
+                            int dg = Math.abs(Color.green(p1) - Color.green(p0));
+                            int db = Math.abs(Color.blue(p1) - Color.blue(p0));
+                            if (dr + dg + db > DIFF_CHANNEL_SUM_THRESHOLD) {
+                                changed++;
+                                if (wantAutoCrop) {
+                                    if (x < pairMinX) pairMinX = x;
+                                    if (y < pairMinY) pairMinY = y;
+                                    if (x > pairMaxX) pairMaxX = x;
+                                    if (y > pairMaxY) pairMaxY = y;
+                                }
+                            }
+                        }
+                    }
+
+                    double ratio = total > 0 ? ((double) changed / (double) total) : 0.0;
+                    if (ratio >= ACTIVE_DIFF_RATIO_THRESHOLD) {
+                        if (firstActiveIdx < 0) {
+                            firstActiveIdx = i;
+                        }
+                        lastActiveIdx = i;
+                        if (wantAutoCrop && pairMaxX >= pairMinX && pairMaxY >= pairMinY) {
+                            if (pairMinX < unionMinX) unionMinX = pairMinX;
+                            if (pairMinY < unionMinY) unionMinY = pairMinY;
+                            if (pairMaxX > unionMaxX) unionMaxX = pairMaxX;
+                            if (pairMaxY > unionMaxY) unionMaxY = pairMaxY;
+                        }
+                    }
+                }
+
+                int[] swap = prevPixels;
+                prevPixels = currPixels;
+                currPixels = swap;
+            } finally {
+                if (thumb != null && thumb != raw) {
+                    thumb.recycle();
+                }
+                raw.recycle();
+            }
+        }
+
+        if (firstActiveIdx < 0) {
+            return new MotionAnalysis(0L, durationMs, false, false, null);
+        }
+
+        long winStart = 0L;
+        long winEnd = durationMs;
+        boolean trimApplied = false;
+        if (wantAutoTrim) {
+            int startIdx = Math.max(0, firstActiveIdx - 1);
+            int endIdx = Math.min(probeCount - 1, lastActiveIdx + 1);
+            winStart = probeMs[startIdx];
+            winEnd = probeMs[endIdx];
+            if (winEnd <= winStart) {
+                winStart = 0L;
+                winEnd = durationMs;
+            } else {
+                trimApplied = (startIdx > 0 || endIdx < probeCount - 1);
+            }
+        }
+
+        CropSpec autoCropSpec = null;
+        boolean cropApplied = false;
+        if (wantAutoCrop && rawW > 0 && rawH > 0 && unionMaxX >= unionMinX && unionMaxY >= unionMinY) {
+            double sx = (double) rawW / (double) thumbW;
+            double sy = (double) rawH / (double) thumbH;
+            int pad = Math.max(AUTO_CROP_MIN_PAD_PX, Math.min(rawW, rawH) / 20);
+            int cx = clamp((int) Math.floor(unionMinX * sx) - pad, 0, Math.max(0, rawW - 1));
+            int cy = clamp((int) Math.floor(unionMinY * sy) - pad, 0, Math.max(0, rawH - 1));
+            int rx = clamp((int) Math.ceil((unionMaxX + 1) * sx) + pad, cx + 1, rawW);
+            int ry = clamp((int) Math.ceil((unionMaxY + 1) * sy) + pad, cy + 1, rawH);
+            int cw = Math.max(1, rx - cx);
+            int ch = Math.max(1, ry - cy);
+            double areaRatio = ((double) cw * (double) ch) / ((double) rawW * (double) rawH);
+            if (areaRatio < AUTO_CROP_MAX_AREA_RATIO) {
+                autoCropSpec = new CropSpec(cx, cy, cw, ch);
+                cropApplied = true;
+            }
+        }
+
+        return new MotionAnalysis(winStart, winEnd, trimApplied, cropApplied, autoCropSpec);
+    }
+
+    private static String resolveSheetPath(String outputPngPath, int sheetIndex, int sheetCount) {
+        if (sheetCount <= 1) {
+            return outputPngPath;
+        }
+        String prefix = outputPngPath;
+        if (outputPngPath.length() > 4 && outputPngPath.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) {
+            prefix = outputPngPath.substring(0, outputPngPath.length() - 4);
+        }
+        return prefix + "_" + sheetIndex + ".png";
+    }
+
+    private static boolean parseBooleanStrict(String raw) {
+        if ("true".equalsIgnoreCase(raw)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(raw)) {
+            return false;
+        }
+        throw new IllegalArgumentException("Boolean option must be true or false");
     }
 
     private static CropSpec parseCrop(String raw) {

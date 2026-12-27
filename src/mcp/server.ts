@@ -330,7 +330,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Use for visual frames of UI transitions/animations; skip for numeric-only pixel-diff % (use devgen_lite_extract_motion_physics). Defaults to a 3-frame temporal motion reel (mode "burst": screencap burst, frameCount 2-8, maxDimension 1024, dedup) for medium/large transitions. Use mode "high_fps" (60fps screenrecord + DevGenSlice single Contact Sheet PNG, optional crop) for fast animations/ripples/16ms glitches. Supports optional triggerAction (tap/swipe/key) and triggerDelayMs. Stage labels identify positions, not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a 3-frame temporal motion reel (burst default) or high_fps 60fps MP4 exact-frame PNG contact sheets (intervalMs 33-500, up to 24 frames, autoTrim, autoCrop, multi-sheet). burst: lossless screencap (~300-500ms apart, 2-8 frames, dedup). Optional triggerAction/triggerDelayMs. Stage labels are positional, not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -338,15 +338,27 @@ export class DevGenLiteMcpServer implements ServerContext {
                 mode: {
                   type: 'string',
                   enum: ['burst', 'high_fps'],
-                  description: '"burst" (default, screencap) or "high_fps" (60fps screenrecord + DevGenSlice Contact Sheet PNG).',
+                  description: '"burst" (default, screencap) or "high_fps" (60fps MP4 contact sheets).',
                 },
                 durationMs: {
                   type: 'number',
-                  description: 'burst: default 450 (100-5000). high_fps: default 1000 (clamped 1000-5000).',
+                  description: 'burst: default 450 (100-5000). high_fps: default 1000 (1000-5000).',
                 },
                 frameCount: {
                   type: 'number',
-                  description: 'burst: default 3 (2-8). high_fps: default 6 (2-12).',
+                  description: 'burst: default 3 (2-8). high_fps: default 6 (2-24).',
+                },
+                intervalMs: {
+                  type: 'number',
+                  description: 'high_fps target gap in ms (33-500); scales frame count up to 24.',
+                },
+                autoTrim: {
+                  type: 'boolean',
+                  description: 'high_fps trim static lead-in/lead-out (default: true).',
+                },
+                autoCrop: {
+                  type: 'boolean',
+                  description: 'high_fps crop to moving region when crop omitted (default: false).',
                 },
                 maxDimension: {
                   type: 'number',
@@ -355,7 +367,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 downscaleFactor: { type: 'number', description: 'Legacy burst divisor (1-8); overrides maxDimension.' },
                 tileMaxDim: {
                   type: 'number',
-                  description: 'high_fps tile max px (default: 360, 120-720).',
+                  description: 'high_fps tile max px (default: 480, 120-720).',
                 },
                 crop: {
                   type: 'object',

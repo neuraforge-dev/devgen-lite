@@ -240,14 +240,20 @@ export interface MotionReelOptions {
    * In 'high_fps' mode, defaults to 1000ms and clamps to 1000..5000ms (converted to --time-limit seconds).
    */
   durationMs?: number;
-  /** Number of frames to capture (default: 3 clamped 2..8 in 'burst'; default: 6 clamped 2..12 in 'high_fps') */
+  /** Number of frames to capture (default: 3 clamped 2..8 in 'burst'; default: 6 clamped 2..24 in 'high_fps') */
   frameCount?: number;
   /** Maximum width or height in px preserving aspect ratio for 'burst' mode (default: 1024, clamped to 1..4096) */
   maxDimension?: number;
   /** Optional integer downscale factor for backward compatibility in 'burst' mode (clamped to 1..8); overrides maxDimension when set */
   downscaleFactor?: number;
-  /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 360, clamped to 120..720) */
+  /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 480, clamped to 120..720) */
   tileMaxDim?: number;
+  /** Optional sampling interval in ms for 'high_fps' mode (clamped 33..500); dynamically scales frame count up to 24 */
+  intervalMs?: number;
+  /** Optional auto-trim of static lead-in/lead-out frames for 'high_fps' mode (default: true) */
+  autoTrim?: boolean;
+  /** Optional auto-crop to the moving region for 'high_fps' mode when no explicit crop is provided (default: false) */
+  autoCrop?: boolean;
   /** Optional crop region in physical screen pixels for 'high_fps' mode (scaled to recording dimensions before slicing) */
   crop?: MotionReelCrop;
   /** Optional synchronized input trigger fired after frame #0 (burst) or while screenrecord is active (high_fps) */
@@ -261,6 +267,8 @@ export interface MotionReelOptions {
 export interface ContactSheetFrameMetadata {
   /** Zero-based frame position index inside the contact sheet */
   index: number;
+  /** Zero-based sheet index when output splits across multiple PNGs */
+  sheetIndex?: number;
   /** Zero-based grid row index */
   row: number;
   /** Zero-based grid column index */
@@ -275,16 +283,9 @@ export interface ContactSheetFrameMetadata {
   isDuplicateOfPrevious: boolean;
 }
 
-export interface HighFpsMotionReelResult {
-  mode: 'high_fps';
-  /** Scaled recording resolution passed to screenrecord */
-  recordingSize: { width: number; height: number };
-  /** Video duration reported by MediaMetadataRetriever in ms */
-  videoDurationMs: number;
-  /** Number of tiles extracted into the contact sheet */
-  frameCount: number;
-  /** Always 1 for contact-sheet output */
-  emittedImageCount: 1;
+export interface ContactSheetMetadata {
+  /** Zero-based sheet index */
+  index: number;
   /** Contact sheet grid column count */
   gridCols: number;
   /** Contact sheet grid row count */
@@ -292,6 +293,45 @@ export interface HighFpsMotionReelResult {
   /** Contact sheet PNG width in pixels */
   sheetWidth: number;
   /** Contact sheet PNG height in pixels */
+  sheetHeight: number;
+  /** Global index of the first frame in this sheet */
+  frameStart: number;
+  /** Number of tiles in this sheet */
+  frameCount: number;
+  /** PNG payload size in bytes */
+  byteLength: number;
+  /** Base64-encoded PNG data for this sheet */
+  base64: string;
+}
+
+export interface HighFpsMotionReelResult {
+  mode: 'high_fps';
+  /** Scaled recording resolution passed to screenrecord */
+  recordingSize: { width: number; height: number };
+  /** Video duration reported by MediaMetadataRetriever in ms */
+  videoDurationMs: number;
+  /** Number of tiles extracted across all contact sheets */
+  frameCount: number;
+  /** Number of contact-sheet PNG images emitted */
+  emittedImageCount: number;
+  /** Average gap in ms between extracted frames */
+  effectiveIntervalMs?: number;
+  /** Active motion window start/end in ms after optional auto-trim */
+  activeWindowStartMs?: number;
+  activeWindowEndMs?: number;
+  /** Whether auto-trim shortened the sampled window */
+  autoTrimApplied?: boolean;
+  /** Whether auto-crop selected a moving-region bounding box */
+  autoCropApplied?: boolean;
+  /** Effective crop rectangle in recorded video pixel coordinates, when applied */
+  effectiveCrop?: MotionReelCrop;
+  /** First contact sheet grid column count (backward-compatible) */
+  gridCols: number;
+  /** First contact sheet grid row count (backward-compatible) */
+  gridRows: number;
+  /** First contact sheet PNG width in pixels (backward-compatible) */
+  sheetWidth: number;
+  /** First contact sheet PNG height in pixels (backward-compatible) */
   sheetHeight: number;
   /** Individual tile width in pixels */
   tileWidth: number;
@@ -301,12 +341,14 @@ export interface HighFpsMotionReelResult {
   syncFallbackCount: number;
   /** Count of tiles pixel-identical to their previous tile */
   duplicateFrameCount: number;
-  /** Contact sheet PNG payload size in bytes */
+  /** Total PNG payload size in bytes across all emitted sheets */
   byteLength: number;
   /** Total host wall-clock duration of the high_fps capture pipeline in ms */
   totalDurationMs: number;
-  /** Base64-encoded contact sheet PNG */
+  /** Base64-encoded first contact sheet PNG (backward-compatible) */
   base64: string;
+  /** All emitted contact sheets (1..3 sharp PNGs, max 9 tiles each) */
+  sheets?: ContactSheetMetadata[];
   /** Per-tile grid metadata returned by DevGenSlice */
   frames: ContactSheetFrameMetadata[];
   /** Factual notice when screenrecord reported 0ms video duration (typically static screen) */
