@@ -152,32 +152,6 @@ export interface TouchFeedbackResult {
   latencyMs: number;
 }
 
-export interface MotionKeyframe {
-  /** Zero-based burst position index */
-  index: number;
-  /** Positional stage label ('start' | 'mid' | 'settled' for 3 frames; 'frame_<n>' for other intermediate frames) */
-  stage: string;
-  /** Host epoch ms timestamp recorded before Base64 encoding */
-  timestampMs: number;
-  /** Frame offset relative to frame 0 timestampMs in ms (frame 0 = 0) */
-  offsetMs: number;
-  /** Delta from previous frame timestampMs in ms (frame 0 = 0) */
-  intervalMs: number;
-  /** Raw device screencap latency in ms */
-  latencyMs: number;
-  /** PNG payload size in bytes */
-  byteLength: number;
-  /** Downscaled Base64 image (empty string when isDuplicateOfPrevious is true) */
-  base64: string;
-  /** Frame dimensions */
-  width: number;
-  height: number;
-  /** Whether the frame is detected as completely blank/black (e.g. FLAG_SECURE window or display off) */
-  isBlank: boolean;
-  /** True when consecutive frame content matched the previous frame and the image block is omitted */
-  isDuplicateOfPrevious: boolean;
-}
-
 export type MotionTriggerAction =
   | { type: 'tap'; x: number; y: number }
   | { type: 'swipe'; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
@@ -186,44 +160,15 @@ export type MotionTriggerAction =
 export interface MotionTriggerResult {
   /** Validated trigger action that was dispatched */
   action: MotionTriggerAction;
-  /** Host ms offset from frame #0 timestamp (burst) or screenrecord spawn (high_fps) */
+  /** Host ms offset from screenrecord spawn */
   offsetMs: number;
   /** Execution duration of the trigger shell command in ms */
   latencyMs: number;
   /** Explicit provenance confirming timing is host-side ADB dispatch, not on-device video timestamps */
   timingSource: 'host_adb_dispatch';
   /** Reference origin that offsetMs is measured from */
-  offsetReference: 'frame_0_timestamp' | 'screenrecord_spawn';
+  offsetReference: 'screenrecord_spawn';
 }
-
-export interface MotionReelResult {
-  /** Capture path used (screencap burst fallback) */
-  mode?: 'burst';
-  /** True when the primary screenrecord pipeline failed and internal burst fallback ran */
-  fallbackUsed?: boolean;
-  /** Short factual reason for falling back to screencap burst */
-  fallbackReason?: string;
-  /** Number of burst frames captured (after clamping) */
-  frameCount: number;
-  /** Number of non-duplicate Base64 images emitted */
-  emittedImageCount: number;
-  /** Number of consecutive duplicate frames whose images were omitted */
-  duplicateFrameCount: number;
-  /** Total sequence duration in ms */
-  totalDurationMs: number;
-  /** Captured motion keyframes */
-  keyframes: MotionKeyframe[];
-  /** Average frame capture latency */
-  avgLatencyMs: number;
-  /** Measured effective FPS across keyframe timestamps (null when lastTs <= firstTs) */
-  effectiveFps: number | null;
-  /** Applied maxDimension cap in px (undefined when explicit downscaleFactor governs scaling) */
-  appliedMaxDimension?: number;
-  /** Synchronized trigger timing evidence when triggerAction was supplied */
-  triggerResult?: MotionTriggerResult;
-}
-
-export type MotionReelMode = 'burst' | 'high_fps';
 
 export interface MotionReelCrop {
   /** Crop top-left X coordinate in physical screen pixels */
@@ -239,38 +184,29 @@ export interface MotionReelCrop {
 export interface MotionReelOptions {
   /** Target device serial */
   serial?: string;
-  /** Capture mode: 'burst' (default, screencap sequence) or 'high_fps' (screenrecord + DevGenSlice contact sheet) */
-  mode?: MotionReelMode;
-  /**
-   * Intended pause target across the burst (default 450ms, accepted 100..5000ms).
-   * In 'high_fps' mode, defaults to 1000ms and clamps to 1000..5000ms (converted to --time-limit seconds).
-   */
+  /** Recording duration in ms (default 1000, clamped 1000..5000; converted to --time-limit seconds). */
   durationMs?: number;
-  /** Number of frames to capture (default: 3 clamped 2..8 in 'burst'; default: 6 clamped 2..24 in 'high_fps') */
+  /** Number of tiles to extract (default: 6, clamped 2..24; >9 allows multi-sheet) */
   frameCount?: number;
-  /** Maximum width or height in px preserving aspect ratio for 'burst' mode (default: 1024, clamped to 1..4096) */
-  maxDimension?: number;
-  /** Optional integer downscale factor for backward compatibility in 'burst' mode (clamped to 1..8); overrides maxDimension when set */
-  downscaleFactor?: number;
-  /** Maximum tile width or height in px for 'high_fps' contact sheet mode (default: 720, clamped to 120..1080) */
+  /** Maximum tile width or height in px (default: 720, clamped to 120..1080) */
   tileMaxDim?: number;
   /** Optional sampling interval in ms (clamped 16..500); capped to 1 sheet (<=9 tiles) unless frameCount > 9 */
   intervalMs?: number;
   /** Optional auto-trim of static lead-in/lead-out and settled tail frames (default: true) */
   autoTrim?: boolean;
-  /** Optional auto-crop to the moving region for 'high_fps' mode when no explicit crop is provided (default: false) */
+  /** Optional auto-crop to the moving region when no explicit crop is provided (default: false) */
   autoCrop?: boolean;
-  /** Optional crop region in physical screen pixels for 'high_fps' mode (scaled to recording dimensions before slicing) */
+  /** Optional crop region in physical screen pixels (scaled to recording dimensions and scopes probing) */
   crop?: MotionReelCrop;
-  /** Optional cached clip ID from a prior 'high_fps' capture to re-slice without re-recording */
+  /** Optional cached clip ID from a prior capture to re-slice without re-recording */
   clipId?: string;
-  /** Optional explicit window start in ms for 'high_fps' mode */
+  /** Optional explicit window start in ms */
   startMs?: number;
-  /** Optional explicit window end in ms for 'high_fps' mode */
+  /** Optional explicit window end in ms */
   endMs?: number;
-  /** Optional synchronized input trigger fired after frame #0 (burst) or while screenrecord is active (high_fps) */
+  /** Optional synchronized input trigger fired while screenrecord is active */
   triggerAction?: MotionTriggerAction;
-  /** Optional delay in ms before firing triggerAction (burst: default 0 clamped 0..1000; high_fps: default 300 clamped 100..1000) */
+  /** Optional delay in ms before firing triggerAction (default 300, clamped 100..1000) */
   triggerDelayMs?: number;
   /** Optional AbortSignal for cancelling the motion reel capture */
   signal?: AbortSignal;

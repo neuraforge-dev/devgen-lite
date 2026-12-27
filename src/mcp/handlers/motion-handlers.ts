@@ -2,27 +2,11 @@ import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
 import type { MotionTriggerAction } from '../../types/vision.js';
-import { isAbortError } from '../../device/runtime-constants.js';
-import { DexDeploymentError } from '../../touch/dex-deployer.js';
 import { formatTriggerActionSummary, validateClipId } from '../../vision/slice-helper.js';
 import { MOTION_SWIPE_DIRECTIONS } from '../../vision/motion-physics-engine.js';
 
 const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
 const ALLOWED_MOTION_SWIPE_DIRECTIONS = new Set<string>(MOTION_SWIPE_DIRECTIONS);
-const BURST_FALLBACK_ERROR_REGEX = /screenrecord failed|DevGenSlice execution failed|DevGenSlice error|Unable to determine physical display size|failed 8-byte PNG signature/i;
-
-function shouldFallbackToBurst(err: unknown, clipId?: string): boolean {
-  if (isAbortError(err) || clipId !== undefined) return false;
-  if (err instanceof DexDeploymentError) return true;
-  const message = err instanceof Error ? err.message : String(err);
-  return BURST_FALLBACK_ERROR_REGEX.test(message);
-}
-
-function summarizeFallbackReason(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
-  const singleLine = raw.replace(/\s+/g, ' ').trim();
-  return singleLine.length > 160 ? `${singleLine.slice(0, 157)}...` : singleLine;
-}
 
 function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
   if (raw === undefined) return undefined;
@@ -79,8 +63,6 @@ export async function handleMotionTool(
     case 'devgen_lite_capture_motion_reel': {
       const durationMs = args.durationMs !== undefined ? parseNumeric(args.durationMs, 'durationMs') : undefined;
       const frameCount = args.frameCount !== undefined ? parseNumeric(args.frameCount, 'frameCount') : undefined;
-      const maxDimension = args.maxDimension !== undefined ? parseNumeric(args.maxDimension, 'maxDimension') : undefined;
-      const downscaleFactor = args.downscaleFactor !== undefined ? parseNumeric(args.downscaleFactor, 'downscaleFactor') : undefined;
       const tileMaxDim = args.tileMaxDim !== undefined ? parseNumeric(args.tileMaxDim, 'tileMaxDim') : undefined;
       const intervalMs = args.intervalMs !== undefined ? parseNumeric(args.intervalMs, 'intervalMs') : undefined;
       const autoTrim = args.autoTrim !== undefined ? Boolean(args.autoTrim) : undefined;
@@ -125,232 +107,144 @@ export async function handleMotionTool(
         : undefined;
 
       let sheet;
-      let fallbackReason: string | undefined;
       try {
-        try {
-          sheet = await ctx.motionTracker.captureHighFpsMotionReel({
-            mode: 'high_fps',
-            durationMs,
-            frameCount,
-            tileMaxDim,
-            ...(intervalMs !== undefined ? { intervalMs } : {}),
-            ...(autoTrim !== undefined ? { autoTrim } : {}),
-            ...(autoCrop !== undefined ? { autoCrop } : {}),
-            crop,
-            ...(clipId !== undefined ? { clipId } : {}),
-            ...(startMs !== undefined ? { startMs } : {}),
-            ...(endMs !== undefined ? { endMs } : {}),
-            triggerAction,
-            triggerDelayMs,
-            serial,
-            ...(signal ? { signal } : {}),
-          });
-        } catch (err: unknown) {
-          if (!shouldFallbackToBurst(err, clipId)) {
-            throw err;
-          }
-          fallbackReason = summarizeFallbackReason(err);
-        }
-
-        if (sheet) {
-          const hasBlankTile = sheet.frames.some((f) => f.isBlank);
-          const zeroDurationNotice = sheet.zeroDurationNotice ?? (
-            sheet.videoDurationMs === 0
-              ? 'screenrecord reported 0ms video duration (typically seen when the screen stayed static during capture); all tiles may reflect the same frame at 0ms.'
-              : undefined
-          );
-          const sheetList = Array.isArray(sheet.sheets) && sheet.sheets.length > 0
-            ? sheet.sheets
-            : [
-                {
-                  index: 0,
-                  gridCols: sheet.gridCols,
-                  gridRows: sheet.gridRows,
-                  sheetWidth: sheet.sheetWidth,
-                  sheetHeight: sheet.sheetHeight,
-                  frameStart: 0,
-                  frameCount: sheet.frameCount,
-                  byteLength: sheet.byteLength,
-                  base64: sheet.base64,
-                },
-              ];
-          const payload = {
-            mode: sheet.mode,
-            ...(sheet.clipId !== undefined ? { clipId: sheet.clipId } : {}),
-            ...(sheet.reusedClip ? { reusedClip: true } : {}),
-            recordingSize: sheet.recordingSize,
-            videoDurationMs: sheet.videoDurationMs,
-            frameCount: sheet.frameCount,
-            emittedImageCount: sheet.emittedImageCount,
-            ...(sheet.effectiveIntervalMs !== undefined ? { effectiveIntervalMs: sheet.effectiveIntervalMs } : {}),
-            ...(sheet.activeWindowStartMs !== undefined ? { activeWindowStartMs: sheet.activeWindowStartMs } : {}),
-            ...(sheet.activeWindowEndMs !== undefined ? { activeWindowEndMs: sheet.activeWindowEndMs } : {}),
-            ...(sheet.autoTrimApplied !== undefined ? { autoTrimApplied: sheet.autoTrimApplied } : {}),
-            ...(sheet.autoCropApplied !== undefined ? { autoCropApplied: sheet.autoCropApplied } : {}),
-            ...(sheet.effectiveCrop ? { effectiveCrop: sheet.effectiveCrop } : {}),
-            gridCols: sheet.gridCols,
-            gridRows: sheet.gridRows,
-            sheetWidth: sheet.sheetWidth,
-            sheetHeight: sheet.sheetHeight,
-            tileWidth: sheet.tileWidth,
-            tileHeight: sheet.tileHeight,
-            syncFallbackCount: sheet.syncFallbackCount,
-            duplicateFrameCount: sheet.duplicateFrameCount,
-            ...(sheet.droppedDuplicateCount !== undefined ? { droppedDuplicateCount: sheet.droppedDuplicateCount } : {}),
-            byteLength: sheet.byteLength,
-            totalDurationMs: sheet.totalDurationMs,
-            sheets: sheetList.map((s) => ({
-              index: s.index,
-              gridCols: s.gridCols,
-              gridRows: s.gridRows,
-              sheetWidth: s.sheetWidth,
-              sheetHeight: s.sheetHeight,
-              frameStart: s.frameStart,
-              frameCount: s.frameCount,
-              byteLength: s.byteLength,
-            })),
-            frames: sheet.frames,
-            ...(zeroDurationNotice ? { zeroDurationNotice } : {}),
-            ...(sheet.triggerResult ? { triggerResult: sheet.triggerResult } : {}),
-          };
-
-          const syncFallbackNotice = sheet.syncFallbackCount > 0
-            ? `${sheet.syncFallbackCount} tile(s) fell back to OPTION_CLOSEST_SYNC; exact decoded frame timestamps may differ from requestedMs.`
-            : undefined;
-          const duplicateTileNotice = sheet.duplicateFrameCount > 0
-            ? `${sheet.duplicateFrameCount} tile(s) are pixel-identical to the previous tile.`
-            : undefined;
-          const sheetSummary = sheetList.length > 1
-            ? `${sheetList.length} sheets`
-            : `${sheet.gridCols}x${sheet.gridRows} grid`;
-          const gapSummary = sheet.effectiveIntervalMs !== undefined ? `, ~${sheet.effectiveIntervalMs}ms gap` : '';
-          const trimSummary = sheet.autoTrimApplied
-            ? ` | trimmed ${sheet.activeWindowStartMs}..${sheet.activeWindowEndMs}ms`
-            : '';
-          const droppedSummary = sheet.droppedDuplicateCount !== undefined && sheet.droppedDuplicateCount > 0
-            ? ` | dropped ${sheet.droppedDuplicateCount} settled candidate(s)`
-            : '';
-          const cropSummary = sheet.autoCropApplied && sheet.effectiveCrop
-            ? ` | autoCrop ${sheet.effectiveCrop.width}x${sheet.effectiveCrop.height}@(${sheet.effectiveCrop.x},${sheet.effectiveCrop.y})`
-            : '';
-          const clipSummary = sheet.clipId
-            ? ` | ${sheet.reusedClip ? 'reused ' : ''}clipId=${sheet.clipId}`
-            : '';
-
-          const lines: string[] = [
-            `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${trimSummary}${droppedSummary}${cropSummary}${clipSummary})`,
-            ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
-            ...(syncFallbackNotice ? [`ℹ️ ${syncFallbackNotice}`] : []),
-            ...(duplicateTileNotice ? [`ℹ️ ${duplicateTileNotice}`] : []),
-            ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
-            ...sheet.frames.map((f) => {
-              const sheetTag = sheetList.length > 1 && f.sheetIndex !== undefined ? `s${f.sheetIndex}:` : '';
-              return `  • #${f.index} [${sheetTag}r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}`;
-            }),
-          ];
-          if (hasBlankTile) {
-            lines.push(BLANK_FRAME_NOTICE);
-          }
-
-          const content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }> = [
-            {
-              type: 'text',
-              text: lines.join('\n'),
-            },
-            ...sheetList.map((s) => ({
-              type: 'image' as const,
-              data: s.base64,
-              mimeType: 'image/png',
-            })),
-          ];
-
-          return {
-            structuredContent: payload,
-            content,
-          };
-        }
-
-        const reel = await ctx.motionTracker.captureMotionReel({
+        sheet = await ctx.motionTracker.captureHighFpsMotionReel({
           durationMs,
           frameCount,
-          maxDimension,
-          downscaleFactor,
+          tileMaxDim,
+          ...(intervalMs !== undefined ? { intervalMs } : {}),
+          ...(autoTrim !== undefined ? { autoTrim } : {}),
+          ...(autoCrop !== undefined ? { autoCrop } : {}),
+          crop,
+          ...(clipId !== undefined ? { clipId } : {}),
+          ...(startMs !== undefined ? { startMs } : {}),
+          ...(endMs !== undefined ? { endMs } : {}),
           triggerAction,
           triggerDelayMs,
           serial,
           ...(signal ? { signal } : {}),
         });
-
-        const hasBlankFrame = reel.keyframes.some((k) => k.isBlank);
-        const payload = {
-          mode: 'burst' as const,
-          fallbackUsed: true,
-          ...(fallbackReason ? { fallbackReason } : {}),
-          frameCount: reel.frameCount,
-          keyframeCount: reel.keyframes.length,
-          emittedImageCount: reel.emittedImageCount,
-          duplicateFrameCount: reel.duplicateFrameCount,
-          totalDurationMs: reel.totalDurationMs,
-          avgLatencyMs: reel.avgLatencyMs,
-          effectiveFps: reel.effectiveFps,
-          appliedMaxDimension: reel.appliedMaxDimension,
-          ...(reel.triggerResult ? { triggerResult: reel.triggerResult } : {}),
-          keyframes: reel.keyframes.map((k) => ({
-            index: k.index,
-            stage: k.stage,
-            timestampMs: k.timestampMs,
-            offsetMs: k.offsetMs,
-            intervalMs: k.intervalMs,
-            latencyMs: k.latencyMs,
-            byteLength: k.byteLength,
-            width: k.width,
-            height: k.height,
-            isBlank: k.isBlank,
-            isDuplicateOfPrevious: k.isDuplicateOfPrevious,
-          })),
-        };
-
-        const effectiveFpsText = reel.effectiveFps !== null
-          ? `${reel.effectiveFps} effective fps`
-          : 'effective fps: not measured (timestamps did not advance)';
-        const lines: string[] = [
-          `🎞️ **Motion Reel (burst fallback):** ${reel.keyframes.length} keyframe(s) (${reel.emittedImageCount} image(s) emitted, ${reel.duplicateFrameCount} duplicate(s) omitted | ${reel.totalDurationMs}ms total, ${reel.avgLatencyMs}ms avg latency, ${effectiveFpsText})`,
-          ...(fallbackReason ? [`ℹ️ Fell back to screencap burst: ${fallbackReason}`] : []),
-          ...(reel.triggerResult ? [formatTriggerActionSummary(reel.triggerResult)] : []),
-          ...reel.keyframes.map((k) =>
-            `  • #${k.index} [${k.stage}] +${k.offsetMs}ms (Δ${k.intervalMs}ms) | ${k.width}x${k.height} px | ${k.byteLength}B | ${k.latencyMs}ms${k.isDuplicateOfPrevious ? ' | DUPLICATE (image omitted)' : ''}${k.isBlank ? ' | BLANK' : ''}`
-          ),
-        ];
-        if (hasBlankFrame) {
-          lines.push(BLANK_FRAME_NOTICE);
-        }
-
-        const content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }> = [
-          {
-            type: 'text',
-            text: lines.join('\n'),
-          },
-        ];
-
-        for (const kf of reel.keyframes) {
-          if (!kf.isDuplicateOfPrevious) {
-            content.push({
-              type: 'image',
-              data: kf.base64,
-              mimeType: 'image/png',
-            });
-          }
-        }
-
-        return {
-          structuredContent: payload,
-          content,
-        };
       } finally {
         if (targetSerialForInvalidation) {
           ctx.invalidateSettledFreshness?.(targetSerialForInvalidation);
         }
       }
+
+      const hasBlankTile = sheet.frames.some((f) => f.isBlank);
+      const zeroDurationNotice = sheet.zeroDurationNotice ?? (
+        sheet.videoDurationMs === 0
+          ? 'screenrecord reported 0ms video duration (typically seen when the screen stayed static during capture); all tiles may reflect the same frame at 0ms.'
+          : undefined
+      );
+      const sheetList = Array.isArray(sheet.sheets) && sheet.sheets.length > 0
+        ? sheet.sheets
+        : [
+            {
+              index: 0,
+              gridCols: sheet.gridCols,
+              gridRows: sheet.gridRows,
+              sheetWidth: sheet.sheetWidth,
+              sheetHeight: sheet.sheetHeight,
+              frameStart: 0,
+              frameCount: sheet.frameCount,
+              byteLength: sheet.byteLength,
+              base64: sheet.base64,
+            },
+          ];
+      const payload = {
+        mode: sheet.mode,
+        ...(sheet.clipId !== undefined ? { clipId: sheet.clipId } : {}),
+        ...(sheet.reusedClip ? { reusedClip: true } : {}),
+        recordingSize: sheet.recordingSize,
+        videoDurationMs: sheet.videoDurationMs,
+        frameCount: sheet.frameCount,
+        emittedImageCount: sheet.emittedImageCount,
+        ...(sheet.effectiveIntervalMs !== undefined ? { effectiveIntervalMs: sheet.effectiveIntervalMs } : {}),
+        ...(sheet.activeWindowStartMs !== undefined ? { activeWindowStartMs: sheet.activeWindowStartMs } : {}),
+        ...(sheet.activeWindowEndMs !== undefined ? { activeWindowEndMs: sheet.activeWindowEndMs } : {}),
+        ...(sheet.autoTrimApplied !== undefined ? { autoTrimApplied: sheet.autoTrimApplied } : {}),
+        ...(sheet.autoCropApplied !== undefined ? { autoCropApplied: sheet.autoCropApplied } : {}),
+        ...(sheet.effectiveCrop ? { effectiveCrop: sheet.effectiveCrop } : {}),
+        gridCols: sheet.gridCols,
+        gridRows: sheet.gridRows,
+        sheetWidth: sheet.sheetWidth,
+        sheetHeight: sheet.sheetHeight,
+        tileWidth: sheet.tileWidth,
+        tileHeight: sheet.tileHeight,
+        syncFallbackCount: sheet.syncFallbackCount,
+        duplicateFrameCount: sheet.duplicateFrameCount,
+        ...(sheet.droppedDuplicateCount !== undefined ? { droppedDuplicateCount: sheet.droppedDuplicateCount } : {}),
+        byteLength: sheet.byteLength,
+        totalDurationMs: sheet.totalDurationMs,
+        sheets: sheetList.map((s) => ({
+          index: s.index,
+          gridCols: s.gridCols,
+          gridRows: s.gridRows,
+          sheetWidth: s.sheetWidth,
+          sheetHeight: s.sheetHeight,
+          frameStart: s.frameStart,
+          frameCount: s.frameCount,
+          byteLength: s.byteLength,
+        })),
+        frames: sheet.frames,
+        ...(zeroDurationNotice ? { zeroDurationNotice } : {}),
+        ...(sheet.triggerResult ? { triggerResult: sheet.triggerResult } : {}),
+      };
+
+      const syncFallbackNotice = sheet.syncFallbackCount > 0
+        ? `${sheet.syncFallbackCount} tile(s) fell back to OPTION_CLOSEST_SYNC; exact decoded frame timestamps may differ from requestedMs.`
+        : undefined;
+      const duplicateTileNotice = sheet.duplicateFrameCount > 0
+        ? `${sheet.duplicateFrameCount} tile(s) are pixel-identical to the previous tile.`
+        : undefined;
+      const sheetSummary = sheetList.length > 1
+        ? `${sheetList.length} sheets`
+        : `${sheet.gridCols}x${sheet.gridRows} grid`;
+      const gapSummary = sheet.effectiveIntervalMs !== undefined ? `, ~${sheet.effectiveIntervalMs}ms gap` : '';
+      const trimSummary = sheet.autoTrimApplied
+        ? ` | trimmed ${sheet.activeWindowStartMs}..${sheet.activeWindowEndMs}ms`
+        : '';
+      const droppedSummary = sheet.droppedDuplicateCount !== undefined && sheet.droppedDuplicateCount > 0
+        ? ` | dropped ${sheet.droppedDuplicateCount} settled candidate(s)`
+        : '';
+      const cropSummary = sheet.autoCropApplied && sheet.effectiveCrop
+        ? ` | autoCrop ${sheet.effectiveCrop.width}x${sheet.effectiveCrop.height}@(${sheet.effectiveCrop.x},${sheet.effectiveCrop.y})`
+        : '';
+      const clipSummary = sheet.clipId
+        ? ` | ${sheet.reusedClip ? 'reused ' : ''}clipId=${sheet.clipId}`
+        : '';
+
+      const lines: string[] = [
+        `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${trimSummary}${droppedSummary}${cropSummary}${clipSummary})`,
+        ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
+        ...(syncFallbackNotice ? [`ℹ️ ${syncFallbackNotice}`] : []),
+        ...(duplicateTileNotice ? [`ℹ️ ${duplicateTileNotice}`] : []),
+        ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
+        ...sheet.frames.map((f) => {
+          const sheetTag = sheetList.length > 1 && f.sheetIndex !== undefined ? `s${f.sheetIndex}:` : '';
+          return `  • #${f.index} [${sheetTag}r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}`;
+        }),
+      ];
+      if (hasBlankTile) {
+        lines.push(BLANK_FRAME_NOTICE);
+      }
+
+      const content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }> = [
+        {
+          type: 'text',
+          text: lines.join('\n'),
+        },
+        ...sheetList.map((s) => ({
+          type: 'image' as const,
+          data: s.base64,
+          mimeType: 'image/png',
+        })),
+      ];
+
+      return {
+        structuredContent: payload,
+        content,
+      };
     }
 
     case 'devgen_extract_motion_physics':

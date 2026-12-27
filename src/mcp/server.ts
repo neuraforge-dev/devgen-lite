@@ -90,7 +90,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'durationMs', 'frameCount', 'intervalMs', 'autoTrim', 'autoCrop', 'maxDimension', 'downscaleFactor', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
+    'durationMs', 'frameCount', 'intervalMs', 'autoTrim', 'autoCrop', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -330,7 +330,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a temporal motion reel as an adaptive 60fps MP4 PNG contact sheet (1 sheet, <=9 tiles by default unless frameCount > 9; autoTrim, autoCrop, clipId re-slice, optional triggerAction). Falls back to screencap burst on encoder failure. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a temporal motion reel as an adaptive 60fps MP4 PNG contact sheet (1 sheet, <=9 tiles by default unless frameCount > 9; autoTrim, autoCrop, clipId re-slice, optional triggerAction). Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -355,11 +355,6 @@ export class DevGenLiteMcpServer implements ServerContext {
                   type: 'boolean',
                   description: 'Crop to moving region when crop omitted (default: false).',
                 },
-                maxDimension: {
-                  type: 'number',
-                  description: 'Fallback burst max px (default: 1024, 1-4096).',
-                },
-                downscaleFactor: { type: 'number', description: 'Fallback burst divisor (1-8).' },
                 tileMaxDim: {
                   type: 'number',
                   description: 'Tile max px (default: 720, 120-1080).',

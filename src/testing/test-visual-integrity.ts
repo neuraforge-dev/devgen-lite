@@ -1147,238 +1147,6 @@ function coloredFrameBuffer(width: number, height: number, r: number, g: number,
   return PNG.sync.write(png);
 }
 
-test('capture_motion_reel supports configurable frameCount, clamping, and stage labels', async () => {
-  const frameA = coloredFrameBuffer(100, 100, 200, 100, 50);
-  const frameB = coloredFrameBuffer(100, 100, 50, 150, 220);
-  const makeCtx = () => {
-    let idx = 0;
-    const bridge = {
-      resolveActiveSerial: async () => 'reel-count-fixture',
-      captureRawFrame: async () => ({
-        buffer: idx++ % 2 === 0 ? frameA : frameB,
-        latencyMs: 5,
-      }),
-    } as unknown as AdbBridge;
-    const capture = new ScreenCaptureService(bridge);
-    const tracker = new MotionTracker(bridge, capture);
-    tracker.captureHighFpsMotionReel = async () => {
-      throw new Error('screenrecord failed on device (test burst fallback)');
-    };
-    return { bridge, motionTracker: tracker } as unknown as ServerContext;
-  };
-
-  // Default frameCount = 3 -> ['start', 'mid', 'settled']
-  const def = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { durationMs: 100 });
-  assert.ok(def);
-  const scDef = def.structuredContent as Record<string, unknown>;
-  assert.equal(scDef.frameCount, 3);
-  assert.equal(scDef.appliedMaxDimension, 1024);
-  assert.deepEqual(
-    (scDef.keyframes as Array<{ stage: string }>).map(k => k.stage),
-    ['start', 'mid', 'settled']
-  );
-
-  // frameCount = 2 -> ['start', 'settled']
-  const two = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 100 });
-  assert.ok(two);
-  const scTwo = two.structuredContent as Record<string, unknown>;
-  assert.equal(scTwo.frameCount, 2);
-  assert.deepEqual(
-    (scTwo.keyframes as Array<{ stage: string }>).map(k => k.stage),
-    ['start', 'settled']
-  );
-
-  // frameCount = 5 -> ['start', 'frame_1', 'frame_2', 'frame_3', 'settled']
-  const five = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 5, durationMs: 100 });
-  assert.ok(five);
-  const scFive = five.structuredContent as Record<string, unknown>;
-  assert.equal(scFive.frameCount, 5);
-  assert.deepEqual(
-    (scFive.keyframes as Array<{ stage: string }>).map(k => k.stage),
-    ['start', 'frame_1', 'frame_2', 'frame_3', 'settled']
-  );
-
-  // Clamping: > 8 -> 8, < 2 -> 2
-  const over = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 15, durationMs: 100 });
-  assert.equal((over?.structuredContent as Record<string, unknown>).frameCount, 8);
-  const under = await handleMotionTool(makeCtx(), 'devgen_lite_capture_motion_reel', { frameCount: 1, durationMs: 100 });
-  assert.equal((under?.structuredContent as Record<string, unknown>).frameCount, 2);
-});
-
-test('capture_motion_reel performs single-pass PNG decode, applies default maxDimension 1024, dedups consecutive frames, and reports factual metadata', async () => {
-  const bigA = coloredFrameBuffer(1200, 600, 240, 240, 240);
-  const bigBlack = blackFrameBuffer(1200, 600);
-  const sequence = [
-    { buffer: bigA, latencyMs: 10 },
-    { buffer: bigA, latencyMs: 18 },       // Duplicate of frame 0 (should short-circuit pre-decode)
-    { buffer: bigBlack, latencyMs: 25 },   // Distinct blank frame
-    { buffer: bigBlack, latencyMs: 31 },   // Duplicate blank frame (should short-circuit pre-decode & preserve isBlank)
-  ];
-  let callIdx = 0;
-  const seenCaptureOpts: Array<{ scale?: number; maxDimension?: number; checkBlank?: boolean; rawHashMatch?: string; skipBase64?: boolean }> = [];
-  const bridge = {
-    resolveActiveSerial: async () => 'reel-singlepass-fixture',
-    captureRawFrame: async () => sequence[callIdx++],
-  } as unknown as AdbBridge;
-  const realCapture = new ScreenCaptureService(bridge);
-  const wrappedCapture = {
-    captureFrame: async (opts: { serial?: string; scale?: number; maxDimension?: number; checkBlank?: boolean; rawHashMatch?: string; skipBase64?: boolean }) => {
-      seenCaptureOpts.push({
-        scale: opts.scale,
-        maxDimension: opts.maxDimension,
-        checkBlank: opts.checkBlank,
-        rawHashMatch: opts.rawHashMatch,
-        skipBase64: opts.skipBase64,
-      });
-      return realCapture.captureFrame(opts);
-    },
-  } as unknown as ScreenCaptureService;
-  const tracker = new MotionTracker(bridge, wrappedCapture);
-  tracker.captureHighFpsMotionReel = async () => {
-    throw new Error('screenrecord failed on device (test burst fallback)');
-  };
-  const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
-
-  const origRead = PNG.sync.read;
-  let readCalls = 0;
-  PNG.sync.read = ((...args: Parameters<typeof PNG.sync.read>) => {
-    readCalls++;
-    return origRead(...args);
-  }) as typeof PNG.sync.read;
-
-  try {
-    const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-      frameCount: 4,
-      durationMs: 450,
-    });
-    assert.ok(res);
-
-    // Only 2 unique frames (frame 0 and frame 2) should ever invoke PNG.sync.read — strictly 1 decode each!
-    assert.equal(readCalls, 2, `Expected exactly 2 single-pass PNG decodes across 2 unique + 2 duplicate frames, got ${readCalls}`);
-
-    // Verify options passed directly to captureFrame
-    for (let i = 0; i < 4; i++) {
-      assert.equal(seenCaptureOpts[i].checkBlank, true);
-      assert.equal(seenCaptureOpts[i].skipBase64, true);
-      assert.equal(seenCaptureOpts[i].maxDimension, 1024);
-      assert.equal(seenCaptureOpts[i].scale, undefined);
-    }
-    assert.equal(seenCaptureOpts[0].rawHashMatch, undefined);
-    assert.equal(typeof seenCaptureOpts[1].rawHashMatch, 'string');
-    assert.equal(typeof seenCaptureOpts[2].rawHashMatch, 'string');
-    assert.equal(typeof seenCaptureOpts[3].rawHashMatch, 'string');
-
-    const sc = res.structuredContent as Record<string, unknown>;
-    assert.equal(sc.frameCount, 4);
-    assert.equal(sc.keyframeCount, 4);
-    assert.equal(sc.emittedImageCount, 2);
-    assert.equal(sc.duplicateFrameCount, 2);
-    assert.equal(sc.appliedMaxDimension, 1024);
-    assert.equal(sc.avgLatencyMs, Math.round((10 + 18 + 25 + 31) / 4));
-    assert.equal(typeof sc.effectiveFps, 'number');
-    assert.ok((sc.effectiveFps as number) > 0);
-
-    // Only non-duplicate frames emit image blocks
-    const images = res.content.filter(item => item.type === 'image');
-    assert.equal(images.length, 2);
-
-    const kfs = sc.keyframes as Array<Record<string, unknown>>;
-    assert.equal(kfs.length, 4);
-    assert.equal(kfs[0].index, 0);
-    assert.equal(kfs[0].offsetMs, 0);
-    assert.equal(kfs[0].intervalMs, 0);
-    assert.equal(kfs[0].width, 1024);
-    assert.equal(kfs[0].height, 512);
-    assert.equal(kfs[0].isBlank, false);
-    assert.equal(kfs[0].isDuplicateOfPrevious, false);
-    assert.equal(kfs[0].latencyMs, 10);
-    assert.ok((kfs[0].byteLength as number) > 0);
-
-    // Frame 1: duplicate of frame 0 with fresh latencyMs & timestampMs
-    assert.equal(kfs[1].isDuplicateOfPrevious, true);
-    assert.equal(kfs[1].isBlank, false);
-    assert.equal(kfs[1].latencyMs, 18);
-    assert.equal(kfs[1].byteLength, kfs[0].byteLength);
-    assert.ok((kfs[1].timestampMs as number) > (kfs[0].timestampMs as number));
-    assert.equal(kfs[1].intervalMs, (kfs[1].timestampMs as number) - (kfs[0].timestampMs as number));
-
-    // Frame 2: blank frame
-    assert.equal(kfs[2].isDuplicateOfPrevious, false);
-    assert.equal(kfs[2].isBlank, true);
-    assert.equal(kfs[2].latencyMs, 25);
-    assert.equal(kfs[2].width, 1024);
-    assert.equal(kfs[2].height, 512);
-
-    // Frame 3: duplicate blank frame preserves isBlank: true
-    assert.equal(kfs[3].isDuplicateOfPrevious, true);
-    assert.equal(kfs[3].isBlank, true);
-    assert.equal(kfs[3].latencyMs, 31);
-    assert.equal(kfs[3].byteLength, kfs[2].byteLength);
-
-    const text = res.content.map(item => item.text ?? '').join('\n');
-    assert.match(text, /2 image\(s\) emitted, 2 duplicate\(s\) omitted/);
-    assert.match(text, /DUPLICATE \(image omitted\)/);
-    assert.match(text, /Blank\/black frame detected.*FLAG_SECURE/);
-    assert.match(text, /effective fps/);
-  } finally {
-    PNG.sync.read = origRead;
-  }
-});
-
-test('capture_motion_reel reports effectiveFps null when timestamps match and keeps downscaleFactor compatibility', async () => {
-  const fixedTs = 1700000000000;
-  const buf = coloredFrameBuffer(100, 100, 120, 120, 120);
-  const seenOpts: Array<{ scale?: number; maxDimension?: number }> = [];
-  const bridge = { resolveActiveSerial: async () => 'reel-compat-fixture' } as unknown as AdbBridge;
-  const capture = {
-    captureFrame: async (opts: { scale?: number; maxDimension?: number }) => {
-      seenOpts.push({ scale: opts.scale, maxDimension: opts.maxDimension });
-      return {
-        buffer: buf,
-        base64: '',
-        rawHash: 'abcd1234abcd1234',
-        shortCircuited: false,
-        width: 50,
-        height: 50,
-        scale: 0.5,
-        orientation: 'portrait' as const,
-        aspectRatio: 1,
-        byteLength: buf.length,
-        latencyMs: 9,
-        timestamp: fixedTs,
-        isBlank: false,
-      };
-    },
-  } as unknown as ScreenCaptureService;
-  const result = await new MotionTracker(bridge, capture).captureMotionReel({
-    frameCount: 2,
-    durationMs: 100,
-    downscaleFactor: 2,
-  });
-  assert.equal(result.effectiveFps, null);
-  assert.equal(result.appliedMaxDimension, undefined);
-  assert.equal(seenOpts[0].scale, 0.5);
-  assert.equal(seenOpts[0].maxDimension, undefined);
-  assert.equal(result.keyframes[1].isDuplicateOfPrevious, true);
-  assert.equal(result.emittedImageCount, 1);
-  assert.equal(result.duplicateFrameCount, 1);
-
-  const fallbackTracker = new MotionTracker(bridge, capture);
-  fallbackTracker.captureHighFpsMotionReel = async () => {
-    throw new Error('screenrecord failed on device (test burst fallback)');
-  };
-  const handlerRes = await handleMotionTool(
-    { bridge, motionTracker: fallbackTracker } as unknown as ServerContext,
-    'devgen_lite_capture_motion_reel',
-    { frameCount: 2, durationMs: 100, downscaleFactor: 2 }
-  );
-  assert.equal((handlerRes?.structuredContent as Record<string, unknown>).effectiveFps, null);
-  assert.match(
-    handlerRes?.content.map(item => item.text ?? '').join('\n') ?? '',
-    /effective fps: not measured \(timestamps did not advance\)/
-  );
-});
-
 test('computeRecordingSize and scaleCropToRecordingSize align safely to multiples of 16', () => {
   assert.deepEqual(computeRecordingSize(1800, 2880), { width: 1792, height: 2880 });
   assert.deepEqual(computeRecordingSize(2880, 1800), { width: 2880, height: 1792 });
@@ -1674,57 +1442,24 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
   assert.match(sliceCmd, /intervalMs=16$/);
 });
 
-test('capture_motion_reel routes directly to adaptive high_fps pipeline and silently falls back to burst on encoder failure', async () => {
-  const buf = coloredFrameBuffer(100, 100, 100, 180, 90);
-  let burstCalls = 0;
-  let highFpsCalls = 0;
-  const bridge = { resolveActiveSerial: async () => 'burst-fallback-fixture' } as unknown as AdbBridge;
+test('capture_motion_reel propagates screenrecord and DevGenSlice errors directly without fallback', async () => {
+  const bridge = { resolveActiveSerial: async () => 'direct-err-fixture' } as unknown as AdbBridge;
   const capture = {
-    captureFrame: async () => {
-      burstCalls++;
-      return {
-        buffer: buf, base64: '', rawHash: `h${burstCalls}`, shortCircuited: false,
-        width: 100, height: 100, scale: 1, orientation: 'portrait' as const,
-        aspectRatio: 1, byteLength: buf.length, latencyMs: 5, timestamp: Date.now() + burstCalls * 10, isBlank: false,
-      };
-    },
+    captureFrame: async () => { throw new Error('screencap burst must never run'); },
   } as unknown as ScreenCaptureService;
   const tracker = new MotionTracker(bridge, capture);
-  tracker.captureHighFpsMotionReel = async () => {
-    highFpsCalls++;
-    throw new Error('screenrecord failed on device (1072x2400, 1s): encoder unavailable');
-  };
   const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
 
-  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 1000 });
-  assert.ok(res);
-  assert.equal(highFpsCalls, 1);
-  assert.equal(burstCalls, 3);
-  const sc = res.structuredContent as Record<string, unknown>;
-  assert.equal(sc.mode, 'burst');
-  assert.equal(sc.fallbackUsed, true);
-  assert.match(String(sc.fallbackReason), /screenrecord failed/);
-  assert.equal(sc.frameCount, 3);
-  const text = res.content.find((item) => item.type === 'text')?.text ?? '';
-  assert.match(text, /burst fallback/);
-  assert.match(text, /Fell back to screencap burst/);
-
-  // Must NOT fall back on AbortError
-  const abortErr = Object.assign(new Error('Aborted'), { name: 'AbortError' });
-  tracker.captureHighFpsMotionReel = async () => { throw abortErr; };
-  await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 1000 }),
-    (err: unknown) => err instanceof Error && err.name === 'AbortError'
-  );
-  // Must NOT fall back when clipId is explicitly supplied
-  tracker.captureHighFpsMotionReel = async () => {
-    throw new Error('DevGenSlice execution failed: missing clip');
-  };
-  await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { clipId: 'deadbeef1234' }),
-    /DevGenSlice execution failed/
-  );
-  assert.equal(burstCalls, 3);
+  for (const errMsg of [
+    'screenrecord failed on device (1072x2400, 1s): encoder unavailable',
+    'DevGenSlice execution failed: exit 3',
+  ]) {
+    tracker.captureHighFpsMotionReel = async () => { throw new Error(errMsg); };
+    await assert.rejects(
+      () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { durationMs: 1000 }),
+      (err: unknown) => err instanceof Error && err.message === errMsg
+    );
+  }
 });
 
 test('capture_motion_reel validates triggerAction type, coordinates, keycode safety, and triggerDelayMs', async () => {
@@ -1776,62 +1511,6 @@ test('capture_motion_reel validates triggerAction type, coordinates, keycode saf
     }),
     /valid finite number/
   );
-});
-
-test('capture_motion_reel mode=burst executes triggerAction strictly between frame 0 and frame 1 and reports triggerResult', async () => {
-  const buf = coloredFrameBuffer(100, 100, 80, 160, 240);
-  const events: string[] = [];
-  let frameIdx = 0;
-  const bridge = {
-    resolveActiveSerial: async () => 'burst-trigger-fixture',
-    executeShell: async (_serial: string, cmd: string) => {
-      events.push(`shell:${cmd}`);
-      await new Promise(r => setTimeout(r, 8));
-      return '';
-    },
-  } as unknown as AdbBridge;
-  const capture = {
-    captureFrame: async () => {
-      const i = frameIdx++;
-      events.push(`frame:${i}`);
-      return {
-        buffer: buf, base64: '', rawHash: `bh${i}`, shortCircuited: false,
-        width: 100, height: 100, scale: 1, orientation: 'portrait' as const,
-        aspectRatio: 1, byteLength: buf.length, latencyMs: 4, timestamp: Date.now(), isBlank: false,
-      };
-    },
-  } as unknown as ScreenCaptureService;
-  const tracker = new MotionTracker(bridge, capture);
-  tracker.captureHighFpsMotionReel = async () => {
-    throw new Error('screenrecord failed on device (test burst fallback)');
-  };
-  const ctx = { bridge, motionTracker: tracker } as unknown as ServerContext;
-
-  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    frameCount: 3,
-    durationMs: 100,
-    triggerAction: { type: 'tap', x: 420, y: 680 },
-    triggerDelayMs: 10,
-  });
-  assert.ok(res);
-  assert.deepEqual(events, ['frame:0', 'shell:input tap 420 680', 'frame:1', 'frame:2']);
-
-  const sc = res.structuredContent as Record<string, unknown>;
-  const tr = sc.triggerResult as {
-    action: { type: string; x: number; y: number };
-    offsetMs: number;
-    latencyMs: number;
-    timingSource: string;
-    offsetReference: string;
-  };
-  assert.deepEqual(tr.action, { type: 'tap', x: 420, y: 680 });
-  assert.equal(tr.timingSource, 'host_adb_dispatch');
-  assert.equal(tr.offsetReference, 'frame_0_timestamp');
-  assert.ok(tr.offsetMs >= 0);
-  assert.ok(tr.latencyMs >= 0);
-
-  const text = res.content.find(item => item.type === 'text')?.text ?? '';
-  assert.match(text, /Trigger \(host-side ADB dispatch\): tap\(420, 680\) at \+\d+ms after frame #0 \(\d+ms\); not on-device video requestedMs/);
 });
 
 test('capture_motion_reel mode=high_fps fires triggerAction during active screenrecord, returns triggerResult, and cleans up', async () => {
@@ -2293,9 +1972,29 @@ test('handleMotionTool invalidates settled freshness only for mutating calls and
   } as unknown as import('../touch/touch-engine.js').TouchEngine;
 
   const motionTracker = new MotionTracker(bridge, capture, touch);
-  motionTracker.captureHighFpsMotionReel = async () => {
-    throw new Error('screenrecord failed on device (test burst fallback)');
-  };
+  motionTracker.captureHighFpsMotionReel = async () => ({
+    mode: 'high_fps',
+    clipId: 'freshclip0001',
+    recordingSize: { width: 64, height: 64 },
+    videoDurationMs: 1000,
+    frameCount: 2,
+    emittedImageCount: 1,
+    gridCols: 2,
+    gridRows: 1,
+    sheetWidth: 130,
+    sheetHeight: 64,
+    tileWidth: 64,
+    tileHeight: 64,
+    syncFallbackCount: 0,
+    duplicateFrameCount: 0,
+    byteLength: buf.length,
+    totalDurationMs: 5,
+    base64: buf.toString('base64'),
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
   const ctx = {
     bridge,
     motionTracker,
@@ -2304,14 +2003,14 @@ test('handleMotionTool invalidates settled freshness only for mutating calls and
   } as unknown as ServerContext;
 
   // Non-mutating calls must NOT invalidate settled freshness
-  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 100 });
+  await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 1000 });
   await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { action: 'none', sampleWindowMs: 250 });
   assert.deepEqual(invalidated, []);
 
   // Mutating capture_motion_reel triggerAction MUST invalidate
   await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
     frameCount: 2,
-    durationMs: 100,
+    durationMs: 1000,
     triggerAction: { type: 'tap', x: 10, y: 10 },
   });
   assert.deepEqual(invalidated, ['motion-fresh-serial']);
@@ -2320,12 +2019,12 @@ test('handleMotionTool invalidates settled freshness only for mutating calls and
   await handleMotionTool(ctx, 'devgen_lite_extract_motion_physics', { x: 10, y: 10, sampleWindowMs: 250 });
   assert.deepEqual(invalidated, ['motion-fresh-serial', 'motion-fresh-serial']);
 
-  // AbortSignal propagation (pre-aborted) — use real captureHighFpsMotionReel to ensure abort never falls back
+  // AbortSignal propagation (pre-aborted)
   motionTracker.captureHighFpsMotionReel = MotionTracker.prototype.captureHighFpsMotionReel;
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(
-    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 100 }, controller.signal),
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { frameCount: 2, durationMs: 1000 }, controller.signal),
     (err: unknown) => err instanceof Error && err.name === 'AbortError'
   );
   await assert.rejects(
