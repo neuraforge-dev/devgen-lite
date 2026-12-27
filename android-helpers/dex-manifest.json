@@ -120,7 +120,7 @@
         "base64Constant": "CLEAN_ROOM_SLICE_DEX_BASE64",
         "dexVersion": "038",
         "byteSize": 16012,
-        "sha256": "fa1f2b6a75f039350adb7bf7ab01415e6f28a20dd651212244c5e5b52bb065b3",
+        "sha256": "5e1a862608269ab4a5d8623846ddab7c2f55e9a979a75a16b79e73b93023828a",
         "reproducible": true,
         "staticPolicyScan": "passed",
         "jdkVersion": "javac 17.0.21.1"
