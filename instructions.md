@@ -12,7 +12,7 @@ Structural text responses avoid image payloads but still consume text tokens; la
 2. **Physical Touch Actuation (devgen_lite_dispatch_gesture):**
    - Dispatch coordinate or semantic-label contact; settling can record changes, not proof of the intended outcome.
    - Set settle: false to skip the post-contact observation: no settle verdict, no post-action observation and no Next Screen Elements are returned, while a combined drift and crash health probe still runs and reports through driftAlert. No latency guarantee is provided either way. Optional feedback inspection returns an image; pixel changes do not establish ripple identity.
-   - Text Input: Android input text treats "%s" as a space. Non-ASCII characters (e.g. Indic/Unicode/Emoji) route via clipboard injection.
+   - Text Input: Android input text treats "%s" as a space and may drop ASCII tabs. Non-ASCII characters (e.g. Indic/Unicode/Emoji) route to clean-room `DevGenClip` (Android 14 / API 34 + ADB `shell_v2` fail-closed). Targeted `action: "text"` (with selector/coords) defaults `clearFirst` to `true` unless set to `false`. Pinch uses clean-room `DevGenPinch` on API 34 (falling back to `parallel_swipe_fallback` only on confirmed pre-dispatch rejections).
 3. **Screen Settling & Temporal Sampling (devgen_lite_wait_for_change / devgen_lite_capture_motion_reel):**
    - Wait for screen settling after actions; text tokens and live device-read latency remain.
    - `mode: "burst"` (default) captures a `screencap` sequence (`frameCount` 2–8, default `3`, `maxDimension: 1024`, single-pass scale, consecutive duplicate omission); `effectiveFps` is `null` (`not measured`) when timestamps do not advance.

@@ -181,6 +181,9 @@ export function formatTouchEvidence(payload: Record<string, unknown>): string {
   if (typeof payload.baselineNote === 'string' && payload.baselineNote.trim()) {
     parts.push(payload.baselineNote.trim());
   }
+  if (typeof payload.targetStateNotice === 'string' && payload.targetStateNotice.trim()) {
+    parts.push(payload.targetStateNotice.trim());
+  }
   if (typeof payload.settleNote === 'string' && payload.settleNote.trim()) {
     parts.push(payload.settleNote.trim());
   }

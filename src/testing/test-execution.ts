@@ -6,6 +6,7 @@ import { UiNodeFinder, extractCompleteHierarchyXml } from '../touch/ui-node-find
 import { TouchEngine } from '../touch/touch-engine.js';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
+import { PinchHelper } from '../touch/pinch-helper.js';
 import { createInspectionEvidence, formatInspectionEvidence } from '../mcp/handlers/inspection-evidence.js';
 import { handleTelemetryTool } from '../mcp/handlers/telemetry-handlers.js';
 import { TelemetryService } from '../device/telemetry-service.js';
@@ -1104,4 +1105,238 @@ test('visible-to-user parses tri-state, emits [hidden] only when false, depriori
   assert.equal(loneHiddenTap?.visibleToUser, false);
   const loneHiddenFind = UiNodeFinder.findElement(xml, { text: 'Hid' }, pkg);
   assert.equal(loneHiddenFind?.visibleToUser, false);
+});
+
+test('key action rejects invalid keyCode values and invalidates settled freshness on valid key', async () => {
+  const executed: string[] = [];
+  const invalidated: string[] = [];
+  const ctx = {
+    bridge: {
+      resolveActiveSerial: async () => 'key-dev',
+      executeShell: async (_serial: string, cmd: string) => { executed.push(cmd); return ''; },
+    },
+    invalidateSettledFreshness: (serial: string) => { invalidated.push(serial); },
+  } as unknown as ServerContext;
+
+  for (const bad of [-1, 4.5, 1e21]) {
+    await assert.rejects(
+      () => handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'key', keyCode: bad }),
+      /non-negative safe integer/
+    );
+  }
+  assert.deepEqual(executed, []);
+  assert.deepEqual(invalidated, []);
+
+  const res = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'key', keyCode: 4 });
+  assert.equal((res?.structuredContent as { keyCode: number }).keyCode, 4);
+  assert.deepEqual(executed, ['input keyevent 4']);
+  assert.deepEqual(invalidated, ['key-dev']);
+});
+
+test('swipeCurve falls back only on pre-DOWN unsupported output and sends CANCEL/UP on post-DOWN error', async () => {
+  // 1. Unsupported motionevent -> safe fallback to input swipe with disclosure
+  const fallbackCmds: string[] = [];
+  const fallbackBridge = {
+    resolveActiveSerial: async () => 'curve-fb',
+    getResolution: async () => ({ width: 1000, height: 1200 }),
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_serial: string, cmd: string) => {
+      fallbackCmds.push(cmd);
+      if (cmd.includes('input motionevent DOWN')) return 'Unknown command: motionevent';
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const fbRes = await new TouchEngine(fallbackBridge).swipeCurve(100, 900, 200, 300);
+  assert.match(fbRes.details, /\[Fallback: input swipe\]/);
+  assert.ok(fallbackCmds.some((c) => c.startsWith('input swipe ')));
+
+  // 2. Post-DOWN error -> sends CANCEL (and does NOT emit input swipe), rethrows error
+  const failCmds: string[] = [];
+  const failBridge = {
+    resolveActiveSerial: async () => 'curve-err',
+    getResolution: async () => ({ width: 1000, height: 1200 }),
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_serial: string, cmd: string) => {
+      failCmds.push(cmd);
+      if (cmd.includes('input motionevent DOWN')) throw new Error('transport drop mid-move');
+      return '';
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(failBridge).swipeCurve(100, 900, 200, 300),
+    /transport drop mid-move.*CANCEL sent/
+  );
+  assert.ok(failCmds.some((c) => c.startsWith('input motionevent CANCEL ')));
+  assert.ok(!failCmds.some((c) => c.startsWith('input swipe ')));
+
+  // 3. CANCEL fails -> falls back to UP, still throws root error without input swipe
+  const upCmds: string[] = [];
+  const upBridge = {
+    resolveActiveSerial: async () => 'curve-up',
+    getResolution: async () => ({ width: 1000, height: 1200 }),
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_serial: string, cmd: string) => {
+      upCmds.push(cmd);
+      if (cmd.includes('input motionevent DOWN')) throw new Error('mid-gesture fail');
+      if (cmd.startsWith('input motionevent CANCEL ')) throw new Error('cancel unsupported');
+      return '';
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(upBridge).swipeCurve(100, 900, 200, 300),
+    /mid-gesture fail.*UP sent/
+  );
+  assert.ok(upCmds.some((c) => c.startsWith('input motionevent UP ')));
+  assert.ok(!upCmds.some((c) => c.startsWith('input swipe ')));
+});
+
+test('tap warns [disabled] / [hidden] only on flagged resolved targets without blocking dispatch', async () => {
+  const xml = `<hierarchy rotation="0">
+    <node package="${pkg}" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+      <node package="${pkg}" class="android.widget.Button" text="Normal" clickable="true" enabled="true" visible-to-user="true" bounds="[10,10][200,80]"/>
+      <node package="${pkg}" class="android.widget.Button" text="Ghost" clickable="true" enabled="false" visible-to-user="false" bounds="[10,90][200,160]"/>
+    </node>
+  </hierarchy>`;
+  const makeCtx = () => ({
+    resolveTargetPackage: () => pkg,
+    readInteractionSource: async () => ({
+      xml, treePackage: pkg, foregroundPackage: pkg, foregroundActivity: 'Main', consistent: true,
+    }),
+    invalidateSettledFreshness: () => {},
+    checkInteractionHealth: async () => '',
+    bridge: { resolveActiveSerial: async () => 'warn-dev' },
+    touchEngine: {
+      tap: async (x: number, y: number) => ({ success: true, action: 'tap', durationMs: 50, target: { x, y }, details: 'ok' }),
+    },
+  }) as unknown as ServerContext;
+
+  const normalRes = await handleTouchTool(makeCtx(), 'devgen_lite_dispatch_gesture', { action: 'tap', targetLabel: 'Normal', settle: false });
+  assert.equal((normalRes?.structuredContent as Record<string, unknown>).targetStateWarnings, undefined);
+  assert.doesNotMatch((normalRes?.content[0] as { text: string }).text, /\[disabled\]|\[hidden\]/);
+
+  const ghostRes = await handleTouchTool(makeCtx(), 'devgen_lite_dispatch_gesture', { action: 'tap', targetLabel: 'Ghost', settle: false });
+  assert.deepEqual((ghostRes?.structuredContent as { targetStateWarnings: string[] }).targetStateWarnings, ['disabled', 'hidden']);
+  assert.match((ghostRes?.content[0] as { text: string }).text, /\[disabled\]\[hidden\]/);
+});
+
+test('flick and swipe honor settle: false without fabricating revealsContent', async () => {
+  let observeCalls = 0;
+  const ctx = {
+    resolveTargetPackage: () => pkg,
+    readInteractionSource: async () => undefined,
+    invalidateSettledFreshness: () => {},
+    checkInteractionHealth: async () => '',
+    observeContactOutcome: async () => { observeCalls++; return { settleNote: '', driftAlert: '', postReadProblem: '', anomaly: null }; },
+    bridge: { resolveActiveSerial: async () => 'nosettle-dev' },
+    touchEngine: {
+      flick: async () => ({ success: true, action: 'flick', durationMs: 80, target: { from: { x: 500, y: 1000 }, to: { x: 500, y: 400 } }, details: 'ok' }),
+      swipe: async () => ({ success: true, action: 'swipe', durationMs: 120, target: { from: { x: 500, y: 1000 }, to: { x: 500, y: 400 } }, details: 'ok' }),
+    },
+  } as unknown as ServerContext;
+
+  const flickRes = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'scroll_up', settle: false });
+  assert.equal(observeCalls, 0);
+  assert.equal((flickRes?.structuredContent as Record<string, unknown>).revealsContent, undefined);
+  assert.match((flickRes?.content[0] as { text: string }).text, /settle skipped/);
+
+  const swipeRes = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'swipe', x1: 100, y1: 800, x2: 100, y2: 200, settle: false });
+  assert.equal(observeCalls, 0);
+  assert.equal((swipeRes?.structuredContent as { action: string }).action, 'swipe');
+});
+
+test('press_and_hold/tap report clamped durations, PinchHelper passes bounded timeoutMs, and emoji count uses code points', async () => {
+  const ctx = {
+    resolveTargetPackage: () => pkg,
+    readInteractionSource: async () => undefined,
+    invalidateSettledFreshness: () => {},
+    checkInteractionHealth: async () => '',
+    bridge: { resolveActiveSerial: async () => 'clamp-dev' },
+    touchEngine: {
+      pressAndHold: async () => ({ success: true, action: 'press', durationMs: 50, target: { x: 50, y: 50 }, details: 'ok' }),
+      inputText: async () => ({
+        success: true, action: 'type', pasteVerification: 'FAST_PATH_NOT_VERIFIED',
+        durationMs: 40, target: { length: 3, method: 'clipboard' }, details: 'ok',
+      }),
+    },
+    motionTracker: {
+      tapWithFeedback: async () => ({
+        coordinate: { x: 50, y: 50 }, diffPercent: 0, feedbackDetected: false, latencyMs: 30, postBase64: 'AA==',
+      }),
+    },
+    observeContactOutcome: async () => ({ settleNote: '', driftAlert: '', postReadProblem: '', anomaly: null }),
+  } as unknown as ServerContext;
+
+  const holdLow = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'press_and_hold', x: 50, y: 50, durationMs: 50 });
+  assert.equal((holdLow?.structuredContent as { holdDurationMs: number }).holdDurationMs, 350);
+  const holdHigh = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'press_and_hold', x: 50, y: 50, durationMs: 99999 });
+  assert.equal((holdHigh?.structuredContent as { holdDurationMs: number }).holdDurationMs, 5000);
+
+  const tapLow = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'tap', x: 50, y: 50, durationMs: 5, inspectFeedback: true });
+  assert.equal((tapLow?.structuredContent as { dwellMs: number }).dwellMs, 30);
+  const tapHigh = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'tap', x: 50, y: 50, durationMs: 999, inspectFeedback: true });
+  assert.equal((tapHigh?.structuredContent as { dwellMs: number }).dwellMs, 300);
+
+  const emojiRes = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'text', text: '😀a', settle: false, verifyDelivery: false });
+  assert.equal((emojiRes?.structuredContent as { characterCount: number }).characterCount, 2);
+  assert.match((emojiRes?.content[0] as { text: string }).text, /2 chars/);
+
+  // PinchHelper passes explicit bounded timeoutMs derived from durationMs
+  const seenTimeouts: Array<number | undefined> = [];
+  const pinchBridge = {
+    getSdkVersion: async () => 33, // route cleanly to legacyEmbedded in mock
+    executeShell: async (_serial: string, cmd: string, timeoutMs?: number) => {
+      if (cmd.includes('DevGenPinch')) {
+        seenTimeouts.push(timeoutMs);
+        return 'DEVGEN_PINCH_OK';
+      }
+      if (cmd.includes('sha256sum')) return 'ecef011d7a31be8c27326b043163b0ab1707eb93cea9b5e34c3710a8f9650a3a  /data/local/tmp/devgen-lite-pinch.dex';
+      return '4268';
+    },
+  } as unknown as AdbBridge;
+  try {
+    await PinchHelper.pinch(pinchBridge, 'pinch-to', { x: 100, y: 100 }, { x: 200, y: 200 }, { x: 400, y: 400 }, { x: 300, y: 300 }, 350);
+    await PinchHelper.pinch(pinchBridge, 'pinch-to', { x: 100, y: 100 }, { x: 200, y: 200 }, { x: 400, y: 400 }, { x: 300, y: 300 }, 12000);
+    await PinchHelper.pinch(pinchBridge, 'pinch-to', { x: 100, y: 100 }, { x: 200, y: 200 }, { x: 400, y: 400 }, { x: 300, y: 300 }, 120000);
+    assert.deepEqual(seenTimeouts, [5350, 17000, 70000]);
+  } finally {
+    PinchHelper.clearDeploymentCache('pinch-to');
+  }
+});
+
+test('AdbBridge and TouchEngine invalidate cached resolution when observed hierarchy rotation changes', async () => {
+  const origDump = InspectHelper.dumpHierarchy;
+  let activeXml = `<hierarchy rotation="0"><node package="${pkg}" bounds="[0,0][1080,2400]"/></hierarchy>`;
+  let resCalls = 0;
+  try {
+    InspectHelper.dumpHierarchy = async () => activeXml;
+    const bridge = new AdbBridge();
+    bridge.executeShell = async (_serial: string, cmd: string) => {
+      if (cmd.includes('cur=')) {
+        resCalls++;
+        return activeXml.includes('rotation="1"') ? 'cur=2400x1080' : 'cur=1080x2400';
+      }
+      return '';
+    };
+    const engine = new TouchEngine(bridge);
+
+    await bridge.dumpUiHierarchy('rot-dev', { forceFresh: true });
+    assert.deepEqual(await engine.getResolution(false, 'rot-dev'), { width: 1080, height: 2400 });
+    assert.equal(resCalls, 1);
+
+    // Same rotation keeps cache warm
+    await bridge.dumpUiHierarchy('rot-dev', { forceFresh: true });
+    assert.deepEqual(await engine.getResolution(false, 'rot-dev'), { width: 1080, height: 2400 });
+    assert.equal(resCalls, 1);
+
+    // Rotation changes -> zero-overhead invalidation refreshes resolution immediately
+    activeXml = `<hierarchy rotation="1"><node package="${pkg}" bounds="[0,0][2400,1080]"/></hierarchy>`;
+    await bridge.dumpUiHierarchy('rot-dev', { forceFresh: true });
+    assert.deepEqual(await engine.getResolution(false, 'rot-dev'), { width: 2400, height: 1080 });
+    assert.equal(resCalls, 2);
+  } finally {
+    InspectHelper.dumpHierarchy = origDump;
+  }
 });

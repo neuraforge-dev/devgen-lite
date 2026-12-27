@@ -407,6 +407,7 @@ export class AdbBridge {
   private deviceMetadataCache: Map<string, { androidVersion?: string; sdkInt?: number }> = new Map();
   private refreshRateCache: Map<string, { rate: number; isFallback: boolean; timestamp: number }> = new Map();
   private resolutionCache: Map<string, { resolution: DeviceResolution; timestamp: number }> = new Map();
+  private lastObservedRotation: Map<string, number> = new Map();
   private shellV2Cache: Map<string, boolean> = new Map();
   private cachedActiveSerial?: string;
   private cachedHierarchy: Map<string, { xml: string; timestamp: number; dumpSource?: HierarchyDumpSource; fallbackReason?: string }> = new Map();
@@ -759,6 +760,7 @@ export class AdbBridge {
         this.deviceMetadataCache.delete(cachedSerial);
         this.refreshRateCache.delete(cachedSerial);
         this.resolutionCache.delete(cachedSerial);
+        this.lastObservedRotation.delete(cachedSerial);
         this.shellV2Cache.delete(cachedSerial);
         ClipboardHelper.clearDeploymentCache(cachedSerial);
         PinchHelper.clearDeploymentCache(cachedSerial);
@@ -771,6 +773,11 @@ export class AdbBridge {
     }
 
     return devices;
+  }
+
+  /** Returns the most recently observed `<hierarchy rotation="0..3">` value for zero-overhead cache invalidation. */
+  getObservedRotation(serial: string): number | undefined {
+    return this.lastObservedRotation.get(serial);
   }
 
   /**
@@ -1130,6 +1137,15 @@ export class AdbBridge {
         return;
       }
       const timestamp = Date.now();
+      const rotMatch = /<hierarchy\b[^>]*\brotation="([0-3])"/.exec(xml.slice(0, 200));
+      if (rotMatch) {
+        const rot = Number(rotMatch[1]);
+        const prevRot = this.lastObservedRotation.get(serial);
+        if (prevRot !== undefined && prevRot !== rot) {
+          this.resolutionCache.delete(serial);
+        }
+        this.lastObservedRotation.set(serial, rot);
+      }
       this.cachedHierarchy.set(serial, { xml, timestamp, dumpSource, fallbackReason });
       options?.onSnapshot?.({
         serial,
