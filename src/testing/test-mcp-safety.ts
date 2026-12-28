@@ -887,7 +887,7 @@ for (const scenario of ['already_hidden', 'dismissed', 'still_open', 'pre-read-e
       bridge: { resolveActiveSerial: async () => 'dismiss-device', dismissKeyboard: async () => result },
       invalidateSettledFreshness: () => {},
     } as unknown as ServerContext;
-    const output = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'dismiss_keyboard' });
+    const output = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', { action: 'dismiss_keyboard' });
     assert.match(JSON.stringify(output), new RegExp(`Keyboard dismissal: ${result.status}`));
     assert.doesNotMatch(JSON.stringify(output), /Full viewport restored|dismissed successfully/);
   });
@@ -1323,7 +1323,7 @@ test('all registered tools declare additionalProperties: false and reject unknow
   await server.connect(st);
   await client.connect(ct);
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 7);
+  assert.equal(tools.length, 8);
   for (const tool of tools) {
     assert.equal((tool.inputSchema as Record<string, unknown>).additionalProperties, false,
       `${tool.name} must declare additionalProperties: false`);
@@ -1335,9 +1335,26 @@ test('all registered tools declare additionalProperties: false and reject unknow
   assert.equal(result.isError, true);
   const textContent = (result.content as Array<{ type: string; text: string }>)[0]?.text ?? '';
   assert.match(textContent, /Invalid argument "samplingWindowMs"/);
+
+  for (const [toolName, rejectedArg] of [
+    ['devgen_lite_dispatch_gesture', { action: 'tap', text: 'hi' }],
+    ['devgen_lite_dispatch_gesture', { action: 'swipe', endX: 100 }],
+    ['devgen_lite_dispatch_gesture', { action: 'tap', testTag: 'save' }],
+    ['devgen_lite_dispatch_gesture', { action: 'tap', pressEnter: true }],
+    ['devgen_lite_input_keyboard', { action: 'text', text: 'hi', x: 100 }],
+    ['devgen_lite_input_keyboard', { action: 'text', text: 'hi', x2: 200 }],
+    ['devgen_lite_input_keyboard', { action: 'text', text: 'hi', direction: 'down' }],
+    ['devgen_lite_input_keyboard', { action: 'text', text: 'hi', pressEnter: true }],
+  ] as const) {
+    const rejectedKey = Object.keys(rejectedArg).find((k) => k !== 'action' && k !== 'text') ?? 'text';
+    const res = await client.callTool({ name: toolName, arguments: { ...rejectedArg } });
+    assert.equal(res.isError, true, `${toolName} must reject ${rejectedKey}`);
+    const msg = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? '';
+    assert.match(msg, new RegExp(`Invalid argument "${rejectedKey}" for tool "${toolName}"`));
+  }
 });
 
-test('all 7 tools expose accurate MCP annotations and slim instructions pair with full prompt', async () => {
+test('all 8 tools expose accurate MCP annotations and slim instructions pair with full prompt', async () => {
   const mcp = new DevGenLiteMcpServer() as unknown as { server: Server };
   const client = new Client({ name: 'annotations-audit', version: '1.0.0' });
   const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -1366,10 +1383,11 @@ test('all 7 tools expose accurate MCP annotations and slim instructions pair wit
     devgen_lite_capture_motion_reel: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     devgen_lite_extract_motion_physics: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     devgen_lite_dispatch_gesture: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    devgen_lite_input_keyboard: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     devgen_lite_get_app_telemetry: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   };
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 7);
+  assert.equal(tools.length, 8);
   for (const tool of tools) {
     assert.deepEqual(tool.annotations, expectedAnnotations[tool.name], `Unexpected annotations for ${tool.name}`);
   }
@@ -1453,7 +1471,7 @@ test('real stdio handshake and tool catalogue work without ADB or device tool ca
   assert.deepEqual(fs.readdirSync(root), [], 'Stateless bridge leaves zero filesystem footprint on startup');
 });
 
-test('symlinked CLI entrypoint starts stdio MCP server and exposes 7 tools (npx compatibility)', { timeout: 20000 }, async (t) => {
+test('symlinked CLI entrypoint starts stdio MCP server and exposes 8 tools (npx compatibility)', { timeout: 20000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-symlink-bin-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -1551,7 +1569,7 @@ test('symlinked CLI entrypoint starts stdio MCP server and exposes 7 tools (npx 
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
   const listMsg = await waitForId(2);
   assert.equal(listMsg.error, undefined);
-  assert.equal(listMsg.result?.tools?.length, 7, 'Symlinked MCP server must advertise exactly 7 tools.');
+  assert.equal(listMsg.result?.tools?.length, 8, 'Symlinked MCP server must advertise exactly 8 tools.');
 
   const exitPromise = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
   child.stdin.end();
@@ -2131,7 +2149,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     const h = await makeMcpHarness({ xml, postXml: xml });
     try {
       const res = await h.client.callTool({
-        name: 'devgen_lite_dispatch_gesture',
+        name: 'devgen_lite_input_keyboard',
         arguments: { action: 'text', text: EXPECTED, targetPackage: 'com.example.otp', dismissKeyboard: false, verifyDelivery: true },
       });
       const serialized = JSON.stringify(res);
@@ -2153,7 +2171,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     const h = await makeMcpHarness({ xml: mismatchXml });
     try {
       const res = await h.client.callTool({
-        name: 'devgen_lite_dispatch_gesture',
+        name: 'devgen_lite_input_keyboard',
         arguments: { action: 'text', text: EXPECTED, targetPackage: 'com.example.otp', dismissKeyboard: false },
       });
       const serialized = JSON.stringify(res);
@@ -2174,7 +2192,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     const h = await makeMcpHarness({ xml: emptyXml });
     try {
       const res = await h.client.callTool({
-        name: 'devgen_lite_dispatch_gesture',
+        name: 'devgen_lite_input_keyboard',
         arguments: { action: 'text', text: EXPECTED, targetPackage: 'com.example.otp', dismissKeyboard: false },
       });
       const serialized = JSON.stringify(res);
@@ -2233,7 +2251,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
       const okHarness = await makeMcpHarness({ xml });
       try {
         const okRes = await okHarness.client.callTool({
-          name: 'devgen_lite_dispatch_gesture',
+          name: 'devgen_lite_input_keyboard',
           arguments: { action: 'text', text: unicodePayload, targetPackage: 'com.example.otp', dismissKeyboard: false },
         });
         const serialized = JSON.stringify(okRes);
@@ -2250,7 +2268,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
       const failHarness = await makeMcpHarness({ xml });
       try {
         const failRes = await failHarness.client.callTool({
-          name: 'devgen_lite_dispatch_gesture',
+          name: 'devgen_lite_input_keyboard',
           arguments: { action: 'text', text: unicodePayload, targetPackage: 'com.example.otp', dismissKeyboard: false },
         });
         const serialized = JSON.stringify(failRes);
@@ -2272,7 +2290,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     const h = await makeMcpHarness({ xml: pwXml });
     try {
       const res = await h.client.callTool({
-        name: 'devgen_lite_dispatch_gesture',
+        name: 'devgen_lite_input_keyboard',
         arguments: { action: 'text', text: EXPECTED, targetPackage: 'com.example.otp', dismissKeyboard: false },
       });
       const serialized = JSON.stringify(res);
@@ -2290,7 +2308,7 @@ test('P0 regression: text input never leaks expected or actual sentinels in seri
     const h = await makeMcpHarness({ xml: fastXml, postXml: fastXml });
     try {
       const res = await h.client.callTool({
-        name: 'devgen_lite_dispatch_gesture',
+        name: 'devgen_lite_input_keyboard',
         arguments: { action: 'text', text: EXPECTED, targetPackage: 'com.example.otp', verifyDelivery: false, dismissKeyboard: false },
       });
       const serialized = JSON.stringify(res);
@@ -3256,7 +3274,7 @@ test('Phase 1: exact success tokens, 64 KiB UTF-8 clipboard limit, and typed non
     await client.connect(ct);
     try {
       const res = await client.callTool({
-        name: 'devgen_lite_dispatch_gesture',
+        name: 'devgen_lite_input_keyboard',
         arguments: { action: 'text', text: unicodeSecret, targetPackage: 'com.example.app', verifyDelivery: false, dismissKeyboard: false },
       });
       const serialized = JSON.stringify(res);

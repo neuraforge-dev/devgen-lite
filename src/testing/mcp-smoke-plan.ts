@@ -14,7 +14,7 @@ export const OBSERVATION_SMOKE_REQUESTS: readonly SmokeRequest[] = [
 
 /** Explicit interaction opt-in is required; coordinates describe contacts, not semantic outcomes. */
 export const INTERACTION_SMOKE_REQUESTS: readonly SmokeRequest[] = [
-  { name: 'devgen_lite_dispatch_gesture', arguments: { action: 'dismiss_keyboard' } },
+  { name: 'devgen_lite_input_keyboard', arguments: { action: 'dismiss_keyboard' } },
   { name: 'devgen_lite_dispatch_gesture', arguments: { action: 'tap', x: 0.5, y: 0.5, durationMs: 65 } },
   { name: 'devgen_lite_dispatch_gesture', arguments: { action: 'swipe', x: 0.5, y: 0.7, x2: 0.5, y2: 0.4, durationMs: 300 } },
   { name: 'devgen_lite_dispatch_gesture', arguments: { action: 'press_and_hold', x: 0.5, y: 0.5, durationMs: 600 } },

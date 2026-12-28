@@ -70,7 +70,7 @@ test('text input takes a change baseline without paying for a second settle watc
     }),
   } as unknown as ServerContext;
 
-  await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'text', text: 'hello', autoFocus: false });
+  await handleTouchTool(ctx, 'devgen_lite_input_keyboard', { action: 'text', text: 'hello', autoFocus: false });
 
   assert.deepEqual(requireSettledReads, [false],
     'A change baseline must be a plain read; a settled baseline repeats the post-input settle watch');
@@ -434,7 +434,7 @@ test('TelemetryService records warning when gfxinfo reports 0 total frames rende
   assert.match(text, /jank not measured \(janky frames: 0, total frames: 0, process lifetime\)/);
 });
 
-test('handleTouchTool devgen_dispatch_gesture action text auto-focuses target when coordinates or selectors are passed', async () => {
+test('handleTouchTool devgen_lite_input_keyboard action text auto-focuses selectors and pairs with tap for coordinates', async () => {
   const tappedCoords: Array<{ x: number; y: number }> = [];
   let typedText: string | undefined;
 
@@ -473,12 +473,17 @@ test('handleTouchTool devgen_dispatch_gesture action text auto-focuses target wh
     },
   } as unknown as ServerContext;
 
-  // 1. With explicit coordinates
-  const res1 = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', {
-    action: 'text',
-    text: 'Test Coordinate Input',
+  // 1. Unlabeled coordinate-only field: tap via dispatch_gesture, then type via input_keyboard (autoFocus: false)
+  await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', {
+    action: 'tap',
     x: 150,
     y: 250,
+    settle: false,
+  });
+  const res1 = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', {
+    action: 'text',
+    text: 'Test Coordinate Input',
+    autoFocus: false,
   });
   assert.ok(res1);
   assert.equal(typedText, 'Test Coordinate Input');
@@ -486,7 +491,7 @@ test('handleTouchTool devgen_dispatch_gesture action text auto-focuses target wh
   assert.deepEqual(tappedCoords[0], { x: 150, y: 250 });
 
   // 2. With targetLabel selector
-  const res2 = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', {
+  const res2 = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', {
     action: 'text',
     text: 'Test Selector Input',
     targetLabel: 'Enter Name',
@@ -496,8 +501,8 @@ test('handleTouchTool devgen_dispatch_gesture action text auto-focuses target wh
   assert.equal(tappedCoords.length, 2);
   assert.deepEqual(tappedCoords[1], { x: 200, y: 230 });
 
-  // 3. Without target coordinates or selectors (direct input to already-focused field)
-  const res3 = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', {
+  // 3. Without selectors (direct input to already-focused field)
+  const res3 = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', {
     action: 'text',
     text: 'Test Direct Input',
   });
@@ -798,15 +803,16 @@ test('handleTouchTool devgen_lite_dispatch_gesture action text with submit sends
     }),
   } as unknown as ServerContext;
 
-  const res = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'text', text: 'query', submit: true, autoFocus: false });
+  const res = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', { action: 'text', text: 'query', submit: true, autoFocus: false });
   assert.ok(res);
   const text = res.content.find((item) => item.type === 'text')?.text || '';
   assert.match(text, /Auto-Submit: Dispatched ENTER \(keyevent 66\)/);
   assert.ok(executedShells.includes('input keyevent 66'), 'Must dispatch keyevent 66 when submit: true is specified');
 });
 
-test('handleTouchTool devgen_lite_dispatch_gesture infers action text when text is provided with targetLabel', async () => {
+test('handleTouchTool devgen_lite_input_keyboard infers action text and does not force clearFirst when autoFocus is false', async () => {
   let typed = false;
+  let cleared = false;
   const ctx = {
     bridge: {
       resolveActiveSerial: async () => 'mock-serial',
@@ -820,7 +826,7 @@ test('handleTouchTool devgen_lite_dispatch_gesture infers action text when text 
     invalidateSettledFreshness: () => { },
     touchEngine: {
       tapCoordinates: async () => ({ success: true, durationMs: 10, details: 'Tapped' }),
-      clearFocusedInput: async () => ({ success: true, durationMs: 10, details: 'Cleared' }),
+      clearFocusedInput: async () => { cleared = true; return { success: true, durationMs: 10, details: 'Cleared' }; },
       inputText: async () => { typed = true; return { success: true, durationMs: 10, details: 'Typed' }; },
     },
     observeContactOutcome: async () => ({
@@ -828,9 +834,17 @@ test('handleTouchTool devgen_lite_dispatch_gesture infers action text when text 
     }),
   } as unknown as ServerContext;
 
-  const res = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { targetLabel: 'Search', text: 'cat', autoFocus: false });
+  const res = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', { targetLabel: 'Search', text: 'cat', autoFocus: false });
   assert.ok(res);
   assert.equal(typed, true, 'Must infer action text and call inputText when text is provided');
+  assert.equal(cleared, false, 'Must not force clearFirst when autoFocus is false');
+
+  for (const keyboardAction of ['text', 'key', 'dismiss_keyboard'] as const) {
+    await assert.rejects(
+      () => handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: keyboardAction }),
+      /belongs to devgen_lite_input_keyboard/
+    );
+  }
 });
 
 test('post-action observation verdicts use the documented vocabulary', () => {
@@ -1134,14 +1148,14 @@ test('key action rejects invalid keyCode values and invalidates settled freshnes
 
   for (const bad of [-1, 4.5, 1e21]) {
     await assert.rejects(
-      () => handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'key', keyCode: bad }),
+      () => handleTouchTool(ctx, 'devgen_lite_input_keyboard', { action: 'key', keyCode: bad }),
       /non-negative safe integer/
     );
   }
   assert.deepEqual(executed, []);
   assert.deepEqual(invalidated, []);
 
-  const res = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'key', keyCode: 4 });
+  const res = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', { action: 'key', keyCode: 4 });
   assert.equal((res?.structuredContent as { keyCode: number }).keyCode, 4);
   assert.deepEqual(executed, ['input keyevent 4']);
   assert.deepEqual(invalidated, ['key-dev']);
@@ -1293,7 +1307,7 @@ test('press_and_hold/tap report clamped durations, PinchHelper passes bounded ti
   const tapHigh = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'tap', x: 50, y: 50, durationMs: 999, inspectFeedback: true });
   assert.equal((tapHigh?.structuredContent as { dwellMs: number }).dwellMs, 300);
 
-  const emojiRes = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'text', text: '😀a', settle: false, verifyDelivery: false });
+  const emojiRes = await handleTouchTool(ctx, 'devgen_lite_input_keyboard', { action: 'text', text: '😀a', settle: false, verifyDelivery: false });
   assert.equal((emojiRes?.structuredContent as { characterCount: number }).characterCount, 2);
   assert.match((emojiRes?.content[0] as { text: string }).text, /2 chars/);
 
@@ -1611,7 +1625,7 @@ test('AdbBridge.waitForScreenSettled avoids dumpSource-switch false positives, i
   );
 });
 
-test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidation, endX/endY routing, inspectFeedback dedup, and input_text dedup', async () => {
+test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidation, x2/y2 routing, inspectFeedback dedup, and input_text dedup', async () => {
   // 1. dispatch_gesture(settle: true) passes initialDumpSource -> observeContactOutcome -> readScreenContext -> waitForScreenSettled
   const inspectXml = `<hierarchy rotation="0"><node package="${pkg}" text="Save" class="android.widget.Button" clickable="true" visible-to-user="true" bounds="[0,0][200,100]"/></hierarchy>`;
   const uiaSameXml = `<hierarchy rotation="0"><node package="${pkg}" bounds="[0,0][200,100]" clickable="true" class="android.widget.Button" text="Save"/></hierarchy>`;
@@ -1694,7 +1708,7 @@ test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidat
     },
   } as unknown as ServerContext;
   await assert.rejects(
-    () => handleTouchTool(abortCtx, 'devgen_lite_dispatch_gesture', { action: 'text', x: 100, y: 50, text: 'hi' }, abortAc.signal),
+    () => handleTouchTool(abortCtx, 'devgen_lite_input_keyboard', { action: 'text', targetLabel: 'Save', text: 'hi' }, abortAc.signal),
     /aborted/i
   );
 
@@ -1741,8 +1755,8 @@ test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidat
       },
     },
   } as unknown as ServerContext;
-  await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { x: 100, y: 900, endX: 100, endY: 300, settle: false });
-  await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { action: 'scroll', x: 100, y: 900, endX: 100, endY: 300, settle: false });
+  await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { x: 100, y: 900, x2: 100, y2: 300, settle: false });
+  await handleTouchTool(routeCtx, 'devgen_lite_dispatch_gesture', { action: 'scroll', x: 100, y: 900, x2: 100, y2: 300, settle: false });
   assert.equal(swipeCalls, 2);
   assert.equal(flickCalls, 0);
 
@@ -1794,7 +1808,7 @@ test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidat
       }),
     },
   } as unknown as ServerContext;
-  const txtRes = await handleTouchTool(inputCtx, 'devgen_lite_dispatch_gesture', { action: 'text', text: 'hello', settle: false });
+  const txtRes = await handleTouchTool(inputCtx, 'devgen_lite_input_keyboard', { action: 'text', text: 'hello', settle: false });
   const txtOut = txtRes?.content.find((c) => c.type === 'text')?.text ?? '';
   assert.equal(txtOut.split(inputDetail).length - 1, 1, 'details must appear exactly once in content text');
   assert.equal((txtRes?.structuredContent as { details?: string }).details, inputDetail);

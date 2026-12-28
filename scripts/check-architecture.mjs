@@ -154,7 +154,7 @@ check('All registered tools have name, description, and inputSchema', () => {
     return name;
   });
   const uniqueTools = new Set(toolNameMatches);
-  const EXPECTED_TOOL_COUNT = 7;
+  const EXPECTED_TOOL_COUNT = 8;
   if (uniqueTools.size !== EXPECTED_TOOL_COUNT || toolNameMatches.length !== EXPECTED_TOOL_COUNT) {
     throw new Error(`Expected exactly ${EXPECTED_TOOL_COUNT} DevGen Lite tools registered, found ${toolNameMatches.length} registrations and ${uniqueTools.size} unique names. Update the "Runtime structure" heading in ARCHITECTURE.md, REGISTERED_TOOL_NAMES in server.ts, and this constant together when the tool surface changes.`);
   }
@@ -261,6 +261,7 @@ check('Every handler argument read is declared in the corresponding tool inputSc
     const canonical = label.startsWith('devgen_lite_')
       ? label
       : label.startsWith('devgen_') ? `devgen_lite_${label.slice('devgen_'.length)}` : label;
+    if (canonical === 'devgen_lite_input_text') return 'devgen_lite_input_keyboard';
     if (internalTargets.has(canonical)) return 'devgen_lite_dispatch_gesture';
     return canonical;
   }

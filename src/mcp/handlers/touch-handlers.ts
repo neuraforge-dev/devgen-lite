@@ -16,17 +16,10 @@ export async function handleTouchTool(
   switch (name) {
     case 'devgen_lite_dispatch_gesture': {
             const rawAction = typeof args.action === 'string' ? args.action.toLowerCase().trim() : undefined;
-            const hasEndCoords =
-              args.x2 !== undefined ||
-              args.y2 !== undefined ||
-              args.endX !== undefined ||
-              args.endY !== undefined ||
-              args.toX !== undefined ||
-              args.toY !== undefined;
+            const hasEndCoords = args.x2 !== undefined || args.y2 !== undefined;
 
-            if (args.targetTag === undefined) {
-              const fallbackTag = args.testTag ?? args.tag;
-              if (typeof fallbackTag === 'string') args.targetTag = fallbackTag;
+            if (rawAction === 'text' || rawAction === 'input' || rawAction === 'key' || rawAction === 'dismiss_keyboard') {
+              throw new Error(`Action "${rawAction}" belongs to devgen_lite_input_keyboard, not devgen_lite_dispatch_gesture.`);
             }
 
             if (rawAction === 'scroll' || rawAction === 'scroll_down' || rawAction === 'scroll_up' || rawAction === 'scroll_left' || rawAction === 'scroll_right') {
@@ -47,8 +40,6 @@ export async function handleTouchTool(
             const action = rawAction ?? (
               args.direction === 'in' || args.direction === 'out' ? 'pinch'
                 : (args.direction || hasEndCoords) ? 'swipe'
-                : (args.keyCode !== undefined) ? 'key'
-                : (args.text !== undefined) ? 'text'
                 : 'tap'
             );
 
@@ -61,10 +52,16 @@ export async function handleTouchTool(
             if (action === 'pinch') {
               return handleTouchTool(ctx, 'devgen_lite_pinch', args, signal);
             }
+            return handleTouchTool(ctx, 'devgen_lite_tap', args, signal);
+          }
+
+    case 'devgen_lite_input_keyboard': {
+            const rawAction = typeof args.action === 'string' ? args.action.toLowerCase().trim() : undefined;
+            const action = rawAction ?? (args.keyCode !== undefined ? 'key' : 'text');
+
             if (action === 'text' || action === 'input') {
-              const hasTargetCoords = args.x !== undefined && args.y !== undefined;
-              const hasTargetSelector = Boolean(args.targetLabel || args.targetTag || args.testTag || args.tag || args.desc || args.resourceId || args.className);
-              if (args.autoFocus !== false && (hasTargetCoords || hasTargetSelector)) {
+              const hasTargetSelector = Boolean(args.targetLabel || args.targetTag || args.desc || args.resourceId || args.className);
+              if (args.autoFocus !== false && hasTargetSelector) {
                 await handleTouchTool(ctx, 'devgen_lite_tap', {
                   ...args,
                   text: undefined,
@@ -72,7 +69,7 @@ export async function handleTouchTool(
                 }, signal);
                 await sleepAbortable(300, signal);
               }
-              if (args.clearFirst !== false && (args.clearFirst === true || hasTargetSelector || hasTargetCoords)) {
+              if (args.clearFirst !== false && (args.clearFirst === true || (args.autoFocus !== false && hasTargetSelector))) {
                 args.clearFirst = true;
               }
               return handleTouchTool(ctx, 'devgen_lite_input_text', args, signal);
@@ -113,18 +110,18 @@ export async function handleTouchTool(
               };
               return jsonCard(payload);
             }
-            return handleTouchTool(ctx, 'devgen_lite_tap', args, signal);
+            throw new Error(`Invalid action "${action}" for devgen_lite_input_keyboard. Allowed: "text", "key", "dismiss_keyboard".`);
           }
 
     case 'devgen_tap':
     case 'devgen_lite_tap': {
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
             const targetPackage = ctx.resolveTargetPackage(args.targetPackage);
-            const targetLabel = (typeof args.targetLabel === 'string' ? args.targetLabel : typeof args.text === 'string' ? args.text : undefined)?.trim();
+            const targetLabel = typeof args.targetLabel === 'string' ? args.targetLabel.trim() : undefined;
             const desc = typeof args.desc === 'string' ? args.desc.trim() : undefined;
             const resourceId = typeof args.resourceId === 'string' ? args.resourceId.trim() : undefined;
             const className = typeof args.className === 'string' ? args.className.trim() : undefined;
-            const targetTag = (typeof args.targetTag === 'string' ? args.targetTag : typeof args.testTag === 'string' ? args.testTag : typeof args.tag === 'string' ? args.tag : undefined)?.trim();
+            const targetTag = typeof args.targetTag === 'string' ? args.targetTag.trim() : undefined;
 
             let x: number;
             let y: number;
@@ -153,7 +150,7 @@ export async function handleTouchTool(
               if (element.enabled === false) targetStateWarnings.push('disabled');
               if (element.visibleToUser === false) targetStateWarnings.push('hidden');
             } else {
-              throw new Error('Either "x" and "y" coordinates or "targetLabel"/"text"/"desc"/"resourceId"/"targetTag" must be provided for devgen_lite_tap.');
+              throw new Error('Either "x" and "y" coordinates or "targetLabel"/"desc"/"resourceId"/"targetTag" must be provided for devgen_lite_tap.');
             }
 
             const targetStateNotice = targetStateWarnings.length > 0
@@ -342,7 +339,7 @@ export async function handleTouchTool(
               if (args.curved !== undefined) ignoredFlickParams.push('curved');
               if (args.arcFactor !== undefined) ignoredFlickParams.push('arcFactor');
               const ignoredNote = ignoredFlickParams.length > 0
-                ? `ℹ️ Cardinal flick/scroll ignores ${ignoredFlickParams.join(', ')}; pass explicit x1/y1/x2/y2 (or endX/endY) for timed/curved drags.`
+                ? `ℹ️ Cardinal flick/scroll ignores ${ignoredFlickParams.join(', ')}; pass explicit x1/y1/x2/y2 for timed/curved drags.`
                 : undefined;
 
               const shouldSettle = args.settle !== false;
@@ -393,8 +390,8 @@ export async function handleTouchTool(
 
             const rawX1 = args.x1 ?? args.x ?? args.startX;
             const rawY1 = args.y1 ?? args.y ?? args.startY;
-            const rawX2 = args.x2 ?? args.endX ?? args.toX;
-            const rawY2 = args.y2 ?? args.endY ?? args.toY;
+            const rawX2 = args.x2;
+            const rawY2 = args.y2;
             const x1 = parseNumeric(rawX1, 'x1');
             const y1 = parseNumeric(rawY1, 'y1');
             const x2 = parseNumeric(rawX2, 'x2');
@@ -521,7 +518,7 @@ export async function handleTouchTool(
               throw new Error('Parameter "text" is required for devgen_lite_input_text.');
             }
             const text = String(args.text);
-            const isAutoSubmit = args.submit === true || args.pressEnter === true;
+            const isAutoSubmit = args.submit === true;
             const dismissOverriddenBySubmit = isAutoSubmit && args.dismissKeyboard === true;
             const dismissKeyboard = isAutoSubmit ? false : args.dismissKeyboard !== false;
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
@@ -582,7 +579,7 @@ export async function handleTouchTool(
               await ctx.bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
               autoSubmitNote = '\n• Auto-Submit: Dispatched ENTER (keyevent 66)';
               if (dismissOverriddenBySubmit) {
-                autoSubmitNote += ' (dismissKeyboard: true ignored while submit/pressEnter is true)';
+                autoSubmitNote += ' (dismissKeyboard: true ignored while submit is true)';
               }
             }
 

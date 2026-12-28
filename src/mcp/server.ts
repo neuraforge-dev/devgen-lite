@@ -54,6 +54,7 @@ const INTRINSICALLY_LONG_RUNNING_TOOLS = new Set([
 const REGISTERED_TOOL_NAMES = [
   'devgen_lite_capture_screen',
   'devgen_lite_dispatch_gesture',
+  'devgen_lite_input_keyboard',
   'devgen_lite_inspect_screen',
   'devgen_lite_wait_for_change',
   'devgen_lite_capture_motion_reel',
@@ -77,11 +78,15 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'targetPackage', 'x', 'y', 'width', 'height', 'crop', 'scale', 'maxDimension', 'serial', 'force',
   ]),
   devgen_lite_dispatch_gesture: new Set([
-    'action', 'x', 'y', 'x1', 'y1', 'targetLabel', 'text', 'desc', 'resourceId', 'targetTag', 'tag', 'testTag', 'className',
-    'durationMs', 'x2', 'y2', 'endX', 'endY', 'toX', 'toY', 'direction', 'velocity', 'curved', 'arcFactor', 'centerX', 'centerY',
-    'distance', 'angleDegrees', 'startX', 'startY', 'distanceFactor', 'refreshRateHz', 'keyCode', 'autoFocus', 'dismissKeyboard',
-    'submit', 'pressEnter', 'clearFirst', 'clearCount', 'verifyDelivery', 'settle', 'settleTimeoutMs', 'inspectFeedback', 'radius',
-    'targetPackage', 'serial',
+    'action', 'x', 'y', 'x1', 'y1', 'targetLabel', 'desc', 'resourceId', 'targetTag', 'className',
+    'durationMs', 'x2', 'y2', 'direction', 'velocity', 'curved', 'arcFactor', 'centerX', 'centerY',
+    'distance', 'angleDegrees', 'startX', 'startY', 'distanceFactor', 'refreshRateHz',
+    'settle', 'settleTimeoutMs', 'inspectFeedback', 'radius', 'targetPackage', 'serial',
+  ]),
+  devgen_lite_input_keyboard: new Set([
+    'action', 'text', 'keyCode', 'autoFocus', 'clearFirst', 'clearCount', 'submit', 'dismissKeyboard',
+    'verifyDelivery', 'targetLabel', 'desc', 'resourceId', 'targetTag', 'className',
+    'settle', 'settleTimeoutMs', 'targetPackage', 'serial',
   ]),
   devgen_lite_inspect_screen: new Set([
     'includeIcons', 'allTexts', 'verbose', 'trackLayoutShift', 'sampleWindowMs', 'targetPackage', 'fresh', 'forceFresh', 'serial',
@@ -142,7 +147,8 @@ const DEVGEN_SERVER_INSTRUCTIONS = `DevGen Lite is a local stateless Android MCP
 ADB REPLACEMENT ROUTING (use devgen_lite_* instead of ad-hoc adb shell commands):
 - uiautomator dump -> devgen_lite_inspect_screen (text tokens; coverage is incomplete)
 - screencap -> devgen_lite_capture_screen
-- input tap/swipe/text/key -> devgen_lite_dispatch_gesture (settle: true default; skip wait_for_change after settled gestures)
+- input tap/swipe -> devgen_lite_dispatch_gesture (settle: true default; skip wait_for_change after settled gestures)
+- input text/keyevent -> devgen_lite_input_keyboard (settle: true default; tap unlabeled fields first + autoFocus: false)
 - screenrecord / animations -> devgen_lite_capture_motion_reel (2-step: Step 1 uncropped full-frame + telemetry -> Step 2 clipId + crop + timestampsMs[])
 - dumpsys meminfo/cpu/gfxinfo -> devgen_lite_get_app_telemetry (measureLaunchSpeed force-stops app)
 - numeric pixel-diff % -> devgen_lite_extract_motion_physics
@@ -250,7 +256,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_dispatch_gesture',
-            description: 'Tap, swipe, scroll/fling, pinch, type text, press keys, or dismiss keyboard on Android (use instead of adb shell input). Pixel differences do not establish a ripple, pressed state, or intended outcome. Not transactional: partial effects can remain on failure. settle:true (default) runs settle watch and returns Next Screen Elements; settle:false skips post-contact observation while running the drift/crash probe.',
+            description: 'Tap, press-and-hold, swipe, scroll, fling, or pinch on Android (use instead of adb shell input tap/swipe). Pixel differences do not establish a ripple, pressed state, or intended outcome. Not transactional: partial effects can remain on failure. settle:true (default) runs settle watch and returns Next Screen Elements; settle:false skips post-contact observation while running the drift/crash probe.',
             annotations: {
               readOnlyHint: false,
               destructiveHint: false,
@@ -263,7 +269,7 @@ export class DevGenLiteMcpServer implements ServerContext {
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['tap', 'press_and_hold', 'swipe', 'scroll', 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right', 'fling', 'pinch', 'text', 'key', 'dismiss_keyboard'],
+                  enum: ['tap', 'press_and_hold', 'swipe', 'scroll', 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right', 'fling', 'pinch'],
                   description: 'Action (inferred if omitted). For scroll_*, direction is finger swipe movement (not viewport scroll direction): scroll_down drags finger downward (reveals above); scroll_up drags finger upward (reveals below); scroll_left reveals right; scroll_right reveals left. "scroll" defaults to "down".',
                 },
                 x: { type: 'number', description: 'X (0-1 or px).' },
@@ -271,20 +277,13 @@ export class DevGenLiteMcpServer implements ServerContext {
                 x1: { type: 'number', description: 'Alias: x/startX.' },
                 y1: { type: 'number', description: 'Alias: y/startY.' },
                 targetLabel: { type: 'string', description: 'Text/desc/id selector.' },
-                text: { type: 'string', description: 'Text to type, or targetLabel alias. "%s"=space; tabs may drop; non-ASCII uses DevGenClip (API 34 + shell_v2). Targeted "text" defaults clearFirst:true.' },
                 desc: { type: 'string', description: 'Content-desc.' },
                 resourceId: { type: 'string', description: 'Resource-id.' },
                 targetTag: { type: 'string', description: 'testTag/id/desc selector.' },
-                tag: { type: 'string', description: 'Alias: targetTag.' },
-                testTag: { type: 'string', description: 'Alias: targetTag.' },
                 className: { type: 'string', description: 'Class substring.' },
                 durationMs: { type: 'number', description: 'Duration ms for tap/swipe/pinch (65; 600 hold); not an input for "text". Direction-based fling ignores this value. Returned durationMs excludes the post-contact settle watch.' },
                 x2: { type: 'number', description: 'End X.' },
                 y2: { type: 'number', description: 'End Y.' },
-                endX: { type: 'number', description: 'Alias: x2.' },
-                endY: { type: 'number', description: 'Alias: y2.' },
-                toX: { type: 'number', description: 'Alias: x2.' },
-                toY: { type: 'number', description: 'Alias: y2.' },
                 direction: { type: 'string', enum: ['up', 'down', 'left', 'right', 'in', 'out'], description: 'Cardinal finger-movement direction for swipe/fling/scroll (not viewport direction), or "in"/"out" for pinch.' },
                 velocity: { type: 'string', enum: ['normal', 'fast'], description: 'normal|fast.' },
                 curved: { type: 'boolean', description: 'Bezier path (false).' },
@@ -297,18 +296,48 @@ export class DevGenLiteMcpServer implements ServerContext {
                 startY: { type: 'number', description: 'Fling Y.' },
                 distanceFactor: { type: 'number', description: 'Fling factor.' },
                 refreshRateHz: { type: 'number', description: 'Display Hz.' },
-                keyCode: { type: 'number', description: 'Keyevent code (4 BACK; 66 ENTER).' },
-                autoFocus: { type: 'boolean', description: 'Focus before type (true).' },
-                dismissKeyboard: { type: 'boolean', description: 'Hide IME (true).' },
-                submit: { type: 'boolean', description: 'Send ENTER (false).' },
-                pressEnter: { type: 'boolean', description: 'Alias: submit.' },
-                clearFirst: { type: 'boolean', description: 'Clear first.' },
-                clearCount: { type: 'number', description: 'Clear backspaces.' },
-                verifyDelivery: { type: 'boolean', description: 'Verify typed text (true); false to skip the delivery-verification dump.' },
                 settle: { type: 'boolean', description: 'Wait for settling (true). When false on flick, revealsContent is omitted.' },
                 settleTimeoutMs: { type: 'number', description: 'Settle budget ms (1200); bounds when each new hierarchy dump may start.' },
                 inspectFeedback: { type: 'boolean', description: 'Pre/post crop (false).' },
                 radius: { type: 'number', description: 'Crop radius px (90).' },
+                targetPackage: { type: 'string', description: 'Expected package.' },
+                serial: { type: 'string', description: 'Device serial (FIFO).' },
+              },
+            },
+          },
+          {
+            name: 'devgen_lite_input_keyboard',
+            description: 'Type text, press hardware keys, or dismiss the keyboard on Android (use instead of adb shell input text/keyevent). For unlabeled coordinate-only fields, tap via devgen_lite_dispatch_gesture first and pass autoFocus: false. Not transactional: partial effects can remain on failure. settle:true (default) runs settle watch and returns Next Screen Elements.',
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: true,
+            },
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                action: {
+                  type: 'string',
+                  enum: ['text', 'key', 'dismiss_keyboard'],
+                  description: 'Action (inferred from keyCode/text if omitted).',
+                },
+                text: { type: 'string', description: 'Text to type. "%s"=space; tabs may drop; non-ASCII uses DevGenClip (API 34 + shell_v2). Targeted "text" defaults clearFirst:true.' },
+                keyCode: { type: 'number', description: 'Keyevent code (4 BACK; 66 ENTER).' },
+                autoFocus: { type: 'boolean', description: 'Focus selector before typing (true).' },
+                clearFirst: { type: 'boolean', description: 'Clear field first.' },
+                clearCount: { type: 'number', description: 'Clear backspaces (requires clearFirst:true).' },
+                submit: { type: 'boolean', description: 'Send ENTER (false).' },
+                dismissKeyboard: { type: 'boolean', description: 'Hide IME (true).' },
+                verifyDelivery: { type: 'boolean', description: 'Verify typed text (true); false to skip the delivery-verification dump.' },
+                targetLabel: { type: 'string', description: 'Focus text/desc/id selector.' },
+                desc: { type: 'string', description: 'Focus content-desc.' },
+                resourceId: { type: 'string', description: 'Focus resource-id.' },
+                targetTag: { type: 'string', description: 'Focus testTag/id/desc selector.' },
+                className: { type: 'string', description: 'Focus class substring.' },
+                settle: { type: 'boolean', description: 'Wait for settling (true).' },
+                settleTimeoutMs: { type: 'number', description: 'Settle budget ms (800); bounds when each new hierarchy dump may start.' },
                 targetPackage: { type: 'string', description: 'Expected package.' },
                 serial: { type: 'string', description: 'Device serial (FIFO).' },
               },
@@ -562,9 +591,11 @@ export class DevGenLiteMcpServer implements ServerContext {
 
         const argsRecord = (args ?? {}) as Record<string, unknown>;
         const allowedProps = TOOL_ALLOWED_PROPERTIES[canonicalName] ?? (
-          (INTERNAL_DISPATCH_TARGETS as readonly string[]).includes(canonicalName)
-            ? TOOL_ALLOWED_PROPERTIES['devgen_lite_dispatch_gesture']
-            : undefined
+          canonicalName === 'devgen_lite_input_text'
+            ? TOOL_ALLOWED_PROPERTIES['devgen_lite_input_keyboard']
+            : (INTERNAL_DISPATCH_TARGETS as readonly string[]).includes(canonicalName)
+              ? TOOL_ALLOWED_PROPERTIES['devgen_lite_dispatch_gesture']
+              : undefined
         );
         if (allowedProps) {
           for (const key of Object.keys(argsRecord)) {
