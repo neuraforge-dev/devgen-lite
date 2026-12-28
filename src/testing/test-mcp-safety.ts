@@ -1337,6 +1337,44 @@ test('all registered tools declare additionalProperties: false and reject unknow
   assert.match(textContent, /Invalid argument "samplingWindowMs"/);
 });
 
+test('all 7 tools expose accurate MCP annotations and slim instructions pair with full prompt', async () => {
+  const mcp = new DevGenLiteMcpServer() as unknown as { server: Server };
+  const client = new Client({ name: 'annotations-audit', version: '1.0.0' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await mcp.server.connect(st);
+  await client.connect(ct);
+
+  const instructions = client.getInstructions() ?? '';
+  assert.ok(instructions.length > 0 && instructions.length <= 1600,
+    `Expected compact initialize.instructions <= 1600 chars, got ${instructions.length}`);
+  for (const route of ['uiautomator dump', 'screencap', 'input tap', 'screenrecord', 'dumpsys', 'devgen_lite_hardware_instrument']) {
+    assert.ok(instructions.includes(route), `initialize.instructions missing routing cue: ${route}`);
+  }
+  assert.ok(!instructions.includes('TASK AUTHORITY & EVIDENCE CONTRACT'),
+    'Full OPERATIONAL_GUIDANCE should stay lazy inside devgen_lite_hardware_instrument prompt');
+
+  const promptRes = await client.getPrompt({ name: 'devgen_lite_hardware_instrument' });
+  const promptText = promptRes.messages.map((m) => (m.content as { text?: string }).text ?? '').join('\n');
+  assert.ok(promptText.includes('TASK AUTHORITY & EVIDENCE CONTRACT'), 'Prompt must include full OPERATIONAL_GUIDANCE');
+  assert.ok(promptText.includes('Terminal Read Economy'), 'Prompt must include Terminal Read Economy');
+  assert.ok(promptText.length > instructions.length, 'Prompt must carry more guidance than slim initialize.instructions');
+
+  const expectedAnnotations: Record<string, Record<string, boolean>> = {
+    devgen_lite_inspect_screen: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    devgen_lite_capture_screen: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    devgen_lite_wait_for_change: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    devgen_lite_capture_motion_reel: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    devgen_lite_extract_motion_physics: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    devgen_lite_dispatch_gesture: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    devgen_lite_get_app_telemetry: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  };
+  const tools = (await client.listTools()).tools;
+  assert.equal(tools.length, 7);
+  for (const tool of tools) {
+    assert.deepEqual(tool.annotations, expectedAnnotations[tool.name], `Unexpected annotations for ${tool.name}`);
+  }
+});
+
 test('package preview excludes compiled tests and preserves runtime assets', async () => {
   const repository = fileURLToPath(new URL('../../', import.meta.url));
   const command = process.platform === 'win32' ? 'cmd.exe' : 'npm';
