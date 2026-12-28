@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-28
+
+### Security & Privacy
+- Added an optional `sensitive` flag to `assertShellOutputSucceeded()` (moved to the dependency-neutral leaf module `src/device/runtime-constants.ts` and re-exported from `src/device/adb-bridge.ts`, zero circular imports) and passed `sensitive = true` in `typeLinesWithEnter()` (`src/touch/touch-engine.ts`) so exit-0 error stdout from `input text` throws `Text input failed [sensitive payload omitted]` without leaking raw payload lines or substrings (#113).
+- Added multiline per-line redaction defense-in-depth in `FrictionLogger.sanitizeError()` (`src/mcp/friction-logger.ts`), splitting on `/\r?\n/` with a trimmed minimum-length `>= 4` and enum-allowlist guard so short lines cannot corrupt ordinary error text (#113).
+- Guarded `encodeURIComponent(value)` in `FrictionLogger.sanitizeError()` with `try/catch` so unpaired UTF-16 surrogates (`\uD800`, `\uDC00`) never throw `URIError` / JSON-RPC `-32603` or skip `FrictionLogger.record()` `stderr` logging, while preserving all other redaction variants (#113).
+
+### Fixed
+- **Motion Reel Trigger Verification (#113):** Applied `assertShellOutputSucceeded(triggerOut, 'Motion trigger')` in `executeMotionTrigger()` (`src/vision/slice-helper.ts`) so exit-0 shell error stdout triggers existing `screenrecord` cleanup and no-retry handling.
+
+### Changed
+- Bumped `package.json` and `package-lock.json` to `2.0.4` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Added regression tests in `src/testing/test-execution.ts`, `src/testing/test-mcp-safety.ts`, and `src/testing/test-visual-integrity.ts` (`358/358` automated tests passing) (#113).
+
+### Validation Notes
+- Verified locally and in CI via `npm run check:privacy`, `npm run check`, stdio protocol handshake (`npm run test-mcp -- --protocol-only`), `npm pack --dry-run`, and `npm audit --omit=dev`. Live Android device smoke testing was **not** performed for this patch batch.
+
 ## [2.0.3] - 2026-12-28
 
 ### Security & Privacy
