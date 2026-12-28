@@ -228,8 +228,14 @@ export async function handleMotionTool(
       const dedupInputNotice = sheet.dedupedInputCount && sheet.dedupedInputCount > 0
         ? `Deduplicated ${sheet.dedupedInputCount} duplicate input timestamp(s) from timestampsMs.`
         : undefined;
-      const telemetrySummary = sheet.telemetry
-        ? `Telemetry (raw YUV 16x16, ${sheet.telemetry.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): unionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`
+      const telemetryRows = !sheet.reusedClip && sheet.telemetry && sheet.telemetry.length > 0
+        ? sheet.telemetry
+        : undefined;
+      const telemetrySummary = telemetryRows
+        ? [
+            `Telemetry (raw YUV 16x16, ${telemetryRows.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): physicalSize=${sheet.physicalSize ? `${sheet.physicalSize.width}x${sheet.physicalSize.height}` : 'unknown'} | recordingSize=${sheet.recordingSize.width}x${sheet.recordingSize.height} | unionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
+            `telemetry=${JSON.stringify(telemetryRows)}`,
+          ].join('\n')
         : undefined;
 
       const lines: string[] = [

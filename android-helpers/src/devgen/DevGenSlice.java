@@ -631,10 +631,13 @@ public final class DevGenSlice {
             int unionMaxX = -1;
             int unionMaxY = -1;
             int[] argbScratch = null;
+            YuvRowScratch rowScratch = new YuvRowScratch();
             int decodedFrameCount = 0;
             long firstFramePtsUs = -1L;
             long lastFramePtsUs = -1L;
 
+            // Phase 1: Full-rate telemetry (when enabled) + PTS winner matching only.
+            // Zero convertCropToTile(), zero computeCropYuvHash(), and zero Bitmap allocations here.
             while (!outputDone) {
                 if (System.currentTimeMillis() > deadlineMs) {
                     return null;
@@ -730,7 +733,7 @@ public final class DevGenSlice {
 
                         // 1. Single-pass 16x16 signed YUV block-mean telemetry
                         if (parsed.emitTelemetry) {
-                            computeYuvBlockMeans(planes, cropRect, currY, currU, currV);
+                            computeYuvBlockMeans(planes, cropRect, currY, currU, currV, rowScratch);
                             if (!hasPrevTelemetry) {
                                 System.arraycopy(currY, 0, baseY, 0, TELEMETRY_BLOCK_COUNT);
                                 System.arraycopy(currU, 0, baseU, 0, TELEMETRY_BLOCK_COUNT);
@@ -770,45 +773,16 @@ public final class DevGenSlice {
                             float[] tmpV = prevV; prevV = currV; currV = tmpV;
                         }
 
-                        // 2. Match this decoded frame against any requested timestamp where it is strictly closer
-                        Bitmap frameTile = null;
-                        String frameUnscaledHash = null;
-                        int cx = clampedCrop != null ? clampedCrop.x : 0;
-                        int cy = clampedCrop != null ? clampedCrop.y : 0;
-                        int cw = clampedCrop != null ? clampedCrop.w : imgW;
-                        int ch = clampedCrop != null ? clampedCrop.h : imgH;
-
+                        // 2. Record only winning PTS/distance per requested target (zero Bitmap work in Phase 1).
                         for (int k = 0; k < finalFrameCount; k++) {
                             long distUs = Math.abs(ptsUs - requestedUs[k]);
                             if (distUs < bestDistUs[k]) {
-                                if (frameTile == null) {
-                                    if (argbScratch == null || argbScratch.length < cw * ch) {
-                                        argbScratch = new int[cw * ch];
-                                    }
-                                    frameTile = convertCropToTile(
-                                            planes,
-                                            cropRect,
-                                            cx,
-                                            cy,
-                                            cw,
-                                            ch,
-                                            tileWidth,
-                                            tileHeight,
-                                            colorStandard,
-                                            colorRange,
-                                            argbScratch);
-                                    frameUnscaledHash = computeCropYuvHash(planes, cropRect, cx, cy, cw, ch);
-                                    allocatedTiles.add(frameTile);
-                                }
                                 bestDistUs[k] = distUs;
                                 bestPtsUs[k] = ptsUs;
                                 actualPtsMs[k] = Long.valueOf(tMs);
-                                bestTiles[k] = frameTile;
-                                unscaledHashes[k] = frameUnscaledHash;
                             }
                         }
 
-                        // Early-exit optimization for Step 2 when telemetry is disabled and all targets are passed.
                         if (!parsed.emitTelemetry && ptsUs > lastRequestedUs + STEP2_EARLY_STOP_TAIL_US) {
                             outputDone = true;
                         }
@@ -828,6 +802,152 @@ public final class DevGenSlice {
             if (decodedFrameCount == 0) {
                 return null;
             }
+            for (int k = 0; k < finalFrameCount; k++) {
+                if (bestPtsUs[k] < 0L) {
+                    return null;
+                }
+            }
+
+            // Collect sorted unique winning PTS targets for Phase 2 exact extraction.
+            long[] sortedWinners = Arrays.copyOf(bestPtsUs, finalFrameCount);
+            Arrays.sort(sortedWinners);
+            long[] uniqueTargetPtsUs = new long[finalFrameCount];
+            int uniqueCount = 0;
+            for (int i = 0; i < sortedWinners.length; i++) {
+                if (uniqueCount == 0 || sortedWinners[i] != uniqueTargetPtsUs[uniqueCount - 1]) {
+                    uniqueTargetPtsUs[uniqueCount++] = sortedWinners[i];
+                }
+            }
+            long minTargetPtsUs = uniqueTargetPtsUs[0];
+            long maxTargetPtsUs = uniqueTargetPtsUs[uniqueCount - 1];
+            boolean[] extractedUnique = new boolean[uniqueCount];
+            int extractedCount = 0;
+
+            // Phase 2: Seek once to preceding sync frame and convert/hash only the unique winning frames.
+            extractor.seekTo(Math.max(0L, minTargetPtsUs - STEP2_SEEK_LEAD_US), MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            codec.flush();
+            inputDone = false;
+            outputDone = false;
+            emptyOutputPolls = 0;
+
+            int cx = clampedCrop != null ? clampedCrop.x : 0;
+            int cy = clampedCrop != null ? clampedCrop.y : 0;
+            int cw = clampedCrop != null ? clampedCrop.w : formatW;
+            int ch = clampedCrop != null ? clampedCrop.h : formatH;
+
+            while (!outputDone) {
+                if (System.currentTimeMillis() > deadlineMs) {
+                    return null;
+                }
+
+                if (!inputDone) {
+                    int inIdx = codec.dequeueInputBuffer(CODEC_DEQUEUE_TIMEOUT_US);
+                    if (inIdx >= 0) {
+                        ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                        if (inBuf == null) {
+                            return null;
+                        }
+                        int sampleSize = extractor.readSampleData(inBuf, 0);
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            inputDone = true;
+                        } else {
+                            long ptsUs = extractor.getSampleTime();
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, Math.max(0L, ptsUs), 0);
+                            extractor.advance();
+                        }
+                    }
+                }
+
+                int outIdx = codec.dequeueOutputBuffer(bufferInfo, CODEC_DEQUEUE_TIMEOUT_US);
+                if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if (inputDone) {
+                        emptyOutputPolls++;
+                        if (emptyOutputPolls > CODEC_MAX_EMPTY_OUTPUT_POLLS) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                emptyOutputPolls = 0;
+
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat outFmt = codec.getOutputFormat();
+                    if (outFmt.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
+                        colorStandard = outFmt.getInteger(MediaFormat.KEY_COLOR_STANDARD);
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_COLOR_RANGE)) {
+                        colorRange = outFmt.getInteger(MediaFormat.KEY_COLOR_RANGE);
+                    }
+                    continue;
+                }
+
+                if (outIdx < 0) {
+                    continue;
+                }
+
+                boolean isEos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                if (bufferInfo.size > 0) {
+                    long ptsUs = Math.max(0L, bufferInfo.presentationTimeUs);
+                    int matchIdx = Arrays.binarySearch(uniqueTargetPtsUs, 0, uniqueCount, ptsUs);
+                    if (matchIdx >= 0 && !extractedUnique[matchIdx]) {
+                        Image image = codec.getOutputImage(outIdx);
+                        try {
+                            if (image == null || image.getFormat() != ImageFormat.YUV_420_888) {
+                                return null;
+                            }
+                            Image.Plane[] planes = image.getPlanes();
+                            if (planes == null || planes.length < 3) {
+                                return null;
+                            }
+                            Rect cropRect = image.getCropRect();
+                            if (cropRect.width() <= 0 || cropRect.height() <= 0) {
+                                return null;
+                            }
+                            if (argbScratch == null || argbScratch.length < cw * ch) {
+                                argbScratch = new int[cw * ch];
+                            }
+                            Bitmap frameTile = convertCropToTile(
+                                    planes,
+                                    cropRect,
+                                    cx,
+                                    cy,
+                                    cw,
+                                    ch,
+                                    tileWidth,
+                                    tileHeight,
+                                    colorStandard,
+                                    colorRange,
+                                    argbScratch,
+                                    rowScratch);
+                            String frameUnscaledHash = computeCropYuvHash(planes, cropRect, cx, cy, cw, ch, rowScratch);
+                            allocatedTiles.add(frameTile);
+                            for (int k = 0; k < finalFrameCount; k++) {
+                                if (bestPtsUs[k] == ptsUs) {
+                                    bestTiles[k] = frameTile;
+                                    unscaledHashes[k] = frameUnscaledHash;
+                                }
+                            }
+                            extractedUnique[matchIdx] = true;
+                            extractedCount++;
+                        } finally {
+                            if (image != null) {
+                                image.close();
+                            }
+                        }
+                    }
+
+                    if (extractedCount >= uniqueCount || ptsUs > maxTargetPtsUs + STEP2_EARLY_STOP_TAIL_US) {
+                        outputDone = true;
+                    }
+                }
+
+                codec.releaseOutputBuffer(outIdx, false);
+                if (isEos) {
+                    outputDone = true;
+                }
+            }
+
             for (int k = 0; k < finalFrameCount; k++) {
                 if (bestTiles[k] == null) {
                     return null;
@@ -928,12 +1048,75 @@ public final class DevGenSlice {
         }
     }
 
+    private static final class YuvRowScratch {
+        byte[] yRow = new byte[0];
+        byte[] uRow = new byte[0];
+        byte[] vRow = new byte[0];
+        byte[] hashYRow = new byte[0];
+        byte[] hashUvRow = new byte[0];
+
+        void ensureY(int size) {
+            if (this.yRow.length < size) {
+                this.yRow = new byte[size];
+            }
+        }
+
+        void ensureU(int size) {
+            if (this.uRow.length < size) {
+                this.uRow = new byte[size];
+            }
+        }
+
+        void ensureV(int size) {
+            if (this.vRow.length < size) {
+                this.vRow = new byte[size];
+            }
+        }
+
+        void ensureHashRows(int yLen, int uvLen) {
+            if (this.hashYRow.length < yLen) {
+                this.hashYRow = new byte[yLen];
+            }
+            if (this.hashUvRow.length < uvLen) {
+                this.hashUvRow = new byte[uvLen];
+            }
+        }
+    }
+
+    private static int readPlaneRow(
+            ByteBuffer buf,
+            int limit,
+            int rowOff,
+            int startCol,
+            int count,
+            int pxStride,
+            byte[] dst) {
+        if (count <= 0) {
+            return 0;
+        }
+        int startIdx = rowOff + startCol * pxStride;
+        if (startIdx < 0 || startIdx >= limit) {
+            return 0;
+        }
+        int needed = (count - 1) * pxStride + 1;
+        int avail = Math.min(needed, limit - startIdx);
+        if (avail <= 0) {
+            return 0;
+        }
+        int oldPos = buf.position();
+        buf.position(startIdx);
+        buf.get(dst, 0, avail);
+        buf.position(oldPos);
+        return avail;
+    }
+
     private static void computeYuvBlockMeans(
             Image.Plane[] planes,
             Rect cropRect,
             float[] outY,
             float[] outU,
-            float[] outV) {
+            float[] outV,
+            YuvRowScratch scratch) {
         int cropLeft = cropRect.left;
         int cropTop = cropRect.top;
         int imgW = cropRect.width();
@@ -952,6 +1135,36 @@ public final class DevGenSlice {
         int uLimit = uBuf.limit();
         int vLimit = vBuf.limit();
 
+        int uvStartCol = cropLeft >> 1;
+        int uvEndCol = (cropLeft + imgW - 1) >> 1;
+        int uvCount = Math.max(0, uvEndCol - uvStartCol + 1);
+        scratch.ensureY((imgW - 1) * yPxStride + 1);
+        scratch.ensureU(uvCount > 0 ? (uvCount - 1) * uPxStride + 1 : 0);
+        scratch.ensureV(uvCount > 0 ? (uvCount - 1) * vPxStride + 1 : 0);
+        byte[] yRow = scratch.yRow;
+        byte[] uRow = scratch.uRow;
+        byte[] vRow = scratch.vRow;
+
+        int[] xStarts = new int[TELEMETRY_COLS];
+        int[] xEnds = new int[TELEMETRY_COLS];
+        int[] stepXs = new int[TELEMETRY_COLS];
+        for (int bx = 0; bx < TELEMETRY_COLS; bx++) {
+            int xs = (bx * imgW) / TELEMETRY_COLS;
+            int xe = ((bx + 1) * imgW) / TELEMETRY_COLS;
+            if (xe <= xs) {
+                xe = Math.min(imgW, xs + 1);
+            }
+            xStarts[bx] = xs;
+            xEnds[bx] = xe;
+            stepXs[bx] = Math.max(1, Math.min(8, (xe - xs) / 8));
+        }
+
+        long[] sumY = new long[TELEMETRY_COLS];
+        long[] sumU = new long[TELEMETRY_COLS];
+        long[] sumV = new long[TELEMETRY_COLS];
+        int[] countY = new int[TELEMETRY_COLS];
+        int[] countUV = new int[TELEMETRY_COLS];
+
         for (int by = 0; by < TELEMETRY_ROWS; by++) {
             int yStart = (by * imgH) / TELEMETRY_ROWS;
             int yEnd = ((by + 1) * imgH) / TELEMETRY_ROWS;
@@ -960,49 +1173,66 @@ public final class DevGenSlice {
             }
             int stepY = Math.max(1, Math.min(8, (yEnd - yStart) / 8));
 
-            for (int bx = 0; bx < TELEMETRY_COLS; bx++) {
-                int xStart = (bx * imgW) / TELEMETRY_COLS;
-                int xEnd = ((bx + 1) * imgW) / TELEMETRY_COLS;
-                if (xEnd <= xStart) {
-                    xEnd = Math.min(imgW, xStart + 1);
+            Arrays.fill(sumY, 0L);
+            Arrays.fill(sumU, 0L);
+            Arrays.fill(sumV, 0L);
+            Arrays.fill(countY, 0);
+            Arrays.fill(countUV, 0);
+
+            int lastUvRow = -1;
+            int uAvail = 0;
+            int vAvail = 0;
+
+            for (int y = yStart; y < yEnd; y += stepY) {
+                int absY = cropTop + y;
+                int yAvail = readPlaneRow(yBuf, yLimit, absY * yRowStride, cropLeft, imgW, yPxStride, yRow);
+                int uvRow = absY >> 1;
+                if (uvRow != lastUvRow) {
+                    uAvail = readPlaneRow(uBuf, uLimit, uvRow * uRowStride, uvStartCol, uvCount, uPxStride, uRow);
+                    vAvail = readPlaneRow(vBuf, vLimit, uvRow * vRowStride, uvStartCol, uvCount, vPxStride, vRow);
+                    lastUvRow = uvRow;
                 }
-                int stepX = Math.max(1, Math.min(8, (xEnd - xStart) / 8));
 
-                long sumY = 0L;
-                long sumU = 0L;
-                long sumV = 0L;
-                int countY = 0;
-                int countUV = 0;
+                for (int bx = 0; bx < TELEMETRY_COLS; bx++) {
+                    int xs = xStarts[bx];
+                    int xe = xEnds[bx];
+                    int st = stepXs[bx];
+                    long sy = sumY[bx];
+                    long su = sumU[bx];
+                    long sv = sumV[bx];
+                    int cy = countY[bx];
+                    int cuv = countUV[bx];
 
-                for (int y = yStart; y < yEnd; y += stepY) {
-                    int absY = cropTop + y;
-                    int yRowOff = absY * yRowStride;
-                    int uvRow = absY >> 1;
-                    int uRowOff = uvRow * uRowStride;
-                    int vRowOff = uvRow * vRowStride;
-
-                    for (int x = xStart; x < xEnd; x += stepX) {
-                        int absX = cropLeft + x;
-                        int yIdx = yRowOff + absX * yPxStride;
-                        if (yIdx >= 0 && yIdx < yLimit) {
-                            sumY += (yBuf.get(yIdx) & 0xFF);
-                            countY++;
+                    for (int x = xs; x < xe; x += st) {
+                        int yOff = x * yPxStride;
+                        if (yOff >= 0 && yOff < yAvail) {
+                            sy += (yRow[yOff] & 0xFF);
+                            cy++;
                         }
-                        int uvCol = absX >> 1;
-                        int uIdx = uRowOff + uvCol * uPxStride;
-                        int vIdx = vRowOff + uvCol * vPxStride;
-                        if (uIdx >= 0 && uIdx < uLimit && vIdx >= 0 && vIdx < vLimit) {
-                            sumU += (uBuf.get(uIdx) & 0xFF);
-                            sumV += (vBuf.get(vIdx) & 0xFF);
-                            countUV++;
+                        int uvRel = ((cropLeft + x) >> 1) - uvStartCol;
+                        int uOff = uvRel * uPxStride;
+                        int vOff = uvRel * vPxStride;
+                        if (uOff >= 0 && uOff < uAvail && vOff >= 0 && vOff < vAvail) {
+                            su += (uRow[uOff] & 0xFF);
+                            sv += (vRow[vOff] & 0xFF);
+                            cuv++;
                         }
                     }
-                }
 
-                int blockIdx = by * TELEMETRY_COLS + bx;
-                outY[blockIdx] = countY > 0 ? ((float) sumY / (float) countY) : 0f;
-                outU[blockIdx] = countUV > 0 ? ((float) sumU / (float) countUV) : 0f;
-                outV[blockIdx] = countUV > 0 ? ((float) sumV / (float) countUV) : 0f;
+                    sumY[bx] = sy;
+                    sumU[bx] = su;
+                    sumV[bx] = sv;
+                    countY[bx] = cy;
+                    countUV[bx] = cuv;
+                }
+            }
+
+            int rowBase = by * TELEMETRY_COLS;
+            for (int bx = 0; bx < TELEMETRY_COLS; bx++) {
+                int blockIdx = rowBase + bx;
+                outY[blockIdx] = countY[bx] > 0 ? ((float) sumY[bx] / (float) countY[bx]) : 0f;
+                outU[blockIdx] = countUV[bx] > 0 ? ((float) sumU[bx] / (float) countUV[bx]) : 0f;
+                outV[blockIdx] = countUV[bx] > 0 ? ((float) sumV[bx] / (float) countUV[bx]) : 0f;
             }
         }
     }
@@ -1102,7 +1332,8 @@ public final class DevGenSlice {
             int tileHeight,
             int colorStandard,
             int colorRange,
-            int[] argb) {
+            int[] argb,
+            YuvRowScratch scratch) {
         int cropLeft = cropRect.left;
         int cropTop = cropRect.top;
         ByteBuffer yBuf = planes[0].getBuffer();
@@ -1128,23 +1359,39 @@ public final class DevGenSlice {
         int bU = isFullRange ? (isBt709 ? 475 : 454) : (isBt709 ? 541 : 516);
         int yOffset = isFullRange ? 0 : 16;
 
+        int startAbsX = cropLeft + cx;
+        int uvStartCol = startAbsX >> 1;
+        int uvEndCol = (startAbsX + cw - 1) >> 1;
+        int uvCount = Math.max(0, uvEndCol - uvStartCol + 1);
+        scratch.ensureY((cw - 1) * yPxStride + 1);
+        scratch.ensureU(uvCount > 0 ? (uvCount - 1) * uPxStride + 1 : 0);
+        scratch.ensureV(uvCount > 0 ? (uvCount - 1) * vPxStride + 1 : 0);
+        byte[] yRow = scratch.yRow;
+        byte[] uRow = scratch.uRow;
+        byte[] vRow = scratch.vRow;
+
+        int lastUvRow = -1;
+        int uAvail = 0;
+        int vAvail = 0;
         int outIdx = 0;
         for (int row = 0; row < ch; row++) {
             int absY = cropTop + cy + row;
-            int yRowOff = absY * yRowStride;
+            int yAvail = readPlaneRow(yBuf, yLimit, absY * yRowStride, startAbsX, cw, yPxStride, yRow);
             int uvRow = absY >> 1;
-            int uRowOff = uvRow * uRowStride;
-            int vRowOff = uvRow * vRowStride;
+            if (uvRow != lastUvRow) {
+                uAvail = readPlaneRow(uBuf, uLimit, uvRow * uRowStride, uvStartCol, uvCount, uPxStride, uRow);
+                vAvail = readPlaneRow(vBuf, vLimit, uvRow * vRowStride, uvStartCol, uvCount, vPxStride, vRow);
+                lastUvRow = uvRow;
+            }
 
             for (int col = 0; col < cw; col++) {
-                int absX = cropLeft + cx + col;
-                int yIdx = yRowOff + absX * yPxStride;
-                int yVal = (yIdx >= 0 && yIdx < yLimit) ? (yBuf.get(yIdx) & 0xFF) : 0;
-                int uvCol = absX >> 1;
-                int uIdx = uRowOff + uvCol * uPxStride;
-                int vIdx = vRowOff + uvCol * vPxStride;
-                int uVal = (uIdx >= 0 && uIdx < uLimit) ? (uBuf.get(uIdx) & 0xFF) : 128;
-                int vVal = (vIdx >= 0 && vIdx < vLimit) ? (vBuf.get(vIdx) & 0xFF) : 128;
+                int yOff = col * yPxStride;
+                int yVal = (yOff >= 0 && yOff < yAvail) ? (yRow[yOff] & 0xFF) : 0;
+                int uvRel = ((startAbsX + col) >> 1) - uvStartCol;
+                int uOff = uvRel * uPxStride;
+                int vOff = uvRel * vPxStride;
+                int uVal = (uOff >= 0 && uOff < uAvail) ? (uRow[uOff] & 0xFF) : 128;
+                int vVal = (vOff >= 0 && vOff < vAvail) ? (vRow[vOff] & 0xFF) : 128;
 
                 int c = Math.max(0, yVal - yOffset);
                 int d = uVal - 128;
@@ -1180,7 +1427,8 @@ public final class DevGenSlice {
             int cx,
             int cy,
             int cw,
-            int ch) {
+            int ch,
+            YuvRowScratch scratch) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             int cropLeft = cropRect.left;
@@ -1198,30 +1446,45 @@ public final class DevGenSlice {
             int uLimit = uBuf.limit();
             int vLimit = vBuf.limit();
 
+            int startAbsX = cropLeft + cx;
             int uvW = Math.max(1, (cw + 1) >> 1);
-            byte[] rowBytes = new byte[cw];
-            byte[] uvRowBytes = new byte[uvW * 2];
+            int uvStartCol = startAbsX >> 1;
+            int uvEndCol = (startAbsX + ((uvW - 1) << 1)) >> 1;
+            int uvCount = Math.max(0, uvEndCol - uvStartCol + 1);
+            scratch.ensureY((cw - 1) * yPxStride + 1);
+            scratch.ensureU(uvCount > 0 ? (uvCount - 1) * uPxStride + 1 : 0);
+            scratch.ensureV(uvCount > 0 ? (uvCount - 1) * vPxStride + 1 : 0);
+            scratch.ensureHashRows(cw, uvW * 2);
+            byte[] yRow = scratch.yRow;
+            byte[] uRow = scratch.uRow;
+            byte[] vRow = scratch.vRow;
+            byte[] rowBytes = scratch.hashYRow;
+            byte[] uvRowBytes = scratch.hashUvRow;
 
             for (int row = 0; row < ch; row++) {
                 int absY = cropTop + cy + row;
-                int yRowOff = absY * yRowStride;
-                for (int col = 0; col < cw; col++) {
-                    int yIdx = yRowOff + (cropLeft + cx + col) * yPxStride;
-                    rowBytes[col] = (yIdx >= 0 && yIdx < yLimit) ? yBuf.get(yIdx) : 0;
+                int yAvail = readPlaneRow(yBuf, yLimit, absY * yRowStride, startAbsX, cw, yPxStride, yRow);
+                if (yPxStride == 1 && yAvail >= cw) {
+                    System.arraycopy(yRow, 0, rowBytes, 0, cw);
+                } else {
+                    for (int col = 0; col < cw; col++) {
+                        int yOff = col * yPxStride;
+                        rowBytes[col] = (yOff >= 0 && yOff < yAvail) ? yRow[yOff] : 0;
+                    }
                 }
                 md.update(rowBytes, 0, cw);
 
                 if ((row & 1) == 0) {
                     int uvRow = absY >> 1;
-                    int uRowOff = uvRow * uRowStride;
-                    int vRowOff = uvRow * vRowStride;
+                    int uAvail = readPlaneRow(uBuf, uLimit, uvRow * uRowStride, uvStartCol, uvCount, uPxStride, uRow);
+                    int vAvail = readPlaneRow(vBuf, vLimit, uvRow * vRowStride, uvStartCol, uvCount, vPxStride, vRow);
                     int pos = 0;
                     for (int col = 0; col < uvW; col++) {
-                        int uvCol = (cropLeft + cx + (col << 1)) >> 1;
-                        int uIdx = uRowOff + uvCol * uPxStride;
-                        int vIdx = vRowOff + uvCol * vPxStride;
-                        uvRowBytes[pos++] = (uIdx >= 0 && uIdx < uLimit) ? uBuf.get(uIdx) : 0;
-                        uvRowBytes[pos++] = (vIdx >= 0 && vIdx < vLimit) ? vBuf.get(vIdx) : 0;
+                        int uvRel = ((startAbsX + (col << 1)) >> 1) - uvStartCol;
+                        int uOff = uvRel * uPxStride;
+                        int vOff = uvRel * vPxStride;
+                        uvRowBytes[pos++] = (uOff >= 0 && uOff < uAvail) ? uRow[uOff] : 0;
+                        uvRowBytes[pos++] = (vOff >= 0 && vOff < vAvail) ? vRow[vOff] : 0;
                     }
                     md.update(uvRowBytes, 0, pos);
                 }

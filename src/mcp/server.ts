@@ -330,7 +330,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a deterministic temporal motion reel as a 60fps MP4 PNG contact sheet (zero heuristic trimming/cropping/frame-dropping; video-absolute ms badges; spills to multiple sheets when limits are exceeded). 2-step AI workflow: (1) Step 1 Raw Telemetry + Overview — call with defaults (durationMs: 1200, frameCount: 12, optional triggerAction) to run single-pass MediaCodec decoding and receive clipId, decodeEngine, physicalSize, videoDurationMs, fps, and per-frame raw YUV 16x16 telemetry tuples (tMs, pkDelta, blk1/2/4/10, physical x/y/w/h) plus telemetryUnionBounds; (2) Step 2 Adaptive Slicing — compute exact phase timestamps and physical crop from telemetry + overview, then re-call with clipId, crop, and either timestampsMs (1-30 exact ms targets, mutually exclusive with startMs/endMs/intervalMs/frameCount) or startMs/endMs/intervalMs (telemetry omitted on clipId reuse). Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a deterministic temporal motion reel as a 60fps MP4 PNG contact sheet (zero heuristic trimming/cropping/frame-dropping; video-absolute ms badges; spills to multiple sheets when limits are exceeded). 2-step AI workflow: (1) Step 1 Full-Frame Telemetry + Overview — call WITHOUT crop (durationMs: 1200, frameCount: 12, optional triggerAction) unless the full animation footprint is already known, so expanding menus, sheets, or ripples are never clipped. Single-pass MediaCodec decoding returns clipId, decodeEngine, physicalSize, recordingSize, videoDurationMs, fps, telemetryUnionBounds, and full verbatim raw YUV 16x16 telemetry tuples (tMs, pkDelta, blk1/2/4/10, physical x/y/w/h) in text and structuredContent; (2) Step 2 Precision Slicing — derive an unclipped physical crop from telemetryUnionBounds/active per-frame bboxes and populate timestampsMs[] directly from Step 1 encoded tMs values (dense during active deltas, sparse/omitted across static holds and post-settle tails), then re-call with clipId, crop, and timestampsMs[] (telemetry omitted on clipId reuse). Avoid startMs/endMs/intervalMs as the default Step 2 path on VFR screenrecord clips because uniform targets can snap to the same encoded PTS and create duplicate tiles. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -345,7 +345,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 intervalMs: {
                   type: 'number',
-                  description: 'Uniform gap in ms (16-500); derives up to 30 frames across startMs..endMs with zero silent dropping.',
+                  description: 'Uniform gap in ms (16-500); derives up to 30 frames across startMs..endMs with zero silent dropping. VFR caveat: on VFR screenrecord clips, uniform targets can snap to the same encoded PTS and produce duplicate tiles (e.g., 0ms, 0ms, 0ms); prefer timestampsMs[] picked from Step 1 telemetry tMs values.',
                 },
                 maxPerSheet: {
                   type: 'number',
@@ -354,7 +354,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 timestampsMs: {
                   type: 'array',
                   items: { type: 'number' },
-                  description: 'Explicit 1-30 target timestamps in ms (sorted/deduped; mutually exclusive with startMs, endMs, intervalMs, frameCount).',
+                  description: 'Primary Step 2 precision path: explicit 1-30 target timestamps in ms (sorted/deduped; pick actual encoded tMs values from Step 1 telemetry — dense on active deltas, sparse/omitted on static holds — to avoid VFR duplicate snaps; mutually exclusive with startMs, endMs, intervalMs, frameCount).',
                 },
                 tileMaxDim: {
                   type: 'number',
@@ -362,7 +362,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 crop: {
                   type: 'object',
-                  description: 'Physical-pixel crop {x,y,width,height} (<=640px on Step 1 retains native recording up to 2880px @ 20 Mbps).',
+                  description: 'Physical-pixel crop {x,y,width,height}. Omit on Step 1 unless the full animation footprint is already known (avoids clipping expanding menus, sheets, or ripples). Optional re-record mode: once Step 1 telemetryUnionBounds confirms the full footprint fits within <=640px, a <=640px crop on a new recording retains native resolution up to 2880px @ 20 Mbps.',
                   additionalProperties: false,
                   required: ['x', 'y', 'width', 'height'],
                   properties: {
