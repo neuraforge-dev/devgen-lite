@@ -1,0 +1,15 @@
+DevGen Lite
+Copyright 2026 Ayan Majumdar
+
+This product is licensed under the Apache License, Version 2.0 (`Apache-2.0`);
+you may not use this product except in compliance with the License.
+See `LICENSE` for the full license text.
+
+Prospective scope:
+Releases `v2.0.4` and earlier remain licensed under the MIT License.
+
+Third-party / legacy binary attribution:
+The pinned legacy `DEX 035` fallback helper binaries tracked in
+`android-helpers/dex-manifest.json` (`DevGenClip`, `DevGenInspect`, and
+`DevGenPinch`) do not have their original `.java` sources bundled in this
+repository and remain redistributed under their existing MIT License terms.
