@@ -1627,7 +1627,7 @@ test('verifySliceHelperConsistency enforces DevGenSlice AST SHA-256, remotePath,
     fs.writeFileSync(
       slicePath,
       realSliceSrc.replace(
-        'await deployer.ensureDeployed(bridge, serial);',
+        /await deployer\.ensureDeployed\([^;]*\);/,
         '/* removed */'
       ),
       'utf8'

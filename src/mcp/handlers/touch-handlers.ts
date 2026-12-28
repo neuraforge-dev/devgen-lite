@@ -169,7 +169,14 @@ export async function handleTouchTool(
             if (args.inspectFeedback === true) {
               const radius = args.radius !== undefined ? parseNumeric(args.radius, 'radius') : undefined;
               ctx.invalidateSettledFreshness(serial);
-              const feedback = await ctx.motionTracker.tapWithFeedback({ x, y, radius, durationMs, serial });
+              const feedback = await ctx.motionTracker.tapWithFeedback({
+                x,
+                y,
+                radius,
+                durationMs,
+                serial,
+                ...(signal ? { signal } : {}),
+              });
               let healthAlert = '';
               let anomalyWarning = '';
               let postObservation = 'UNAVAILABLE';

@@ -20,7 +20,12 @@ import {
   isAbortError,
   parseShellV2Feature,
 } from '../device/adb-bridge.js';
-import { DevGenLiteMcpServer, MCP_SERVER_VERSION } from '../mcp/server.js';
+import {
+  DevGenLiteMcpServer,
+  MCP_SERVER_VERSION,
+  computeSlowToolThreshold,
+  resolveDiagnosticTargetPackage,
+} from '../mcp/server.js';
 import { formatConfigSnippet, isSupportedNodeVersion, parseCliArgs, runDoctor } from '../mcp/cli.js';
 import { assertTestRequestAllowed, OBSERVATION_TOOLS } from './mcp-test-policy.js';
 import { INTERACTION_SMOKE_REQUESTS, OBSERVATION_SMOKE_REQUESTS } from './mcp-smoke-plan.js';
@@ -1145,6 +1150,21 @@ test('sanitizeError preserves short safe enum values while redacting text and ex
     ['extra-secret']
   );
   assert.equal(sanitized, 'Invalid direction for tap action: fast [REDACTED] [REDACTED]');
+});
+
+test('resolveDiagnosticTargetPackage recognizes package alias and computeSlowToolThreshold honors settleTimeoutMs', () => {
+  assert.equal(resolveDiagnosticTargetPackage({ targetPackage: 'com.a', packageName: 'com.b', package: 'com.c' }), 'com.a');
+  assert.equal(resolveDiagnosticTargetPackage({ packageName: 'com.b', package: 'com.c' }), 'com.b');
+  assert.equal(resolveDiagnosticTargetPackage({ package: 'com.c' }), 'com.c');
+  assert.equal(resolveDiagnosticTargetPackage({ package: 123 }), undefined);
+  assert.equal(
+    computeSlowToolThreshold('devgen_lite_dispatch_gesture', { settleTimeoutMs: 8000 }),
+    8000 + FrictionLogger.SLOW_TOOL_THRESHOLD_MS
+  );
+  assert.equal(
+    computeSlowToolThreshold('devgen_lite_dispatch_gesture', { settleTimeoutMs: 8000, durationMs: 2000 }),
+    8000 + FrictionLogger.SLOW_TOOL_THRESHOLD_MS
+  );
 });
 
 test('sensitive ADB failures omit command payload and process output', async () => {
@@ -7860,6 +7880,18 @@ test('AdbBridge enforces timeoutMs=0, stream maxBytes, AbortSignal, banner strip
     assert.equal(server.lastScreenVisualHash.has('keep-serial'), true);
     assert.equal(server.lastScreenVisualHash.has('gone-serial'), false);
     assert.deepEqual(sliceClearCalls, ['gone-serial']);
+    // Also verify SliceHelper.pruneClipMetadata runs directly on listDevices() for disconnected serials
+    const pruneCalls: Array<ReadonlySet<string>> = [];
+    const origPrune = SliceHelper.pruneClipMetadata;
+    SliceHelper.pruneClipMetadata = (active: ReadonlySet<string>) => { pruneCalls.push(active); };
+    try {
+      await bridge.listDevices();
+    } finally {
+      SliceHelper.pruneClipMetadata = origPrune;
+    }
+    assert.equal(pruneCalls.length, 1);
+    assert.equal(pruneCalls[0].has('keep-serial'), true);
+    assert.equal(pruneCalls[0].has('gone-serial'), false);
     assert.equal(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'keep-serial', 'com.example.crash'), null,
       'Active serial crash dedup state must be preserved');
     assert.ok(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'radar-only-gone', 'com.example.crash'),

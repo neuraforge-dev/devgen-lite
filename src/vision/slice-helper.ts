@@ -165,7 +165,15 @@ export function validateClipId(raw: unknown): string {
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
+interface CachedClipMetadata {
+  serial: string;
+  clipId: string;
+  physicalSize: { width: number; height: number };
+  recordingSize: { width: number; height: number };
+}
+
 let cachedSliceDeployer: DexDeployer | undefined;
+const cachedClipBySerial = new Map<string, CachedClipMetadata>();
 
 function getOrCreateSliceDeployer(): DexDeployer {
   if (cachedSliceDeployer) {
@@ -513,9 +521,20 @@ export class SliceHelper {
   static clearDeploymentCache(serial?: string): void {
     if (serial) {
       cachedSliceDeployer?.clearDeploymentCache(serial);
+      cachedClipBySerial.delete(serial);
     } else {
       cachedSliceDeployer?.clearDeploymentCache();
       cachedSliceDeployer = undefined;
+      cachedClipBySerial.clear();
+    }
+  }
+
+  /** Prunes cached clip metadata entries for serials not in `activeSerials`. */
+  static pruneClipMetadata(activeSerials: ReadonlySet<string>): void {
+    for (const serial of cachedClipBySerial.keys()) {
+      if (!activeSerials.has(serial)) {
+        cachedClipBySerial.delete(serial);
+      }
     }
   }
 
@@ -576,7 +595,7 @@ export class SliceHelper {
       throw createAbortError('High-FPS motion reel aborted');
     }
     const deployer = getOrCreateSliceDeployer();
-    await deployer.ensureDeployed(bridge, serial);
+    await deployer.ensureDeployed(bridge, serial, signal ? { signal } : undefined);
     if (signal?.aborted) {
       throw createAbortError('High-FPS motion reel aborted');
     }
@@ -600,6 +619,7 @@ export class SliceHelper {
         : undefined;
 
     const mp4Path = `/data/local/tmp/devgen_clip_${clipId}.mp4`;
+    let clipMeta: CachedClipMetadata | undefined;
     if (reusedClip) {
       const existsOut = await bridge.executeShell(
         serial,
@@ -612,8 +632,15 @@ export class SliceHelper {
         throw createAbortError('High-FPS motion reel aborted');
       }
       if (!existsOut.includes('EXISTS')) {
+        cachedClipBySerial.delete(serial);
         throw new Error(
           `Cached clip "${clipId}" was not found on device (missing or expired). Run a new devgen_lite_capture_motion_reel call without clipId.`
+        );
+      }
+      clipMeta = cachedClipBySerial.get(serial);
+      if (!clipMeta || clipMeta.clipId !== clipId || clipMeta.serial !== serial) {
+        throw new Error(
+          `Metadata for cached clip "${clipId}" is unavailable (server restarted or clip evicted). Run a new devgen_lite_capture_motion_reel call without clipId.`
         );
       }
     }
@@ -643,12 +670,26 @@ export class SliceHelper {
     if (!physicalSize) {
       throw new Error(`Unable to determine physical display size from "wm size" output: ${wmOutput.trim() || '<empty>'}`);
     }
+    if (
+      clipMeta &&
+      (physicalSize.width !== clipMeta.physicalSize.width || physicalSize.height !== clipMeta.physicalSize.height)
+    ) {
+      throw new Error(
+        `Display dimensions/orientation changed since clip "${clipId}" was captured (recorded at ${clipMeta.physicalSize.width}x${clipMeta.physicalSize.height}, now ${physicalSize.width}x${physicalSize.height}). Run a new devgen_lite_capture_motion_reel call without clipId.`
+      );
+    }
     const wantsNativeResolution =
+      !reusedClip &&
       options.crop !== undefined &&
       Math.max(options.crop.width, options.crop.height) <= NATIVE_CROP_LONG_EDGE_THRESHOLD;
     const targetMaxLongEdge = wantsNativeResolution ? NATIVE_MAX_RECORDING_LONG_EDGE : MAX_RECORDING_LONG_EDGE;
     const targetBitRate = wantsNativeResolution ? NATIVE_SLICE_BIT_RATE : SLICE_BIT_RATE;
-    let recordingSize = computeRecordingSize(physicalSize.width, physicalSize.height, targetMaxLongEdge);
+    let recordingSize = clipMeta
+      ? clipMeta.recordingSize
+      : computeRecordingSize(physicalSize.width, physicalSize.height, targetMaxLongEdge);
+    if (clipMeta) {
+      physicalSize = clipMeta.physicalSize;
+    }
     let scaledCrop = options.crop
       ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
       : undefined;
@@ -667,6 +708,7 @@ export class SliceHelper {
       targetSize: { width: number; height: number },
       bitRate: number
     ): Promise<void> => {
+      cachedClipBySerial.delete(serial);
       const recordCmd =
         `rm -f /data/local/tmp/devgen_clip_*.mp4 ${pidPath} ${mp4Path}; ` +
         `screenrecord --time-limit ${timeLimitSec} --size ${targetSize.width}x${targetSize.height} --bit-rate ${bitRate} ${mp4Path} & ` +
@@ -784,6 +826,14 @@ export class SliceHelper {
 
       const meta = parseSliceOutput(sliceStdout);
       keepCachedMp4 = true;
+      if (!reusedClip) {
+        cachedClipBySerial.set(serial, {
+          serial,
+          clipId,
+          physicalSize: { width: physicalSize.width, height: physicalSize.height },
+          recordingSize: { width: recordingSize.width, height: recordingSize.height },
+        });
+      }
       const rawSheets: RawSliceSheet[] = Array.isArray(meta.sheets) && meta.sheets.length > 0
         ? meta.sheets
         : [

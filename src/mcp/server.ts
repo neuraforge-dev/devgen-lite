@@ -112,16 +112,17 @@ function resolveAdmittedToolName(requested: string): string | undefined {
 }
 
 /**
- * Reads the package a tool call named, accepting either `targetPackage` or the legacy `packageName`
- * alias, and reporting nothing when neither was a string.
+ * Reads the package a tool call named, accepting `targetPackage`, `packageName`, or `package`,
+ * and reporting nothing when none was a string.
  */
-function resolveDiagnosticTargetPackage(args?: Record<string, unknown>): string | undefined {
+export function resolveDiagnosticTargetPackage(args?: Record<string, unknown>): string | undefined {
   if (typeof args?.targetPackage === 'string') return args.targetPackage;
   if (typeof args?.packageName === 'string') return args.packageName;
+  if (typeof args?.package === 'string') return args.package;
   return undefined;
 }
 
-function computeSlowToolThreshold(name: string, args?: Record<string, unknown>): number {
+export function computeSlowToolThreshold(name: string, args?: Record<string, unknown>): number {
   if (INTRINSICALLY_LONG_RUNNING_TOOLS.has(name)) {
     return Infinity;
   }
@@ -131,8 +132,9 @@ function computeSlowToolThreshold(name: string, args?: Record<string, unknown>):
   const base = FrictionLogger.SLOW_TOOL_THRESHOLD_MS;
   const durationMs = typeof args?.durationMs === 'number' ? args.durationMs : 0;
   const timeoutMs = typeof args?.timeoutMs === 'number' ? args.timeoutMs : 0;
+  const settleTimeoutMs = typeof args?.settleTimeoutMs === 'number' ? args.settleTimeoutMs : 0;
   const sampleWindowMs = typeof args?.sampleWindowMs === 'number' ? args.sampleWindowMs : 0;
-  const explicitWait = Math.max(durationMs, timeoutMs, sampleWindowMs);
+  const explicitWait = Math.max(durationMs, timeoutMs, settleTimeoutMs, sampleWindowMs);
   return explicitWait > 0 ? explicitWait + base : base;
 }
 
