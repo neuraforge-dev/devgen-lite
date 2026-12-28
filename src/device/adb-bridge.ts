@@ -945,7 +945,10 @@ export class AdbBridge {
    * Reads active display refresh rate info in Hz with fallback disclosure via SurfaceFlinger / display dumpsys.
    * Cached for 60 seconds per device to eliminate repetitive round-trip overhead.
    */
-  async getDisplayRefreshRateInfo(serial: string): Promise<RefreshRateInfo> {
+  async getDisplayRefreshRateInfo(serial: string, signal?: AbortSignal): Promise<RefreshRateInfo> {
+    if (signal?.aborted) {
+      throw createAbortError('Display refresh rate check aborted');
+    }
     const now = Date.now();
     const cached = this.refreshRateCache.get(serial);
     if (cached && now - cached.timestamp < 60_000) {
@@ -957,7 +960,9 @@ export class AdbBridge {
       const sfOut = await this.executeShell(
         serial,
         "dumpsys SurfaceFlinger | grep -E 'refresh-rate'",
-        3000
+        3000,
+        false,
+        signal
       );
       const sfMatch = sfOut.match(/refresh-rate\s*:\s*([\d.]+)\s*Hz/i);
       if (sfMatch) {
@@ -968,7 +973,10 @@ export class AdbBridge {
           return { rate: rounded, isFallback: false };
         }
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       // Fall through to display dumpsys probe
     }
 
@@ -977,7 +985,9 @@ export class AdbBridge {
       const dispOut = await this.executeShell(
         serial,
         "dumpsys display | grep -E 'fps=[0-9]+'",
-        3000
+        3000,
+        false,
+        signal
       );
       const dispMatch = dispOut.match(/fps=([\d.]+)/i);
       if (dispMatch) {
@@ -988,7 +998,10 @@ export class AdbBridge {
           return { rate: rounded, isFallback: false };
         }
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       // Fall through to fallback
     }
 
@@ -1782,21 +1795,30 @@ export class AdbBridge {
    * names an app, the reading stays empty: DevGen Lite reports what the device showed, never a plausible app.
    */
   async getFocusedApp(
-    serial: string
+    serial: string,
+    signal?: AbortSignal
   ): Promise<{ packageName: string; activityName: string; pid?: number }> {
+    if (signal?.aborted) {
+      throw createAbortError('Focused app probe aborted');
+    }
     try {
       // 1. Fast-Path Probe: dumpsys window mCurrentFocus (exact active window with touch focus, ~30-60ms)
       const winOut = await this.executeShell(
         serial,
         "dumpsys window | grep -E 'mCurrentFocus'",
-        3000
+        3000,
+        false,
+        signal
       );
       const winMatch = winOut.match(/(?:u\d+\s+)?([a-zA-Z0-9._$]+)\/([a-zA-Z0-9._$]+)/);
       if (winMatch) {
         const packageName = winMatch[1];
         return { packageName, activityName: resolveActivityName(packageName, winMatch[2]) };
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       // Fast window probe failed or timed out; proceed to activity probe fallback
     }
 
@@ -1805,14 +1827,19 @@ export class AdbBridge {
       const actOut = await this.executeShell(
         serial,
         "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'",
-        3000
+        3000,
+        false,
+        signal
       );
       const actMatch = actOut.match(/(?:u\d+\s+)?([a-zA-Z0-9._$]+)\/([a-zA-Z0-9._$]+)/);
       if (actMatch) {
         const packageName = actMatch[1];
         return { packageName, activityName: resolveActivityName(packageName, actMatch[2]) };
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       // Activity activities probe failed or timed out; proceed to activity top fallback
     }
 
@@ -1821,7 +1848,9 @@ export class AdbBridge {
       const topOut = await this.executeShell(
         serial,
         "dumpsys activity top | grep -E 'ACTIVITY'",
-        3000
+        3000,
+        false,
+        signal
       );
       const topLines = topOut.split('\n').filter(Boolean);
       for (const line of topLines) {
@@ -1837,7 +1866,10 @@ export class AdbBridge {
           };
         }
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
+      }
       // Activity top probe failed
     }
 

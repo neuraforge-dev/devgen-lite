@@ -2,6 +2,79 @@ import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric } from './handler-context.js';
 import { assertSafePackageName } from '../../device/adb-bridge.js';
 import type { LaunchBenchmarkResult } from '../../types/benchmark.js';
+import type { GfxFrameStats } from '../../types/telemetry.js';
+
+function formatGfxStatsSection(
+  packageName: string,
+  gfxStats: GfxFrameStats,
+  resetRequested: boolean
+): string[] {
+  const fallbackNote = gfxStats.refreshRateIsFallback ? ' (fallback)' : '';
+  const multiPidNote = gfxStats.multiPidDetected ? ' | multi-PID detected (single block selected)' : '';
+  const out: string[] = [
+    '',
+    '🎞️ **Frame Smoothness (`dumpsys gfxinfo`):**',
+    `• Package: \`${packageName}\` | Display: ${gfxStats.refreshRateHz}Hz (${gfxStats.frameBudgetMs}ms budget)${fallbackNote}${multiPidNote}`,
+  ];
+
+  if (gfxStats.status === 'NO_HWUI_FRAMES_OBSERVED') {
+    const totalNote = gfxStats.totalFrames === 0 ? ' (Total frames rendered: 0)' : '';
+    out.push(`• Status: \`NO_HWUI_FRAMES_OBSERVED\`${totalNote}`);
+  } else if (gfxStats.status === 'UNAVAILABLE') {
+    out.push('• Status: `UNAVAILABLE`');
+  } else {
+    if (gfxStats.jankyPercent !== undefined && gfxStats.jankyFrames !== undefined && gfxStats.totalFrames !== undefined) {
+      out.push(`• Status: \`OK\` — ${gfxStats.jankyPercent}% jank (${gfxStats.jankyFrames}/${gfxStats.totalFrames} frames)`);
+    } else if (gfxStats.totalFrames !== undefined || gfxStats.jankyFrames !== undefined) {
+      const jankyText = gfxStats.jankyFrames !== undefined ? String(gfxStats.jankyFrames) : 'not measured';
+      const totalText = gfxStats.totalFrames !== undefined ? String(gfxStats.totalFrames) : 'not measured';
+      out.push(`• Status: \`OK\` — janky frames: ${jankyText}, total frames: ${totalText}`);
+    } else {
+      out.push('• Status: `OK`');
+    }
+
+    const percentiles: string[] = [];
+    if (gfxStats.p50Ms !== undefined) percentiles.push(`p50 ${gfxStats.p50Ms}ms`);
+    if (gfxStats.p90Ms !== undefined) percentiles.push(`p90 ${gfxStats.p90Ms}ms`);
+    if (gfxStats.p95Ms !== undefined) percentiles.push(`p95 ${gfxStats.p95Ms}ms`);
+    if (gfxStats.p99Ms !== undefined) percentiles.push(`p99 ${gfxStats.p99Ms}ms`);
+    if (percentiles.length > 0) {
+      out.push(`• Percentiles: ${percentiles.join(', ')}`);
+    }
+
+    if (gfxStats.profiledFrames !== undefined) {
+      const overText =
+        gfxStats.framesOverBudget !== undefined
+          ? `, ${gfxStats.framesOverBudget} over ${gfxStats.frameBudgetMs}ms budget`
+          : '';
+      out.push(`• Profiled (` + '`PROFILEDATA`' + `): ${gfxStats.profiledFrames} frames${overText}`);
+    }
+
+    const bottlenecks: string[] = [];
+    if (gfxStats.missedVsync) bottlenecks.push(`missedVsync=${gfxStats.missedVsync}`);
+    if (gfxStats.highInputLatency) bottlenecks.push(`highInputLatency=${gfxStats.highInputLatency}`);
+    if (gfxStats.slowUiThread) bottlenecks.push(`slowUiThread=${gfxStats.slowUiThread}`);
+    if (gfxStats.slowBitmapUploads) bottlenecks.push(`slowBitmapUploads=${gfxStats.slowBitmapUploads}`);
+    if (gfxStats.slowIssueDrawCommands) bottlenecks.push(`slowIssueDrawCommands=${gfxStats.slowIssueDrawCommands}`);
+    if (gfxStats.frameDeadlineMissed) bottlenecks.push(`frameDeadlineMissed=${gfxStats.frameDeadlineMissed}`);
+    if (bottlenecks.length > 0) {
+      out.push(`• Bottlenecks: ${bottlenecks.join(', ')}`);
+    }
+  }
+
+  if (resetRequested) {
+    out.push(
+      gfxStats.resetPerformed === true
+        ? `• Counter Reset: performed (\`dumpsys gfxinfo ${packageName} reset\` after read)`
+        : '• Counter Reset: failed (see warnings)'
+    );
+  }
+
+  out.push(
+    'ℹ️ Evidence limits: HWUI/Compose RenderThread frames only (excludes `SurfaceView`, ExoPlayer, WebGL, and compositor-only animations); adaptive/VRR panels may vary from the cached display refresh rate.'
+  );
+  return out;
+}
 
 export async function handleTelemetryTool(
   ctx: ServerContext,
@@ -11,6 +84,31 @@ export async function handleTelemetryTool(
 ): Promise<ToolResult | undefined> {
   switch (name) {
           case 'devgen_lite_get_app_telemetry': {
+            if (args.includeGfxStats !== undefined && typeof args.includeGfxStats !== 'boolean') {
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: '⚠️ Invalid argument "includeGfxStats": must be a boolean.',
+                  },
+                ],
+                isError: true,
+              };
+            }
+            if (args.resetGfxStats !== undefined && typeof args.resetGfxStats !== 'boolean') {
+              return {
+                content: [
+                  {
+                    type: 'text',
+                    text: '⚠️ Invalid argument "resetGfxStats": must be a boolean.',
+                  },
+                ],
+                isError: true,
+              };
+            }
+            const includeGfxStats = args.includeGfxStats === true;
+            const resetGfxStats = args.resetGfxStats === true;
+
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
             const rawPkg = args.targetPackage ?? args.packageName ?? args.package;
             const explicitPackage = typeof rawPkg === 'string' ? rawPkg.trim() : undefined;
@@ -18,7 +116,12 @@ export async function handleTelemetryTool(
               assertSafePackageName(explicitPackage);
             }
             const targetPackage = ctx.resolveTargetPackage(explicitPackage);
-            const telemetry = await ctx.telemetryService.collectTelemetry(targetPackage, serial, signal);
+            const telemetry = includeGfxStats || resetGfxStats
+              ? await ctx.telemetryService.collectTelemetry(targetPackage, serial, signal, {
+                  includeGfxStats,
+                  resetGfxStats,
+                })
+              : await ctx.telemetryService.collectTelemetry(targetPackage, serial, signal);
             if (!telemetry) {
               return {
                 content: [
@@ -71,6 +174,10 @@ export async function handleTelemetryTool(
               `• ⚡ CPU: ${cpuText}`,
               `• 🎞️ Rendering: ${renderingText}`,
             ];
+
+            if ((includeGfxStats || resetGfxStats) && telemetry.gfxStats) {
+              lines.push(...formatGfxStatsSection(telemetry.packageName, telemetry.gfxStats, resetGfxStats));
+            }
 
             if (telemetry.warnings && telemetry.warnings.length > 0) {
               lines.push(`⚠️ Warnings: ${telemetry.warnings.join('; ')}`);

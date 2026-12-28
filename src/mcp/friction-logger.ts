@@ -88,7 +88,9 @@ export class FrictionLogger {
       'maxWaitMs', 'sampleWindowMs', 'radius', 'limit', 'refreshRateHz', 'distanceFactor',
       'frameCount', 'tileMaxDim', 'maxDimension', 'iterations', 'keyCode',
     ]);
-    const booleanKeys = new Set(['settle', 'inspectFeedback', 'dismissKeyboard', 'curved']);
+    const booleanKeys = new Set([
+      'settle', 'inspectFeedback', 'dismissKeyboard', 'curved', 'includeGfxStats', 'resetGfxStats',
+    ]);
     for (const [k, v] of Object.entries(args)) {
       if ((numericKeys.has(k) && typeof v === 'number' && Number.isFinite(v)) ||
           (booleanKeys.has(k) && typeof v === 'boolean')) {

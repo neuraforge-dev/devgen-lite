@@ -11,6 +11,7 @@ import { PinchHelper } from '../touch/pinch-helper.js';
 import { createInspectionEvidence, formatInspectionEvidence } from '../mcp/handlers/inspection-evidence.js';
 import { handleTelemetryTool } from '../mcp/handlers/telemetry-handlers.js';
 import { TelemetryService } from '../device/telemetry-service.js';
+import { parseGfxInfo } from '../device/gfxinfo-parser.js';
 import { LaunchSpeedometer } from '../benchmark/launch-speedometer.js';
 import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
 import { describeContactSettle, describePostObservation, settlePayloadFields } from '../mcp/handlers/handler-context.js';
@@ -2410,4 +2411,312 @@ test('v2.0.3 audit regressions: sensitive input text omits exit-0 error stdout w
     () => new TouchEngine(enterErrBridge).inputText(`${line1}\n${line2}`, { verifyDelivery: false }),
     /Keyevent 66 failed: Error: Unknown command/
   );
+});
+
+const SAMPLE_FRAMESTATS = `** Graphics info for pid 4242 [com.example.smooth] **
+
+Stats since: 1000000000ns
+Total frames rendered: 100
+Janky frames: 12 (12.00%)
+50th percentile: 7ms
+90th percentile: 14ms
+95th percentile: 19ms
+99th percentile: 28ms
+Number Missed Vsync: 3
+Number High input latency: 1
+Number Slow UI thread: 5
+Number Slow bitmap uploads: 0
+Number Slow issue draw commands: 4
+Number Frame deadline missed: 2
+---PROFILEDATA---
+Flags,IntendedVsync,Vsync,OldestInputEvent,NewestInputEvent,HandleInputStart,FrameCompleted,
+0,1000000000,1000000000,0,0,1001000000,1006000000,
+0,2000000000,2000000000,0,0,2001000000,2010000000,
+0,3000000000,3000000000,0,0,3001000000,3020000000,
+1,4000000000,4000000000,0,0,4001000000,4050000000,
+0,5000000000,5000000000,0,0,5001000000,9223372036854775807,
+0,6000000000,6000000000,0,0,6001000000,5999000000,
+0,-1,7000000000,0,0,7001000000,7010000000,
+0,8000000000,8000000000,0,0,bad,
+---PROFILEDATA---
+`;
+
+test('parseGfxInfo parses framestats, computes budget counts at 60Hz/120Hz, filters invalid rows, and isolates PID blocks', () => {
+  const at60 = parseGfxInfo(SAMPLE_FRAMESTATS, {
+    targetPackage: 'com.example.smooth',
+    targetPid: 4242,
+    refreshRateHz: 60,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(at60.hasSummaryLines, true);
+  assert.equal(at60.stats.status, 'OK');
+  assert.equal(at60.stats.refreshRateHz, 60);
+  assert.equal(at60.stats.frameBudgetMs, 16.67);
+  assert.equal(at60.stats.totalFrames, 100);
+  assert.equal(at60.stats.jankyFrames, 12);
+  assert.equal(at60.stats.jankyPercent, 12);
+  assert.equal(at60.stats.p50Ms, 7);
+  assert.equal(at60.stats.p90Ms, 14);
+  assert.equal(at60.stats.p95Ms, 19);
+  assert.equal(at60.stats.p99Ms, 28);
+  assert.equal(at60.stats.missedVsync, 3);
+  assert.equal(at60.stats.highInputLatency, 1);
+  assert.equal(at60.stats.slowUiThread, 5);
+  assert.equal(at60.stats.slowBitmapUploads, 0);
+  assert.equal(at60.stats.slowIssueDrawCommands, 4);
+  assert.equal(at60.stats.frameDeadlineMissed, 2);
+  assert.equal(at60.stats.profiledFrames, 3);
+  assert.equal(at60.stats.framesOverBudget, 1);
+  assert.equal(at60.stats.multiPidDetected, false);
+
+  const at120 = parseGfxInfo(SAMPLE_FRAMESTATS, {
+    targetPackage: 'com.example.smooth',
+    targetPid: 4242,
+    refreshRateHz: 120,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(at120.stats.frameBudgetMs, 8.33);
+  assert.equal(at120.stats.profiledFrames, 3);
+  assert.equal(at120.stats.framesOverBudget, 2);
+
+  // Vsync column fallback when IntendedVsync column is absent
+  const vsyncOnly = `Total frames rendered: 10
+Janky frames: 1 (10.00%)
+---PROFILEDATA---
+Flags,Vsync,FrameCompleted,
+0,1000000000,1012000000,
+---PROFILEDATA---`;
+  const vsyncParsed = parseGfxInfo(vsyncOnly, {
+    refreshRateHz: 120,
+    refreshRateIsFallback: true,
+  });
+  assert.equal(vsyncParsed.stats.profiledFrames, 1);
+  assert.equal(vsyncParsed.stats.framesOverBudget, 1);
+  assert.equal(vsyncParsed.stats.refreshRateIsFallback, true);
+
+  // Multi-PID block isolation selects matching targetPid without mixing headers/rows
+  const multiPid = `** Graphics info for pid 111 [com.example.other] **
+Total frames rendered: 999
+Janky frames: 999 (100.00%)
+50th percentile: 99ms
+---PROFILEDATA---
+Flags,IntendedVsync,FrameCompleted,
+0,1000000000,1100000000,
+---PROFILEDATA---
+${SAMPLE_FRAMESTATS}`;
+  const multi = parseGfxInfo(multiPid, {
+    targetPackage: 'com.example.smooth',
+    targetPid: 4242,
+    refreshRateHz: 120,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(multi.stats.multiPidDetected, true);
+  assert.equal(multi.stats.totalFrames, 100);
+  assert.equal(multi.stats.p50Ms, 7);
+  assert.equal(multi.stats.profiledFrames, 3);
+  assert.equal(multi.stats.framesOverBudget, 2);
+});
+
+test('parseGfxInfo handles NO_HWUI_FRAMES_OBSERVED, UNAVAILABLE, and corrupt PROFILEDATA headers', () => {
+  const zeroFrames = parseGfxInfo('Total frames rendered: 0\nJanky frames: 0\n50th percentile: 0ms\n', {
+    refreshRateHz: 60,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(zeroFrames.stats.status, 'NO_HWUI_FRAMES_OBSERVED');
+  assert.equal(zeroFrames.stats.totalFrames, 0);
+  assert.equal(zeroFrames.stats.jankyPercent, undefined);
+  assert.equal(zeroFrames.stats.p50Ms, undefined);
+  assert.equal(zeroFrames.stats.framesOverBudget, undefined);
+
+  const empty = parseGfxInfo('   \n  ', { refreshRateHz: 60, refreshRateIsFallback: false });
+  assert.equal(empty.stats.status, 'UNAVAILABLE');
+  assert.equal(empty.hasSummaryLines, false);
+
+  const noProc = parseGfxInfo('No process found for: com.example.gone', {
+    refreshRateHz: 60,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(noProc.stats.status, 'UNAVAILABLE');
+
+  const corruptHeader = parseGfxInfo('---PROFILEDATA---\nFoo,Bar,Baz\n1,2,3\n---PROFILEDATA---\n', {
+    refreshRateHz: 60,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(corruptHeader.stats.status, 'NO_HWUI_FRAMES_OBSERVED');
+  assert.equal(corruptHeader.stats.profiledFrames, undefined);
+});
+
+test('TelemetryService supports includeGfxStats single framestats call, summary fallback, resetGfxStats ordering, and error handling', async () => {
+  const cmds: string[] = [];
+  const bridge = {
+    resolveActiveSerial: async () => 'gfx-dev',
+    getDeviceName: async () => 'Mock Tab',
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: true }),
+    executeShell: async (_serial: string, cmd: string) => {
+      cmds.push(cmd);
+      if (cmd.startsWith('pidof ')) return '4242';
+      if (cmd.startsWith('dumpsys meminfo')) return 'TOTAL PSS: 102400';
+      if (cmd === 'dumpsys cpuinfo') return '  2.0% 4242/com.example.smooth: 2% user';
+      if (cmd === 'dumpsys gfxinfo com.example.smooth framestats') return SAMPLE_FRAMESTATS;
+      if (cmd === 'dumpsys gfxinfo com.example.smooth reset') return 'Graphics info reset';
+      return '';
+    },
+  } as unknown as AdbBridge;
+
+  const res = await new TelemetryService(bridge).collectTelemetry('com.example.smooth', 'gfx-dev', undefined, {
+    includeGfxStats: true,
+    resetGfxStats: true,
+  });
+  assert.ok(res?.gfxStats);
+  assert.equal(res.gfxStats.status, 'OK');
+  assert.equal(res.gfxStats.refreshRateIsFallback, true);
+  assert.equal(res.gfxStats.resetPerformed, true);
+  // Single framestats call, no plain gfxinfo call when summary lines are already present
+  assert.equal(cmds.filter((c) => c === 'dumpsys gfxinfo com.example.smooth').length, 0);
+  const framestatsIdx = cmds.indexOf('dumpsys gfxinfo com.example.smooth framestats');
+  const resetIdx = cmds.indexOf('dumpsys gfxinfo com.example.smooth reset');
+  assert.ok(framestatsIdx >= 0 && resetIdx > framestatsIdx, 'reset must execute strictly after read');
+
+  // Verify handler rendering for includeGfxStats + fallback disclosure + Evidence limits + reset confirmation
+  const ctx = {
+    bridge: { resolveActiveSerial: async () => 'gfx-dev' },
+    resolveTargetPackage: (p: unknown) => p as string | undefined,
+    telemetryService: { collectTelemetry: async () => res },
+  } as unknown as ServerContext;
+  const toolRes = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.smooth',
+    includeGfxStats: true,
+    resetGfxStats: true,
+  });
+  const text = toolRes?.content.map((c) => c.text ?? '').join('\n') ?? '';
+  assert.match(text, /Frame Smoothness \(`dumpsys gfxinfo`\)/);
+  assert.match(text, /60Hz \(16\.67ms budget\) \(fallback\)/);
+  assert.match(text, /Percentiles: p50 7ms, p90 14ms, p95 19ms, p99 28ms/);
+  assert.match(text, /Profiled \(`PROFILEDATA`\): 3 frames, 1 over 16\.67ms budget/);
+  assert.match(text, /missedVsync=3/);
+  assert.doesNotMatch(text, /slowBitmapUploads=/, 'zero bottleneck counters should be omitted');
+  assert.match(text, /Counter Reset: performed/);
+  assert.match(text, /Evidence limits: HWUI\/Compose RenderThread frames only/);
+
+  // Fallback to plain summary when framestats omits summary lines + reset failure warning
+  const fbCmds: string[] = [];
+  const fbBridge = {
+    resolveActiveSerial: async () => 'gfx-fb',
+    getDeviceName: async () => 'Mock Tab',
+    getDisplayRefreshRateInfo: async () => ({ rate: 120, isFallback: false }),
+    executeShell: async (_serial: string, cmd: string) => {
+      fbCmds.push(cmd);
+      if (cmd.startsWith('pidof ')) return '4242';
+      if (cmd === 'dumpsys gfxinfo com.example.fb framestats') {
+        return '---PROFILEDATA---\nFlags,IntendedVsync,FrameCompleted,\n0,1000000000,1010000000,\n---PROFILEDATA---';
+      }
+      if (cmd === 'dumpsys gfxinfo com.example.fb') {
+        return 'Total frames rendered: 20\nJanky frames: 4 (20.00%)\n50th percentile: 6ms';
+      }
+      if (cmd === 'dumpsys gfxinfo com.example.fb reset') {
+        throw new Error('reset denied');
+      }
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const fbRes = await new TelemetryService(fbBridge).collectTelemetry('com.example.fb', 'gfx-fb', undefined, {
+    includeGfxStats: true,
+    resetGfxStats: true,
+  });
+  assert.ok(fbRes?.gfxStats);
+  assert.ok(fbCmds.includes('dumpsys gfxinfo com.example.fb'), 'must fall back to plain summary when absent');
+  assert.equal(fbRes.gfxStats.totalFrames, 20);
+  assert.equal(fbRes.gfxStats.profiledFrames, 1);
+  assert.equal(fbRes.gfxStats.framesOverBudget, 1);
+  assert.equal(fbRes.gfxStats.resetPerformed, false);
+  assert.ok(fbRes.warnings.some((w) => w.includes('gfxinfo reset failed')));
+});
+
+test('handleTelemetryTool validates boolean gfx args, rejects unsafe package names, and preserves default output', async () => {
+  const ctx = {
+    bridge: { resolveActiveSerial: async () => 'gfx-val' },
+    resolveTargetPackage: (p: unknown) => p as string | undefined,
+    telemetryService: {
+      collectTelemetry: async (pkg?: string) => ({
+        packageName: pkg || 'com.example.default',
+        activityName: 'Main',
+        ramMb: 120,
+        cpuPercent: 3.5,
+        totalFrames: 50,
+        jankyFrames: 2,
+        jankPercent: 4,
+        deviceModel: 'Mock',
+        warnings: [],
+        timestamp: Date.now(),
+      }),
+    },
+  } as unknown as ServerContext;
+
+  for (const bad of ['false', 1, null, {}]) {
+    const res1 = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', { includeGfxStats: bad });
+    assert.equal(res1?.isError, true);
+    assert.match(res1?.content[0].text ?? '', /includeGfxStats.*boolean/i);
+
+    const res2 = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', { resetGfxStats: bad });
+    assert.equal(res2?.isError, true);
+    assert.match(res2?.content[0].text ?? '', /resetGfxStats.*boolean/i);
+  }
+
+  await assert.rejects(
+    () => handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', { targetPackage: 'com.bad;id', includeGfxStats: true }),
+    /Invalid Android package name/
+  );
+
+  const defaultRes = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.default',
+    includeGfxStats: false,
+  });
+  const defaultText = defaultRes?.content[0].text ?? '';
+  assert.match(defaultText, /4% jank \(2\/50 frames, process lifetime\)/);
+  assert.doesNotMatch(defaultText, /Frame Smoothness/);
+});
+
+test('AdbBridge.getFocusedApp and getDisplayRefreshRateInfo propagate AbortSignal cleanly', async () => {
+  const bridge = new AdbBridge();
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => bridge.getFocusedApp('s1', preAborted.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  await assert.rejects(
+    () => bridge.getDisplayRefreshRateInfo('s1', preAborted.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+
+  const midAbort = new AbortController();
+  const origExecute = bridge.executeShell.bind(bridge);
+  bridge.executeShell = async (_s, _c, _t, _sens, sig) => {
+    midAbort.abort();
+    if (sig?.aborted) {
+      const e = new Error('aborted');
+      e.name = 'AbortError';
+      throw e;
+    }
+    return '';
+  };
+  await assert.rejects(
+    () => bridge.getFocusedApp('s2', midAbort.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  const midAbort2 = new AbortController();
+  bridge.executeShell = async (_s, _c, _t, _sens, sig) => {
+    midAbort2.abort();
+    if (sig?.aborted) {
+      const e = new Error('aborted');
+      e.name = 'AbortError';
+      throw e;
+    }
+    return '';
+  };
+  await assert.rejects(
+    () => bridge.getDisplayRefreshRateInfo('s2', midAbort2.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  bridge.executeShell = origExecute;
 });
