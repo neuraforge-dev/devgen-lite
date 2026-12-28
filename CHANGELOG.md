@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-29
+
+### Fixed
+- **Telemetry Validation, Reset Verification & Multi-Window `PROFILEDATA` (#121):**
+  - Strictly validated `targetPackage`, `packageName`, and `package` aliases in `devgen_lite_get_app_telemetry` (`src/mcp/handlers/telemetry-handlers.ts`, static `args.<prop>` access only): rejects non-strings, empty/whitespace strings, and conflicting explicit aliases with `isError: true`, allows foreground fallback strictly when all three are `undefined`, and pins `launchSpeedometer.benchmark` to resolved `telemetry.packageName`.
+  - Verified `dumpsys gfxinfo <pkg> reset` via `runCheckedShell` plus `No process found` / `Can't find service:` checks (`src/device/telemetry-service.ts`), preventing false `resetPerformed: true` on exit-0 errors while accepting empty and normal Android 14 stats dump output, preserving read-before-reset ordering, and never retrying ambiguous resets.
+  - Updated `src/device/gfxinfo-parser.ts` to parse all `---PROFILEDATA---` sections across `ViewRootImpl` windows within the selected single-PID block (handling empty, malformed-header, and odd/unclosed trailing sections while preserving multi-PID isolation).
+  - Classified explicit `gfxinfo` measurement failures (`No process found`, `Can't find service:`, `Permission denied`, `command not found`, `Unknown command:`, `Exception occurred while executing`, `Error:`, `Exception:`, `Usage:`) and corrupt `PROFILEDATA` headers without usable data as `UNAVAILABLE` with `failureReason` warnings (retaining plain summary fallback for `Unknown command: framestats`, skipping wasted fallback on fatal errors, and keeping valid `Total frames rendered: 0` as `NO_HWUI_FRAMES_OBSERVED`).
+
+### Changed
+- Bumped `package.json` and `package-lock.json` to `2.1.1` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Also included in `main` since `v2.1.0`: `glama.json` and `README.md` sync for `v2.1.0` (#119), plus verified Glama score/backlink badge (#120).
+
+### Validation Notes
+- Verified locally and in CI via `npm run check:privacy`, `npm run check` (`370/370` automated tests passing), `npm run test-mcp -- --protocol-only` (`devgen-lite-mcp-server@2.1.1`, exact 7-tool catalogue), `npm pack --dry-run` (verifying `LICENSE`, `NOTICE`, and `TRADEMARKS.md`), and `npm audit --omit=dev` (`0` vulnerabilities). Live Android device smoke testing was **not** re-run for the patch release commit itself (underlying Android 14 `reset` and multi-window `PROFILEDATA` behavior was verified on Xiaomi Pad 6 `73de4a97` prior to #121).
+
 ## [2.1.0] - 2026-12-29
 
 ### Added
