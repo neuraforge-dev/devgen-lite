@@ -1,4 +1,4 @@
-import { AdbBridge, assertSafePackageName, isAbortError } from './adb-bridge.js';
+import { AdbBridge, assertSafePackageName, createAbortError, isAbortError } from './adb-bridge.js';
 import type { AppTelemetry } from '../types/telemetry.js';
 
 export class TelemetryService {
@@ -21,7 +21,7 @@ export class TelemetryService {
       assertSafePackageName(targetPackage);
     }
     if (signal?.aborted) {
-      return null;
+      throw createAbortError('Telemetry collection aborted');
     }
     try {
       let serial: string;

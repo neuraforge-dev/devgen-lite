@@ -33,12 +33,16 @@ export async function handleTelemetryTool(
             let launchResult: LaunchBenchmarkResult | undefined;
             if (args.measureLaunchSpeed === true) {
               const iterations = args.iterations !== undefined ? parseNumeric(args.iterations, 'iterations') : undefined;
-              launchResult = await ctx.launchSpeedometer.benchmark({
-                serial,
-                packageName: targetPackage,
-                iterations,
-                ...(signal ? { signal } : {}),
-              });
+              try {
+                launchResult = await ctx.launchSpeedometer.benchmark({
+                  serial,
+                  packageName: targetPackage,
+                  iterations,
+                  ...(signal ? { signal } : {}),
+                });
+              } finally {
+                ctx.invalidateSettledFreshness?.(serial);
+              }
             }
 
             const payload = {

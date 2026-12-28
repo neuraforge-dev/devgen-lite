@@ -1942,3 +1942,48 @@ test('TelemetryService pidof uses ; true, telemetry labels jank as process lifet
     /aborted/i
   );
 });
+
+test('handleTelemetryTool invalidates settled freshness on measureLaunchSpeed (including on throw) and collectTelemetry throws on pre-aborted signal', async () => {
+  const invalidated: string[] = [];
+  const makeCtx = (shouldThrow: boolean) => ({
+    bridge: { resolveActiveSerial: async () => 'tel-fresh-serial' },
+    resolveTargetPackage: (pkg: unknown) => pkg as string | undefined,
+    invalidateSettledFreshness: (serial: string) => { invalidated.push(serial); },
+    telemetryService: {
+      collectTelemetry: async (pkg?: string) => ({
+        packageName: pkg || 'unknown', activityName: '', ramMb: 64, warnings: [], timestamp: Date.now(),
+      }),
+    },
+    launchSpeedometer: {
+      benchmark: async () => {
+        if (shouldThrow) throw new Error('benchmark boom');
+        return { coldStartMs: 100, warmStartMs: 50, activity: 'MainActivity' };
+      },
+    },
+  } as unknown as ServerContext);
+
+  await handleTelemetryTool(makeCtx(false), 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.app',
+  });
+  assert.deepEqual(invalidated, [], 'Read-only telemetry must not invalidate settled freshness');
+
+  await handleTelemetryTool(makeCtx(false), 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.example.app', measureLaunchSpeed: true,
+  });
+  assert.deepEqual(invalidated, ['tel-fresh-serial']);
+
+  await assert.rejects(
+    () => handleTelemetryTool(makeCtx(true), 'devgen_lite_get_app_telemetry', {
+      targetPackage: 'com.example.app', measureLaunchSpeed: true,
+    }),
+    /benchmark boom/
+  );
+  assert.deepEqual(invalidated, ['tel-fresh-serial', 'tel-fresh-serial']);
+
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => new TelemetryService({} as AdbBridge).collectTelemetry('com.example.app', 'tel-fresh-serial', ac.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+});
