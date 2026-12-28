@@ -14,8 +14,11 @@ import type {
 
 const SLICE_DEX_SHA256 = '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
-const SLICE_BIT_RATE = 20_000_000;
-const MAX_RECORDING_LONG_EDGE = 2880;
+const SLICE_BIT_RATE = 12_000_000;
+const MAX_RECORDING_LONG_EDGE = 1920;
+const NATIVE_CROP_LONG_EDGE_THRESHOLD = 640;
+const NATIVE_SLICE_BIT_RATE = 20_000_000;
+const NATIVE_MAX_RECORDING_LONG_EDGE = 2880;
 const FALLBACK_SLICE_BIT_RATE = 10_000_000;
 const FALLBACK_RECORDING_LONG_EDGE = 1920;
 const MIN_RECORDING_DIM = 160;
@@ -128,8 +131,8 @@ export function resolveSliceDisplaySize(
 }
 
 /**
- * Computes safe multiple-of-16 recording dimensions preserving native resolution
- * up to `maxLongEdge` (default 2880px), rounding each dimension down to a multiple of 16 (min 160).
+ * Computes safe multiple-of-16 recording dimensions preserving aspect ratio
+ * up to `maxLongEdge` (default 1920px), rounding each dimension down to a multiple of 16 (min 160).
  */
 export function computeRecordingSize(
   physicalWidth: number,
@@ -468,7 +471,12 @@ export class SliceHelper {
     if (!physicalSize) {
       throw new Error(`Unable to determine physical display size from "wm size" output: ${wmOutput.trim() || '<empty>'}`);
     }
-    let recordingSize = computeRecordingSize(physicalSize.width, physicalSize.height);
+    const wantsNativeResolution =
+      options.crop !== undefined &&
+      Math.max(options.crop.width, options.crop.height) <= NATIVE_CROP_LONG_EDGE_THRESHOLD;
+    const targetMaxLongEdge = wantsNativeResolution ? NATIVE_MAX_RECORDING_LONG_EDGE : MAX_RECORDING_LONG_EDGE;
+    const targetBitRate = wantsNativeResolution ? NATIVE_SLICE_BIT_RATE : SLICE_BIT_RATE;
+    let recordingSize = computeRecordingSize(physicalSize.width, physicalSize.height, targetMaxLongEdge);
     let scaledCrop = options.crop
       ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
       : undefined;
@@ -527,7 +535,7 @@ export class SliceHelper {
     try {
       if (!reusedClip) {
         try {
-          await startAndAwaitRecord(recordingSize, SLICE_BIT_RATE);
+          await startAndAwaitRecord(recordingSize, targetBitRate);
         } catch (err: unknown) {
           if (signal?.aborted) {
             throw createAbortError('High-FPS motion reel aborted');
@@ -539,13 +547,12 @@ export class SliceHelper {
           const canFallback =
             !triggerResult &&
             (recordingSize.width !== fallbackSize.width ||
-              recordingSize.height !== fallbackSize.height ||
-              (SLICE_BIT_RATE as number) > FALLBACK_SLICE_BIT_RATE);
+              recordingSize.height !== fallbackSize.height);
           if (!canFallback) {
             const message = err instanceof Error ? err.message : String(err);
             throw new Error(`screenrecord failed on device (${recordingSize.width}x${recordingSize.height}, ${timeLimitSec}s): ${message}`);
           }
-          // Retry once at 1920px long-edge / 10 Mbps if encoder rejected native resolution/bitrate.
+          // Retry once at 1920px long-edge / 10 Mbps if encoder rejected native resolution.
           recordingSize = fallbackSize;
           scaledCrop = options.crop
             ? scaleCropToRecordingSize(options.crop, physicalSize, recordingSize)
