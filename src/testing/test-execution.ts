@@ -2358,3 +2358,56 @@ test('v2.0.2 audit regressions: non-string action rejection, dismissKeyboard/get
   assert.equal(dismissErrRes.status, 'unknown');
   assert.equal(dismissErrRes.backKeyDispatched, false);
 });
+
+test('v2.0.3 audit regressions: sensitive input text omits exit-0 error stdout while keyevent 66 stays non-sensitive', async () => {
+  const line1 = 'SYNTH_LINE_ONE_8472';
+  const line2 = 'SYNTH_LINE_TWO_9134';
+  const partial = 'SYNTH_PARTIAL_PREFIX';
+
+  // Multiline ASCII input text echoing line 1 on exit-0 error stdout
+  const multilineBridge = {
+    resolveActiveSerial: async () => 'dev-1',
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_s: string, cmd: string) =>
+      cmd.startsWith('input text') ? `Error: Invalid argument ${line1}` : '',
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(multilineBridge).inputText(`${line1}\n${line2}`, { verifyDelivery: false }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, 'Text input failed [sensitive payload omitted]');
+      assert.equal(err.message.includes(line1), false);
+      assert.equal(err.message.includes(line2), false);
+      return true;
+    }
+  );
+
+  // Partial single-line ASCII input text echoing prefix on exit-0 error stdout
+  const partialBridge = {
+    resolveActiveSerial: async () => 'dev-1',
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_s: string, cmd: string) =>
+      cmd.startsWith('input text') ? `Error: Invalid argument ${partial}` : '',
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(partialBridge).inputText(`${partial}_SUFFIX_999`, { verifyDelivery: false }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, 'Text input failed [sensitive payload omitted]');
+      assert.equal(err.message.includes(partial), false);
+      return true;
+    }
+  );
+
+  // Inter-line keyevent 66 remains non-sensitive and includes stdout context
+  const enterErrBridge = {
+    resolveActiveSerial: async () => 'dev-1',
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_s: string, cmd: string) =>
+      cmd === 'input keyevent 66' ? 'Error: Unknown command' : '',
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(enterErrBridge).inputText(`${line1}\n${line2}`, { verifyDelivery: false }),
+    /Keyevent 66 failed: Error: Unknown command/
+  );
+});

@@ -11,6 +11,7 @@ import { MotionTracker } from '../vision/motion-tracker.js';
 import {
   SliceHelper,
   computeRecordingSize,
+  executeMotionTrigger,
   normalizeTimestampsMs,
   scaleCropToRecordingSize,
   scaleTelemetryToPhysicalSize,
@@ -2296,6 +2297,90 @@ test('SliceHelper missing/expired clip A does not evict live clip B metadata for
   } finally {
     DexDeployer.prototype.ensureDeployed = origDeploy;
     SliceHelper.pruneClipMetadata(new Set());
+  }
+});
+
+test('v2.0.3 audit regressions: executeMotionTrigger rejects exit-0 error stdout and cleans up screenrecord without retry', async () => {
+  const errorOutputs = [
+    'Error: Unknown command',
+    'Exception: SecurityException: Injecting to another application requires INJECT_EVENTS permission',
+    'Invalid argument: bad coord',
+    'Usage: input [<source>] [-d DISPLAY_ID] <command> [<arg>...]',
+    '/system/bin/sh: input: command not found',
+  ];
+  const actions = [
+    { type: 'tap' as const, x: 100, y: 200 },
+    { type: 'swipe' as const, x1: 100, y1: 500, x2: 100, y2: 100, durationMs: 250 },
+    { type: 'key' as const, keycode: 'KEYCODE_HOME' },
+    { type: 'key' as const, keycode: 66 },
+  ];
+  for (const act of actions) {
+    for (const errOut of errorOutputs) {
+      const bridge = { executeShell: async () => errOut } as unknown as AdbBridge;
+      await assert.rejects(
+        () => executeMotionTrigger(bridge, 'trigger-exit0-dev', act, Date.now() - 300, 'screenrecord_spawn'),
+        /Motion trigger failed:/
+      );
+    }
+  }
+
+  // Verify SliceHelper stops screenrecord, skips fallback retry, and cleans up temp files on exit-0 trigger error
+  SliceHelper.clearDeploymentCache();
+  let startCalls = 0;
+  let terminated = false;
+  const order: string[] = [];
+  let rejectRecord!: (err: Error) => void;
+  const recordPromise = new Promise<string>((_resolve, reject) => { rejectRecord = reject; });
+  const origDeploy = DexDeployer.prototype.ensureDeployed;
+  DexDeployer.prototype.ensureDeployed = async () => {};
+  try {
+    const bridge = {
+      resolveActiveSerial: async () => 'trigger-exit0-cleanup-dev',
+      executeShell: async (_s: string, cmd: string) => {
+        if (cmd.includes('cur=')) return 'cur=1800x2880';
+        if (cmd.startsWith('input tap ')) {
+          order.push('trigger_exit0_err');
+          return 'Exception: SecurityException: denied';
+        }
+        if (cmd.includes('kill -INT')) {
+          order.push('remote_stop');
+          return '';
+        }
+        if (cmd.startsWith('rm -f /data/local/tmp/devgen_clip_') && !cmd.includes('screenrecord')) {
+          order.push('rm_temp');
+          return '';
+        }
+        return '';
+      },
+      startShell: () => {
+        startCalls++;
+        return {
+          promise: recordPromise,
+          terminate: () => {
+            order.push('local_terminate');
+            terminated = true;
+            rejectRecord(new Error('terminated'));
+          },
+        };
+      },
+      readBinaryStream: async () => { throw new Error('Should not pull PNG'); },
+    } as unknown as AdbBridge;
+
+    await assert.rejects(
+      () => SliceHelper.captureContactSheet(bridge, {
+        serial: 'trigger-exit0-cleanup-dev',
+        crop: { x: 0, y: 0, width: 200, height: 200 },
+        triggerAction: { type: 'tap', x: 50, y: 50 },
+        triggerDelayMs: 100,
+      }),
+      /Motion trigger failed: Exception: SecurityException: denied/
+    );
+    assert.equal(startCalls, 1, 'Must not retry screenrecord when trigger fails');
+    assert.equal(terminated, true, 'Must terminate background screenrecord on exit-0 trigger error');
+    assert.deepEqual(order, ['trigger_exit0_err', 'remote_stop', 'local_terminate', 'rm_temp']);
+  } finally {
+    DexDeployer.prototype.ensureDeployed = origDeploy;
+    SliceHelper.clearDeploymentCache();
   }
 });
 
