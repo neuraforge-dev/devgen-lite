@@ -2545,7 +2545,7 @@ test('parseGfxInfo handles NO_HWUI_FRAMES_OBSERVED, UNAVAILABLE, and corrupt PRO
     refreshRateHz: 60,
     refreshRateIsFallback: false,
   });
-  assert.equal(corruptHeader.stats.status, 'NO_HWUI_FRAMES_OBSERVED');
+  assert.equal(corruptHeader.stats.status, 'UNAVAILABLE');
   assert.equal(corruptHeader.stats.profiledFrames, undefined);
 });
 
@@ -2902,4 +2902,292 @@ test('Finding 2: TouchEngine.pinch fallback tracks explicit PIDs, propagates fai
     (err: unknown) => err instanceof Error && err.name === 'AbortError'
   );
   assert.equal(captured.length, 0, 'Pre-aborted pinch fallback must not execute shell command');
+});
+
+test('v2.1.1 Finding 1: handleTelemetryTool strictly validates package aliases, rejects conflicts, and pins launch benchmark package', async () => {
+  let telemetryCalls = 0;
+  let benchmarkedPkg: string | undefined;
+  const ctx = {
+    bridge: { resolveActiveSerial: async () => 'val-dev' },
+    resolveTargetPackage: (p: unknown) => (typeof p === 'string' && p.trim().length > 0 ? p.trim() : undefined),
+    invalidateSettledFreshness: () => {},
+    telemetryService: {
+      collectTelemetry: async (pkg?: string) => {
+        telemetryCalls++;
+        return {
+          packageName: pkg ?? 'com.victim.foreground',
+          activityName: 'Main',
+          ramMb: 100,
+          warnings: [],
+          timestamp: Date.now(),
+        };
+      },
+    },
+    launchSpeedometer: {
+      benchmark: async (opts: { packageName?: string }) => {
+        benchmarkedPkg = opts.packageName;
+        return { coldStartMs: 120, warmStartMs: 60, activity: 'Main' };
+      },
+    },
+  } as unknown as ServerContext;
+
+  // Reject malformed values across all three aliases without invoking collectTelemetry or benchmark
+  for (const alias of ['targetPackage', 'packageName', 'package'] as const) {
+    for (const bad of [123, true, null, {}, [], '', '   ']) {
+      telemetryCalls = 0;
+      const res = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+        [alias]: bad,
+        resetGfxStats: true,
+        measureLaunchSpeed: true,
+      });
+      assert.equal(res?.isError, true, `Expected error for ${alias}=${JSON.stringify(bad)}`);
+      assert.match(res?.content[0].text ?? '', new RegExp(`Invalid argument "${alias}"`));
+      assert.equal(telemetryCalls, 0);
+    }
+  }
+
+  // Invalid primary alias must not fall through to valid secondary alias or foreground
+  telemetryCalls = 0;
+  const mixedInvalid = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 123,
+    packageName: 'com.alias.ok',
+    resetGfxStats: true,
+  });
+  assert.equal(mixedInvalid?.isError, true);
+  assert.equal(telemetryCalls, 0);
+
+  // Conflicting explicit aliases must be rejected
+  telemetryCalls = 0;
+  const conflict = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    targetPackage: 'com.first.pkg',
+    packageName: 'com.second.pkg',
+  });
+  assert.equal(conflict?.isError, true);
+  assert.match(conflict?.content[0].text ?? '', /Conflicting package arguments/);
+  assert.equal(telemetryCalls, 0);
+
+  // Matching explicit aliases succeed cleanly
+  const matching = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    targetPackage: ' com.same.pkg ',
+    packageName: 'com.same.pkg',
+  });
+  assert.notEqual(matching?.isError, true);
+  assert.equal((matching?.structuredContent as { telemetry: { packageName: string } }).telemetry.packageName, 'com.same.pkg');
+
+  // Omitted aliases legitimately fall back to foreground, and launchSpeedometer receives resolved telemetry.packageName
+  benchmarkedPkg = undefined;
+  const omitted = await handleTelemetryTool(ctx, 'devgen_lite_get_app_telemetry', {
+    measureLaunchSpeed: true,
+  });
+  assert.notEqual(omitted?.isError, true);
+  assert.equal(benchmarkedPkg, 'com.victim.foreground');
+});
+
+test('v2.1.1 Finding 2: TelemetryService verifies dumpsys gfxinfo reset output, real exit-0 stderr, and preserves read-before-reset', async (t) => {
+  // 1. Failing stdout outputs set resetPerformed: false + warning without retrying
+  for (const resetOut of [
+    'No process found for: com.example.audit',
+    "Can't find service: gfxinfo",
+    'Error: Permission denied',
+    'Unknown command: reset',
+  ]) {
+    const resetCalls: string[] = [];
+    const bridge = {
+      resolveActiveSerial: async () => 'rst-dev',
+      getDeviceName: async () => 'Mock',
+      getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+      executeShell: async (_s: string, cmd: string) => {
+        if (cmd.endsWith(' reset')) {
+          resetCalls.push(cmd);
+          return resetOut;
+        }
+        return 'Total frames rendered: 10\nJanky frames: 1';
+      },
+    } as unknown as AdbBridge;
+    const res = await new TelemetryService(bridge).collectTelemetry('com.example.audit', 'rst-dev', undefined, {
+      includeGfxStats: true,
+      resetGfxStats: true,
+    });
+    assert.equal(res?.gfxStats?.resetPerformed, false, `Expected resetPerformed=false for: ${resetOut}`);
+    assert.equal(resetCalls.length, 1, 'Must never retry ambiguous/failed reset');
+    assert.ok(res?.warnings.some((w) => w.includes('gfxinfo reset failed')));
+  }
+
+  // 2. Empty output and normal Android 14 stats dump output confirm resetPerformed: true after read
+  for (const resetOut of [
+    '',
+    'Applications Graphics Acceleration Info:\n** Graphics info for pid 100 [com.example.ok] **\nTotal frames rendered: 10\n',
+  ]) {
+    const order: string[] = [];
+    const bridge = {
+      resolveActiveSerial: async () => 'rst-ok',
+      getDeviceName: async () => 'Mock',
+      getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+      executeShell: async (_s: string, cmd: string) => {
+        order.push(cmd);
+        if (cmd.endsWith(' reset')) return resetOut;
+        return 'Total frames rendered: 10\nJanky frames: 1';
+      },
+    } as unknown as AdbBridge;
+    const res = await new TelemetryService(bridge).collectTelemetry('com.example.ok', 'rst-ok', undefined, {
+      includeGfxStats: true,
+      resetGfxStats: true,
+    });
+    assert.equal(res?.gfxStats?.resetPerformed, true);
+    const readIdx = order.indexOf('dumpsys gfxinfo com.example.ok framestats');
+    const resetIdx = order.indexOf('dumpsys gfxinfo com.example.ok reset');
+    assert.ok(readIdx >= 0 && resetIdx > readIdx);
+  }
+
+  // 3. Real AdbBridge exit-0 stderr failure on gfxinfo reset sets resetPerformed: false
+  const realBridge = createNodeBackedBridge(t, `
+    const cmd = process.argv[process.argv.length - 1] || '';
+    if (cmd.endsWith(' reset')) {
+      process.stderr.write('Error: synthetic reset stderr failure\\n');
+      process.exit(0);
+    }
+    if (cmd.includes('framestats')) {
+      process.stdout.write('Total frames rendered: 12\\nJanky frames: 1\\n');
+      process.exit(0);
+    }
+    process.exit(0);
+  `);
+  const realRes = await new TelemetryService(realBridge).collectTelemetry('com.example.real', 'rst-real', undefined, {
+    includeGfxStats: true,
+    resetGfxStats: true,
+  });
+  assert.equal(realRes?.gfxStats?.resetPerformed, false);
+  assert.ok(realRes?.warnings.some((w) => w.includes('synthetic reset stderr failure')));
+
+  // 4. Pre-aborted signal rethrows AbortError before reset command
+  const ac = new AbortController();
+  const abortBridge = {
+    resolveActiveSerial: async () => 'rst-abort',
+    getDeviceName: async () => 'Mock',
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    executeShell: async (_s: string, cmd: string) => {
+      if (cmd.includes('framestats')) {
+        ac.abort();
+        return 'Total frames rendered: 10\nJanky frames: 1';
+      }
+      if (cmd.endsWith(' reset')) throw new Error('must not run reset after abort');
+      return '';
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TelemetryService(abortBridge).collectTelemetry('com.example.abort', 'rst-abort', ac.signal, {
+      includeGfxStats: true,
+      resetGfxStats: true,
+    }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+});
+
+test('v2.1.1 Finding 3: parseGfxInfo parses all PROFILEDATA sections in the selected PID while isolating other PIDs', () => {
+  const multiWindow = `** Graphics info for pid 111 [com.example.other] **
+Total frames rendered: 999
+Janky frames: 999 (100.00%)
+---PROFILEDATA---
+Flags,IntendedVsync,FrameCompleted,
+0,1000000000,1100000000,
+---PROFILEDATA---
+** Graphics info for pid 5000 [com.example.multi] **
+Total frames rendered: 50
+Janky frames: 5 (10.00%)
+---PROFILEDATA---
+---PROFILEDATA---
+---PROFILEDATA---
+BadColA,BadColB
+1,2
+---PROFILEDATA---
+---PROFILEDATA---
+Flags,IntendedVsync,FrameCompleted,
+0,1000000000,1005000000,
+0,2000000000,2010000000,
+---PROFILEDATA---
+---PROFILEDATA---
+Flags,IntendedVsync,FrameCompleted,
+0,3000000000,3004000000,
+0,4000000000,4020000000,
+0,5000000000,5025000000,
+---PROFILEDATA---
+`;
+  const r = parseGfxInfo(multiWindow, {
+    targetPackage: 'com.example.multi',
+    targetPid: 5000,
+    refreshRateHz: 60,
+    refreshRateIsFallback: false,
+  });
+  assert.equal(r.stats.multiPidDetected, true);
+  assert.equal(r.stats.profiledFrames, 5);
+  assert.equal(r.stats.framesOverBudget, 2);
+
+  // Odd/unclosed trailing PROFILEDATA marker still parses cleanly
+  const unclosed = `Total frames rendered: 5
+Janky frames: 1 (20.00%)
+---PROFILEDATA---
+Flags,IntendedVsync,FrameCompleted,
+0,1000000000,1020000000,
+`;
+  const ru = parseGfxInfo(unclosed, { refreshRateHz: 60, refreshRateIsFallback: false });
+  assert.equal(ru.stats.profiledFrames, 1);
+  assert.equal(ru.stats.framesOverBudget, 1);
+});
+
+test('v2.1.1 Finding 4: parseGfxInfo classifies failures as UNAVAILABLE and readGfxFrameStats keeps framestats fallback selective', async () => {
+  for (const errOut of [
+    'Error: Permission denied',
+    "Can't find service: gfxinfo",
+    'Unknown command: framestats',
+    'Exception occurred while executing: java.lang.SecurityException',
+    'No process found for: com.example.gone',
+    'Usage: gfxinfo <package>',
+  ]) {
+    const r = parseGfxInfo(errOut, { refreshRateHz: 60, refreshRateIsFallback: false });
+    assert.equal(r.stats.status, 'UNAVAILABLE', `Expected UNAVAILABLE for: ${errOut}`);
+    assert.equal(r.stats.jankyPercent, undefined);
+    assert.equal(r.stats.p50Ms, undefined);
+    assert.ok(r.failureReason, `Expected failureReason for: ${errOut}`);
+  }
+
+  // `Unknown command: framestats` still falls back to plain `dumpsys gfxinfo <pkg>`
+  const unknownCmds: string[] = [];
+  const unknownBridge = {
+    resolveActiveSerial: async () => 'f4-unk',
+    getDeviceName: async () => 'Mock',
+    getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+    executeShell: async (_s: string, cmd: string) => {
+      unknownCmds.push(cmd);
+      if (cmd === 'dumpsys gfxinfo com.example.old framestats') return 'Unknown command: framestats';
+      if (cmd === 'dumpsys gfxinfo com.example.old') return 'Total frames rendered: 30\nJanky frames: 3 (10.00%)';
+      return '';
+    },
+  } as unknown as AdbBridge;
+  const unknownRes = await new TelemetryService(unknownBridge).collectTelemetry('com.example.old', 'f4-unk', undefined, {
+    includeGfxStats: true,
+  });
+  assert.ok(unknownCmds.includes('dumpsys gfxinfo com.example.old'));
+  assert.equal(unknownRes?.gfxStats?.status, 'OK');
+  assert.equal(unknownRes?.gfxStats?.totalFrames, 30);
+
+  // Fatal errors skip wasted plain fallback and surface failureReason in warnings
+  for (const fatal of ['No process found for: com.example.dead', "Can't find service: gfxinfo", 'Error: Permission denied']) {
+    const cmds: string[] = [];
+    const bridge = {
+      resolveActiveSerial: async () => 'f4-fatal',
+      getDeviceName: async () => 'Mock',
+      getDisplayRefreshRateInfo: async () => ({ rate: 60, isFallback: false }),
+      executeShell: async (_s: string, cmd: string) => {
+        cmds.push(cmd);
+        if (cmd.startsWith('dumpsys gfxinfo')) return fatal;
+        return '';
+      },
+    } as unknown as AdbBridge;
+    const res = await new TelemetryService(bridge).collectTelemetry('com.example.dead', 'f4-fatal', undefined, {
+      includeGfxStats: true,
+    });
+    assert.equal(res?.gfxStats?.status, 'UNAVAILABLE');
+    assert.equal(cmds.filter((c) => c === 'dumpsys gfxinfo com.example.dead').length, 0, `Must skip fallback for: ${fatal}`);
+    assert.ok(res?.warnings.some((w) => w.includes('gfxinfo failed')));
+  }
 });

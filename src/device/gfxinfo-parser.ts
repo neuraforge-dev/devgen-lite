@@ -19,6 +19,7 @@ export interface GfxParseOptions {
 export interface GfxParseResult {
   stats: GfxFrameStats;
   hasSummaryLines: boolean;
+  failureReason?: string;
 }
 
 export interface GfxSummaryCounters {
@@ -112,31 +113,38 @@ function parseTimestampNs(raw: string | undefined): bigint | undefined {
   return value;
 }
 
+const GFX_FAILURE_MARKER_REGEX =
+  /\b(?:No process found|Permission denied|command not found|Exception occurred while executing)\b|\b(?:Can't find service|Unknown command):|(?:^|\r?\n)\s*(?:Error|Exception|Usage):|\b(?:Error|Exception):/i;
+
+function extractFailureSnippet(text: string): string {
+  const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part.length > 0) ?? 'unrecognized output';
+  return line.length > 120 ? `${line.slice(0, 117)}...` : line;
+}
+
 interface ProfileDataCounts {
+  hasMarker: boolean;
   hasHeader: boolean;
+  hasMalformedHeader: boolean;
   profiledFrames: number;
   framesOverBudget: number;
 }
 
 /**
- * Parses `---PROFILEDATA---` CSV rows dynamically by header names.
+ * Parses a single `---PROFILEDATA---` section body using its own CSV header row.
  * Only zero-flag rows with valid non-sentinel start/completion timestamps are counted.
  */
-function parseProfileData(block: string, frameBudgetMs: number): ProfileDataCounts {
-  const marker = '---PROFILEDATA---';
-  const startIdx = block.indexOf(marker);
-  if (startIdx === -1) {
-    return { hasHeader: false, profiledFrames: 0, framesOverBudget: 0 };
-  }
-  const afterMarker = block.slice(startIdx + marker.length);
-  const endMarkerIdx = afterMarker.indexOf(marker);
-  const section = endMarkerIdx === -1 ? afterMarker : afterMarker.slice(0, endMarkerIdx);
+function parseSingleProfileSection(section: string, frameBudgetMs: number): {
+  hasHeader: boolean;
+  hasMalformedHeader: boolean;
+  profiledFrames: number;
+  framesOverBudget: number;
+} {
   const lines = section
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
   if (lines.length === 0) {
-    return { hasHeader: false, profiledFrames: 0, framesOverBudget: 0 };
+    return { hasHeader: false, hasMalformedHeader: false, profiledFrames: 0, framesOverBudget: 0 };
   }
 
   const headers = lines[0].split(',').map((h) => h.trim());
@@ -147,7 +155,7 @@ function parseProfileData(block: string, frameBudgetMs: number): ProfileDataCoun
   const completedIdx = headers.indexOf('FrameCompleted');
 
   if (flagsIdx < 0 || startColIdx < 0 || completedIdx < 0) {
-    return { hasHeader: false, profiledFrames: 0, framesOverBudget: 0 };
+    return { hasHeader: false, hasMalformedHeader: true, profiledFrames: 0, framesOverBudget: 0 };
   }
 
   const requiredCols = Math.max(flagsIdx, startColIdx, completedIdx) + 1;
@@ -175,7 +183,42 @@ function parseProfileData(block: string, frameBudgetMs: number): ProfileDataCoun
     }
   }
 
-  return { hasHeader: true, profiledFrames, framesOverBudget };
+  return { hasHeader: true, hasMalformedHeader: false, profiledFrames, framesOverBudget };
+}
+
+/**
+ * Parses ALL `---PROFILEDATA---` sections inside a single PID block (Android emits one pair per
+ * `ViewRootImpl` window). Empty or malformed-header sections never abort subsequent valid sections.
+ */
+function parseProfileData(block: string, frameBudgetMs: number): ProfileDataCounts {
+  const marker = '---PROFILEDATA---';
+  let cursor = 0;
+  let hasMarker = false;
+  let hasHeader = false;
+  let hasMalformedHeader = false;
+  let profiledFrames = 0;
+  let framesOverBudget = 0;
+
+  while (cursor < block.length) {
+    const startIdx = block.indexOf(marker, cursor);
+    if (startIdx === -1) break;
+    hasMarker = true;
+
+    const contentStart = startIdx + marker.length;
+    const endIdx = block.indexOf(marker, contentStart);
+    const section = endIdx === -1 ? block.slice(contentStart) : block.slice(contentStart, endIdx);
+
+    const parsed = parseSingleProfileSection(section, frameBudgetMs);
+    if (parsed.hasHeader) hasHeader = true;
+    if (parsed.hasMalformedHeader) hasMalformedHeader = true;
+    profiledFrames += parsed.profiledFrames;
+    framesOverBudget += parsed.framesOverBudget;
+
+    if (endIdx === -1) break;
+    cursor = endIdx + marker.length;
+  }
+
+  return { hasMarker, hasHeader, hasMalformedHeader, profiledFrames, framesOverBudget };
 }
 
 /**
@@ -202,7 +245,7 @@ export function parseGfxInfo(raw: string, options: GfxParseOptions): GfxParseRes
   const { body, multiPidDetected } = selectTargetBlock(raw, options.targetPackage, options.targetPid);
   base.multiPidDetected = multiPidDetected;
 
-  if (!body.trim() || /\bNo process found\b/i.test(body)) {
+  if (!body.trim()) {
     return { stats: base, hasSummaryLines: false };
   }
 
@@ -210,14 +253,30 @@ export function parseGfxInfo(raw: string, options: GfxParseOptions): GfxParseRes
   const hasSummaryLines = summary.totalFrames !== undefined || summary.jankyFrames !== undefined;
   const profile = parseProfileData(body, frameBudgetMs);
 
+  const hasValidSummaryFrames = summary.totalFrames !== undefined && summary.totalFrames > 0;
+  const hasValidProfiledFrames = profile.profiledFrames > 0;
+
+  // Explicit measurement errors or corrupt PROFILEDATA headers without usable data are UNAVAILABLE,
+  // never NO_HWUI_FRAMES_OBSERVED.
+  if (!hasSummaryLines && !hasValidProfiledFrames) {
+    if (
+      GFX_FAILURE_MARKER_REGEX.test(body) ||
+      (profile.hasMarker && profile.hasMalformedHeader && !profile.hasHeader)
+    ) {
+      return {
+        stats: base,
+        hasSummaryLines: false,
+        ...(GFX_FAILURE_MARKER_REGEX.test(body) ? { failureReason: extractFailureSnippet(body) } : {}),
+      };
+    }
+  }
+
   const stats: GfxFrameStats = {
     ...base,
     ...(summary.totalFrames !== undefined ? { totalFrames: summary.totalFrames } : {}),
     ...(summary.jankyFrames !== undefined ? { jankyFrames: summary.jankyFrames } : {}),
   };
 
-  const hasValidSummaryFrames = summary.totalFrames !== undefined && summary.totalFrames > 0;
-  const hasValidProfiledFrames = profile.profiledFrames > 0;
   const hasNoHwuiFrames =
     summary.totalFrames === 0 ||
     (!hasValidSummaryFrames && summary.jankyFrames === undefined && !hasValidProfiledFrames);
