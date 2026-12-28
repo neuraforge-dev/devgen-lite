@@ -330,7 +330,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a temporal motion reel as an adaptive 60fps MP4 PNG contact sheet (1 sheet, <=9 tiles by default unless frameCount > 9; autoTrim, autoCrop, clipId re-slice, optional triggerAction). Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a temporal motion reel as a dynamic single-sheet 60fps MP4 PNG contact sheet (constraint-driven grid sized to active frames; autoTrim & autoCrop default true when crop omitted, clipId re-slice, optional triggerAction). Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -341,11 +341,11 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 frameCount: {
                   type: 'number',
-                  description: 'Target tiles (default 6, 2-24; >9 allows multi-sheet).',
+                  description: 'Target tiles (default 6, 2-30; spills to multi-sheet only if crispness/pixel ceiling exceeded).',
                 },
                 intervalMs: {
                   type: 'number',
-                  description: 'Target gap in ms (16-500); capped to 1 sheet unless frameCount > 9.',
+                  description: 'Target gap in ms (16-500); adapts to fit 1 sheet unless frameCount forces multi-sheet.',
                 },
                 autoTrim: {
                   type: 'boolean',
@@ -353,7 +353,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 autoCrop: {
                   type: 'boolean',
-                  description: 'Crop to moving region when crop omitted (default: false).',
+                  description: 'Crop to moving region when crop omitted (default: true).',
                 },
                 tileMaxDim: {
                   type: 'number',
