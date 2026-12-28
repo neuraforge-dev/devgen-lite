@@ -580,11 +580,12 @@ export class DevGenLiteMcpServer implements ServerContext {
             }
           }
         }
-        const rawSerial = typeof argsRecord.serial === 'string' && argsRecord.serial.trim().length > 0
-          ? argsRecord.serial.trim()
-          : undefined;
-        if (rawSerial !== undefined) {
-          argsRecord.serial = rawSerial;
+        let rawSerial: string | undefined;
+        if (argsRecord.serial !== undefined) {
+          if (typeof argsRecord.serial !== 'string' || argsRecord.serial.trim().length === 0) {
+            throw new Error('Invalid argument "serial": must be a non-empty string.');
+          }
+          rawSerial = argsRecord.serial.trim();
         }
         const targetSerial = rawSerial ?? (
           this.bridge?.resolveActiveSerial
@@ -592,18 +593,21 @@ export class DevGenLiteMcpServer implements ServerContext {
             : 'default'
         );
         resolvedSerialForLog = targetSerial !== 'default' ? targetSerial : undefined;
+        const dispatchArgs: Record<string, unknown> = targetSerial !== 'default'
+          ? { ...argsRecord, serial: targetSerial }
+          : { ...argsRecord };
 
         const result = await this.serializeForDevice(targetSerial, async () => {
-          const touch = await handleTouchTool(this, canonicalName, argsRecord, extra?.signal);
+          const touch = await handleTouchTool(this, canonicalName, dispatchArgs, extra?.signal);
           if (touch) return touch;
 
-          const vision = await handleVisionTool(this, canonicalName, argsRecord, extra?.signal);
+          const vision = await handleVisionTool(this, canonicalName, dispatchArgs, extra?.signal);
           if (vision) return vision;
 
-          const motion = await handleMotionTool(this, canonicalName, argsRecord, extra?.signal);
+          const motion = await handleMotionTool(this, canonicalName, dispatchArgs, extra?.signal);
           if (motion) return motion;
 
-          const telemetry = await handleTelemetryTool(this, canonicalName, argsRecord, extra?.signal);
+          const telemetry = await handleTelemetryTool(this, canonicalName, dispatchArgs, extra?.signal);
           if (telemetry) return telemetry;
 
           throw new Error(`Unknown DevGen Lite MCP tool: ${name}`);

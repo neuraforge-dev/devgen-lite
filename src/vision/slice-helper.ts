@@ -632,7 +632,9 @@ export class SliceHelper {
         throw createAbortError('High-FPS motion reel aborted');
       }
       if (!existsOut.includes('EXISTS')) {
-        cachedClipBySerial.delete(serial);
+        if (cachedClipBySerial.get(serial)?.clipId === clipId) {
+          cachedClipBySerial.delete(serial);
+        }
         throw new Error(
           `Cached clip "${clipId}" was not found on device (missing or expired). Run a new devgen_lite_capture_motion_reel call without clipId.`
         );

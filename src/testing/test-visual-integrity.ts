@@ -2258,4 +2258,45 @@ test('vision and motion handlers forward AbortSignal and reject unknown triggerA
   }
 });
 
+test('SliceHelper missing/expired clip A does not evict live clip B metadata for the same serial', async () => {
+  const png1x1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const origDeploy = DexDeployer.prototype.ensureDeployed;
+  DexDeployer.prototype.ensureDeployed = async () => {};
+  try {
+    const bridge = {
+      resolveActiveSerial: async () => 'clip-keep-dev',
+      getSdkVersion: async () => 34,
+      executeShell: async (_s: string, cmd: string) => {
+        if (cmd.includes('cur=')) return 'cur=1080x2400';
+        if (cmd.includes('[ -f /data/local/tmp/devgen_clip_')) {
+          return cmd.includes('deadbeef0000') ? 'MISSING' : 'EXISTS';
+        }
+        if (cmd.includes('devgen.DevGenSlice')) {
+          return JSON.stringify({
+            status: 'ok', decodeEngine: 'mediacodec', videoDurationMs: 1000, fps: 60,
+            frameCount: 1, gridCols: 1, gridRows: 1, sheetWidth: 100, sheetHeight: 100,
+            tileWidth: 100, tileHeight: 100, syncFallbackCount: 0, duplicateFrameCount: 0,
+            frames: [{ index: 0, row: 0, col: 0, requestedMs: 0, actualPtsMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false }],
+          });
+        }
+        return '';
+      },
+      startShell: () => ({ promise: Promise.resolve(''), terminate: () => {} }),
+      readBinaryStream: async () => png1x1,
+    } as unknown as AdbBridge;
+
+    const clipB = await SliceHelper.captureContactSheet(bridge, { serial: 'clip-keep-dev', frameCount: 2, durationMs: 1000 });
+    await assert.rejects(
+      () => SliceHelper.captureContactSheet(bridge, { serial: 'clip-keep-dev', clipId: 'deadbeef0000' }),
+      /not found on device/
+    );
+    const reusedB = await SliceHelper.captureContactSheet(bridge, { serial: 'clip-keep-dev', clipId: clipB.clipId });
+    assert.equal(reusedB.clipId, clipB.clipId);
+    assert.equal(reusedB.reusedClip, true);
+  } finally {
+    DexDeployer.prototype.ensureDeployed = origDeploy;
+    SliceHelper.pruneClipMetadata(new Set());
+  }
+});
+
 

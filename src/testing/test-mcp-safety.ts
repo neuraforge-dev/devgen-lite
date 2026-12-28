@@ -7952,3 +7952,79 @@ if (args.includes('big')) {
     await assert.rejects(() => shellHandle.promise, (err: unknown) => isAbortError(err));
   }
 });
+
+test('v2.0.1 audit regressions: serial binding rejects whitespace/non-string and pins resolved serial; sanitizeError allowlists enum values only', async () => {
+  const bridge = new AdbBridge();
+  await assert.rejects(() => bridge.resolveActiveSerial('   '), /non-empty string/);
+  await assert.rejects(() => bridge.resolveActiveSerial(123 as unknown as string), /non-empty string/);
+
+  // Non-string and whitespace-only serial rejected through CallToolRequestSchema; omitted serial pinned
+  const app = Object.create(DevGenLiteMcpServer.prototype) as unknown as {
+    server: Server;
+    bridge: unknown;
+    resolveTargetPackage: () => undefined;
+    invalidateSettledFreshness: () => void;
+    telemetryService: unknown;
+    registerHandlers: () => void;
+  };
+  let seenHandlerSerial: unknown;
+  const server = new Server({ name: 'test', version: '2.0.1' }, { capabilities: { tools: {}, prompts: {} } });
+  const client = new Client({ name: 'client', version: '1.0.0' });
+  let resolveCount = 0;
+  Object.assign(app, {
+    server,
+    bridge: {
+      resolveActiveSerial: async (explicit?: string) => {
+        if (explicit) return explicit;
+        resolveCount++;
+        return resolveCount === 1 ? 'pinned-dev-A' : 'wrong-dev-B';
+      },
+      executeShell: async () => '',
+    },
+    resolveTargetPackage: () => undefined,
+    invalidateSettledFreshness: () => {},
+    telemetryService: {
+      collectTelemetry: async (_pkg: string | undefined, serial: string) => {
+        seenHandlerSerial = serial;
+        return { packageName: 'com.example', ramMb: 100, cpuPercent: 1, warnings: [] };
+      },
+    },
+  });
+  app.registerHandlers();
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+
+  for (const badSerial of ['   ', '', 123]) {
+    const badRes = await client.callTool({ name: 'devgen_lite_get_app_telemetry', arguments: { serial: badSerial } });
+    assert.equal(badRes.isError, true);
+    const badText = (badRes.content as Array<{ type: string; text?: string }>)[0].text ?? '';
+    assert.match(badText, /Invalid argument "serial"/);
+  }
+
+  const okRes = await client.callTool({ name: 'devgen_lite_get_app_telemetry', arguments: {} });
+  assert.notEqual(okRes.isError, true);
+  assert.equal(seenHandlerSerial, 'pinned-dev-A', 'Handler must receive the serial locked by CallToolRequestSchema');
+
+  // #8: sanitizeError exempts only known valid enum literals and redacts arbitrary secrets (exact & lowercased)
+  const secret = 'SUPER_SECRET_TOKEN_12345';
+  const pinchOut = FrictionLogger.sanitizeError(
+    `Invalid pinch direction: '${secret}'. Must be 'in' or 'out'.`,
+    { action: 'pinch', direction: secret }
+  );
+  assert.equal(pinchOut.includes(secret), false);
+  assert.match(pinchOut, /\[REDACTED\]/);
+
+  const actionOut = FrictionLogger.sanitizeError(
+    `Invalid action "${secret.toLowerCase()}" for devgen_lite_input_keyboard.`,
+    { action: secret }
+  );
+  assert.equal(actionOut.includes(secret.toLowerCase()), false);
+  assert.match(actionOut, /\[REDACTED\]/);
+
+  // Valid enum values remain unredacted (preserves PR #101 fix)
+  assert.equal(
+    FrictionLogger.sanitizeError('Invalid direction for tap action: fast', { action: 'tap', direction: 'in', velocity: 'fast' }),
+    'Invalid direction for tap action: fast'
+  );
+});

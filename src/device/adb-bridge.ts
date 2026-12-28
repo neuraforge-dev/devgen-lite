@@ -716,7 +716,12 @@ export class AdbBridge {
    * shared by every hardware service until it is invalidated.
    */
   async resolveActiveSerial(targetSerial?: string): Promise<string> {
-    if (targetSerial) return targetSerial;
+    if (targetSerial !== undefined) {
+      if (typeof targetSerial !== 'string' || targetSerial.trim().length === 0) {
+        throw new Error('Parameter "serial" must be a non-empty string.');
+      }
+      return targetSerial.trim();
+    }
     if (this.cachedActiveSerial) return this.cachedActiveSerial;
     const devices = await this.listDevices();
     const online = devices.find((d) => d.state === 'device');
@@ -1908,18 +1913,30 @@ export class AdbBridge {
    * Note: We avoid keyevent 111 (Escape) because on many Android OEM devices (such as Xiaomi/MIUI/HyperOS),
    * sending keyevent 111 while an input field is focused types a grave accent / backtick (`) character.
    */
-  async dismissKeyboard(serial: string): Promise<KeyboardDismissResult> {
+  async dismissKeyboard(serial: string, signal?: AbortSignal): Promise<KeyboardDismissResult> {
+    if (signal?.aborted) {
+      throw createAbortError('Keyboard dismissal aborted');
+    }
     let backKeyDispatched = false;
     try {
       const state = await this.getKeyboardState(serial, undefined, true);
+      if (signal?.aborted) {
+        throw createAbortError('Keyboard dismissal aborted');
+      }
       if (!state.isKeyboardOpen) return { status: 'already_hidden', backKeyDispatched };
       this.invalidateHierarchyCache(serial);
-      await this.executeShell(serial, 'input keyevent 4', 2000);
+      await this.executeShell(serial, 'input keyevent 4', 2000, false, signal);
       backKeyDispatched = true;
-      await new Promise((r) => setTimeout(r, 150));
+      await sleepAbortable(150, signal);
+      if (signal?.aborted) {
+        throw createAbortError('Keyboard dismissal aborted');
+      }
       const postState = await this.getKeyboardState(serial, undefined, true);
       return { status: postState.isKeyboardOpen ? 'still_open' : 'dismissed', backKeyDispatched };
-    } catch {
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) {
+        throw err;
+      }
       // A failed command may have reached the device; false means dispatch was not confirmed.
       return { status: 'unknown', backKeyDispatched };
     }
