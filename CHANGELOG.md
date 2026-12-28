@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-28
+
+### Security & Privacy
+- Replaced key-wide `action`/`direction`/`velocity` redaction exemptions in `FrictionLogger.sanitizeError()` with an explicit value allowlist (`safeEnumValues`) so valid enum literals remain readable (preserving the PR #101 `"in"` vs `"Invalid"` fix) while non-allowlisted strings are redacted in both exact-case and lowercased forms (#109).
+
+### Fixed
+- **Safety & Validation (#109):**
+  - Validated `devgen_lite_dispatch_gesture` `action` against an explicit allowlist (`ALLOWED_GESTURE_ACTIONS`), throwing on unknown explicit actions (e.g., `double_tap`, `hover`) instead of silently falling through to `devgen_lite_tap`.
+  - Moved `devgen_lite_input_keyboard` (`action: 'text'`) validation (`text`, `clearFirst`/`clearCount` coupling, and numeric/range checks) before the autofocus tap and 300ms sleep.
+  - Enforced an explicit upper bound (`MAX_CLEAR_COUNT = 2000`) on `clearCount` in `clearFocusedInput()` and pre-autofocus validation (`0..2000` allowed).
+  - Rejected non-string or whitespace-only `args.serial` before lock acquisition and pinned concrete resolved serials (`targetSerial !== 'default'`) onto shallow-cloned handler arguments so downstream `resolveActiveSerial()` calls stay bound to the locked device; hardened `AdbBridge.resolveActiveSerial()` to reject non-string/whitespace-only explicit values and trim valid ones.
+  - Reused `assertShellOutputSucceeded()` on `devgen_lite_input_keyboard` (`action: 'key'`) to catch exit-0 error stdout from `input keyevent`.
+- **Cancellation & Cache Reliability (#109):**
+  - Threaded optional `AbortSignal` through `typeLinesWithEnter`, `clearFocusedInput`, `inputText` keyboard dismissal, and `AdbBridge.dismissKeyboard()` (using `sleepAbortable` and rethrowing aborts instead of swallowing into `unknown`).
+  - Guarded `cachedClipBySerial.delete(serial)` in `SliceHelper` with `cachedClipBySerial.get(serial)?.clipId === clipId` so missing/expired `clipId` lookups never evict a different live clip's metadata on the same serial.
+
+### Changed
+- Bumped `package.json` and `package-lock.json` to `2.0.2` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Added regression tests across `src/testing/test-execution.ts`, `src/testing/test-mcp-safety.ts`, and `src/testing/test-visual-integrity.ts` (#109).
+
+### Validation Notes
+- Verified locally and in CI via `npm run check:privacy`, `npm run check`, stdio protocol handshake (`npm run test-mcp -- --protocol-only`), `npm pack --dry-run`, and `npm audit --omit=dev`. Live Android device smoke testing was **not** performed for this patch batch.
+
 ## [2.0.1] - 2026-12-28
 
 ### Changed
