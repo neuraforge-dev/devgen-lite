@@ -366,6 +366,10 @@ export function verifyEmbeddedDexManifest(options = {}) {
         `Helper target consistency verified: ${helperSpec.name} activeTarget=${helperConsistency.activeTarget} (allowlistEmpty=${helperConsistency.allowlistEmpty})`
       );
     }
+    const sliceConsistency = verifySliceHelperConsistency(rootDir, manifest);
+    console.log(
+      `Helper target consistency verified: DevGenSlice activeTarget=${sliceConsistency.activeTarget} (requireSha256=true, chmod444=${sliceConsistency.chmod444Verified})`
+    );
   }
 
   return results;
@@ -469,11 +473,16 @@ function unwrapCallTargetName(callExpr) {
   return undefined;
 }
 
-function assertCleanRoomDeployerRequiresSha256Ast(sourceFile, helperName) {
-  const fn = findTopLevelFunction(sourceFile, 'getOrCreateCleanRoomDeployer');
+function assertCleanRoomDeployerRequiresSha256Ast(
+  sourceFile,
+  helperName,
+  fnName = 'getOrCreateCleanRoomDeployer',
+  expectedIdentifiers = undefined
+) {
+  const fn = findTopLevelFunction(sourceFile, fnName);
   if (!fn || !fn.body) {
     throw new Error(
-      `Helper ${helperName} must define getOrCreateCleanRoomDeployer() constructing its clean-room DexDeployer with requireSha256: true.`
+      `Helper ${helperName} must define ${fnName}() constructing its clean-room DexDeployer with requireSha256: true.`
     );
   }
   const newDeployers = collectAstDescendants(
@@ -485,7 +494,7 @@ function assertCleanRoomDeployerRequiresSha256Ast(sourceFile, helperName) {
   );
   if (newDeployers.length !== 1) {
     throw new Error(
-      `Helper ${helperName} getOrCreateCleanRoomDeployer() must construct exactly one new DexDeployer({...}).`
+      `Helper ${helperName} ${fnName}() must construct exactly one new DexDeployer({...}).`
     );
   }
   const args = newDeployers[0].arguments ?? [];
@@ -502,14 +511,31 @@ function assertCleanRoomDeployerRequiresSha256Ast(sourceFile, helperName) {
   const shaProps = findProp('requireSha256');
   if (shaProps.length !== 1 || shaProps[0].initializer.kind !== ts.SyntaxKind.TrueKeyword) {
     throw new Error(
-      `Helper ${helperName} must set literal requireSha256: true on the clean-room DexDeployer inside getOrCreateCleanRoomDeployer().`
+      `Helper ${helperName} must set literal requireSha256: true on the clean-room DexDeployer inside ${fnName}().`
     );
   }
-  if (findProp('remotePath').length !== 1 || findProp('base64').length !== 1) {
+  const remoteProps = findProp('remotePath');
+  const base64Props = findProp('base64');
+  if (remoteProps.length !== 1 || base64Props.length !== 1) {
     throw new Error(
       `Helper ${helperName} clean-room DexDeployer must explicitly specify remotePath and base64.`
     );
   }
+  if (expectedIdentifiers?.remotePath) {
+    if (!ts.isIdentifier(remoteProps[0].initializer) || remoteProps[0].initializer.text !== expectedIdentifiers.remotePath) {
+      throw new Error(
+        `Helper ${helperName} clean-room DexDeployer remotePath must reference ${expectedIdentifiers.remotePath}.`
+      );
+    }
+  }
+  if (expectedIdentifiers?.base64) {
+    if (!ts.isIdentifier(base64Props[0].initializer) || base64Props[0].initializer.text !== expectedIdentifiers.base64) {
+      throw new Error(
+        `Helper ${helperName} clean-room DexDeployer base64 must reference ${expectedIdentifiers.base64}.`
+      );
+    }
+  }
+  return { fn, newDeployer: newDeployers[0] };
 }
 
 function assertSdkCheckBeforeCleanRoomDeployAst(sourceFile, spec) {
@@ -825,6 +851,265 @@ export function verifyHelperTargetConsistency(rootDir, manifest, spec) {
     return { activeTarget: 'cleanRoom', allowlistEmpty: false, allowlistCount: allowlistEntries.length };
   }
   throw new Error(`Unsupported manifest activeTarget for ${spec.name}: ${JSON.stringify(helper.activeTarget)}`);
+}
+
+/**
+ * Verifies manifest-to-wrapper consistency and static security policy for DevGenSlice using the
+ * TypeScript AST (without applying the 32 KiB smaller-helper cap):
+ * - Manifest `activeTarget` is `cleanRoom` with a valid 64-char hex `cleanRoom.sha256`.
+ * - Module-private `SLICE_DEX_SHA256` matches `manifest.helpers.DevGenSlice.cleanRoom.sha256`.
+ * - Module-private `SLICE_REMOTE_DEX_PATH` derives from `/data/local/tmp/devgen-lite-slice-cleanroom-`
+ *   plus `SLICE_DEX_SHA256.slice(0, 12)` and `.dex`.
+ * - `src/touch/clean-room-slice-dex.ts` exports `CLEAN_ROOM_SLICE_DEX_BASE64`.
+ * - `getOrCreateSliceDeployer()` hashes `CLEAN_ROOM_SLICE_DEX_BASE64` with SHA-256 and throws
+ *   `DexDeploymentError('DEX_INTEGRITY_FAILED', ...)` strictly before constructing `DexDeployer`
+ *   with `remotePath: SLICE_REMOTE_DEX_PATH`, `base64: CLEAN_ROOM_SLICE_DEX_BASE64`, and
+ *   literal `requireSha256: true`.
+ * - `SliceHelper.captureContactSheet()` calls `getOrCreateSliceDeployer()` and
+ *   `deployer.ensureDeployed()` strictly before running `app_process`, with no bypass `chmod` or
+ *   unverified `legacyDeployer` fallback.
+ * - `src/touch/dex-deployer.ts` enforces `chmod 444` on both single-command and chunked upload paths.
+ */
+export function verifySliceHelperConsistency(rootDir, manifest) {
+  const helper = manifest.helpers?.DevGenSlice;
+  if (!helper) {
+    throw new Error('dex-manifest.json is missing helpers.DevGenSlice.');
+  }
+  if (helper.activeTarget !== 'cleanRoom') {
+    throw new Error(
+      `Helper target mismatch for DevGenSlice: expected activeTarget "cleanRoom", got ${JSON.stringify(helper.activeTarget)}.`
+    );
+  }
+  const expectedSha = helper.cleanRoom?.sha256;
+  if (!expectedSha || !/^[0-9a-f]{64}$/.test(expectedSha)) {
+    throw new Error('Manifest cleanRoom.sha256 is missing or invalid for DevGenSlice.');
+  }
+
+  const cleanWrapperRel = helper.cleanRoom?.tsWrapper ?? 'src/touch/clean-room-slice-dex.ts';
+  const cleanConstName = helper.cleanRoom?.base64Constant ?? 'CLEAN_ROOM_SLICE_DEX_BASE64';
+  const cleanWrapperPath = path.join(rootDir, cleanWrapperRel);
+  if (!fs.existsSync(cleanWrapperPath)) {
+    throw new Error(`Missing clean-room wrapper file for DevGenSlice: ${cleanWrapperRel}`);
+  }
+  const cleanFile = parseTsSource(cleanWrapperRel, fs.readFileSync(cleanWrapperPath, 'utf8'));
+  const cleanVars = findTopLevelVariable(cleanFile, cleanConstName);
+  if (cleanVars.length !== 1 || !cleanVars[0].exported) {
+    throw new Error(`Could not locate exported ${cleanConstName} in ${cleanWrapperRel}.`);
+  }
+
+  const sliceHelperRel = 'src/vision/slice-helper.ts';
+  const sliceHelperPath = path.join(rootDir, sliceHelperRel);
+  if (!fs.existsSync(sliceHelperPath)) {
+    throw new Error(`Missing helper wrapper for DevGenSlice: ${sliceHelperRel}`);
+  }
+  const sourceFile = parseTsSource(sliceHelperRel, fs.readFileSync(sliceHelperPath, 'utf8'));
+
+  const shaVars = findTopLevelVariable(sourceFile, 'SLICE_DEX_SHA256');
+  if (shaVars.length !== 1) {
+    throw new Error('Could not locate top-level SLICE_DEX_SHA256 in src/vision/slice-helper.ts.');
+  }
+  if (shaVars[0].exported) {
+    throw new Error('Trust-boundary policy violation: SLICE_DEX_SHA256 must remain module-private (not exported).');
+  }
+  const pinnedSha = readStringLiteralNode(shaVars[0].decl.initializer, 'SLICE_DEX_SHA256');
+  if (pinnedSha !== expectedSha) {
+    throw new Error(
+      `Helper target mismatch for DevGenSlice: SLICE_DEX_SHA256 is "${pinnedSha}" but manifest cleanRoom.sha256 is "${expectedSha}".`
+    );
+  }
+
+  const pathVars = findTopLevelVariable(sourceFile, 'SLICE_REMOTE_DEX_PATH');
+  if (pathVars.length !== 1) {
+    throw new Error('Could not locate top-level SLICE_REMOTE_DEX_PATH in src/vision/slice-helper.ts.');
+  }
+  if (pathVars[0].exported) {
+    throw new Error('Trust-boundary policy violation: SLICE_REMOTE_DEX_PATH must remain module-private (not exported).');
+  }
+  const pathInit = pathVars[0].decl.initializer;
+  const isExpectedRemoteTemplate =
+    pathInit &&
+    ts.isTemplateExpression(pathInit) &&
+    pathInit.head.text === '/data/local/tmp/devgen-lite-slice-cleanroom-' &&
+    pathInit.templateSpans.length === 1 &&
+    pathInit.templateSpans[0].literal.text === '.dex' &&
+    (() => {
+      const expr = pathInit.templateSpans[0].expression;
+      return (
+        ts.isCallExpression(expr) &&
+        ts.isPropertyAccessExpression(expr.expression) &&
+        ts.isIdentifier(expr.expression.expression) &&
+        expr.expression.expression.text === 'SLICE_DEX_SHA256' &&
+        expr.expression.name.text === 'slice' &&
+        expr.arguments.length === 2 &&
+        ts.isNumericLiteral(expr.arguments[0]) &&
+        expr.arguments[0].text === '0' &&
+        ts.isNumericLiteral(expr.arguments[1]) &&
+        expr.arguments[1].text === '12'
+      );
+    })();
+  if (!isExpectedRemoteTemplate) {
+    throw new Error(
+      'Helper target mismatch for DevGenSlice: SLICE_REMOTE_DEX_PATH must be `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`.'
+    );
+  }
+
+  const { fn: deployerFn, newDeployer } = assertCleanRoomDeployerRequiresSha256Ast(
+    sourceFile,
+    'DevGenSlice',
+    'getOrCreateSliceDeployer',
+    { remotePath: 'SLICE_REMOTE_DEX_PATH', base64: cleanConstName }
+  );
+
+  // Verify in-memory SHA-256 check throws DexDeploymentError('DEX_INTEGRITY_FAILED', ...) before new DexDeployer(...)
+  const sha256HashCalls = collectAstDescendants(
+    deployerFn.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'createHash' &&
+      node.arguments.length === 1 &&
+      ts.isStringLiteral(node.arguments[0]) &&
+      node.arguments[0].text === 'sha256'
+  );
+  const digestCompareIfs = collectAstDescendants(deployerFn.body, (node) => {
+    if (!ts.isIfStatement(node) || !ts.isBinaryExpression(node.expression)) return false;
+    if (node.expression.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken) return false;
+    const leftText = node.expression.left.getText(sourceFile);
+    const rightText = node.expression.right.getText(sourceFile);
+    const comparesToPinned = leftText === 'SLICE_DEX_SHA256' || rightText === 'SLICE_DEX_SHA256';
+    if (!comparesToPinned) return false;
+    return collectAstDescendants(
+      node.thenStatement,
+      (inner) =>
+        ts.isThrowStatement(inner) &&
+        inner.expression !== undefined &&
+        ts.isNewExpression(inner.expression) &&
+        ts.isIdentifier(inner.expression.expression) &&
+        inner.expression.expression.text === 'DexDeploymentError' &&
+        (inner.expression.arguments?.length ?? 0) >= 1 &&
+        ts.isStringLiteral(inner.expression.arguments[0]) &&
+        inner.expression.arguments[0].text === 'DEX_INTEGRITY_FAILED'
+    ).length === 1;
+  });
+  const base64Refs = collectAstDescendants(
+    deployerFn.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'Buffer' &&
+      node.expression.name.text === 'from' &&
+      node.arguments.length === 2 &&
+      ts.isIdentifier(node.arguments[0]) &&
+      node.arguments[0].text === cleanConstName &&
+      ts.isStringLiteral(node.arguments[1]) &&
+      node.arguments[1].text === 'base64'
+  );
+  if (
+    sha256HashCalls.length !== 1 ||
+    base64Refs.length !== 1 ||
+    digestCompareIfs.length !== 1 ||
+    !(
+      base64Refs[0].end < sha256HashCalls[0].pos &&
+      sha256HashCalls[0].end < digestCompareIfs[0].pos &&
+      digestCompareIfs[0].end <= newDeployer.pos
+    )
+  ) {
+    throw new Error(
+      'Helper policy violation: getOrCreateSliceDeployer() must verify SHA-256 of CLEAN_ROOM_SLICE_DEX_BASE64 against SLICE_DEX_SHA256 and throw DexDeploymentError("DEX_INTEGRITY_FAILED", ...) strictly before constructing DexDeployer.'
+    );
+  }
+
+  // Verify no unverified legacy fallback exists in slice-helper.ts
+  const legacyRefs = collectAstDescendants(
+    sourceFile,
+    (node) => ts.isIdentifier(node) && /^(?:legacyDeployer|DEVGEN_LITE_SLICE_DEX_BASE64)$/.test(node.text)
+  );
+  if (legacyRefs.length > 0) {
+    throw new Error('Helper policy violation: DevGenSlice must not include an unverified legacy fallback deployer or payload.');
+  }
+
+  // Verify captureContactSheet deploys via getOrCreateSliceDeployer() + ensureDeployed() strictly before app_process
+  const captureMethod = findClassMethod(sourceFile, 'SliceHelper', 'captureContactSheet');
+  if (!captureMethod || !captureMethod.body) {
+    throw new Error('Helper policy violation: could not locate SliceHelper.captureContactSheet().');
+  }
+  const getDeployerCalls = collectAstDescendants(
+    captureMethod.body,
+    (node) => ts.isCallExpression(node) && unwrapCallTargetName(node) === 'getOrCreateSliceDeployer'
+  );
+  const ensureDeployedCalls = collectAstDescendants(
+    captureMethod.body,
+    (node) =>
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === 'deployer' &&
+      node.expression.name.text === 'ensureDeployed'
+  );
+  const appProcessRefs = collectAstDescendants(
+    captureMethod.body,
+    (node) =>
+      (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) &&
+      node.text.includes('devgen.DevGenSlice')
+  );
+  if (
+    getDeployerCalls.length !== 1 ||
+    ensureDeployedCalls.length !== 1 ||
+    appProcessRefs.length < 1 ||
+    !(getDeployerCalls[0].end < ensureDeployedCalls[0].pos && ensureDeployedCalls[0].end < appProcessRefs[0].pos)
+  ) {
+    throw new Error(
+      'Helper policy violation: SliceHelper.captureContactSheet() must call getOrCreateSliceDeployer() and deployer.ensureDeployed() strictly before invoking devgen.DevGenSlice.'
+    );
+  }
+
+  // Verify slice-helper.ts does not bypass DexDeployer with direct chmod or base64 -d writes
+  const allStrings = collectAstDescendants(
+    sourceFile,
+    (node) =>
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+  );
+  if (allStrings.some((node) => /\bchmod\b|\bbase64\s+-d\b/.test(node.text))) {
+    throw new Error('Helper policy violation: src/vision/slice-helper.ts must deploy solely through DexDeployer (no direct chmod or base64 -d).');
+  }
+
+  // Verify DexDeployer itself enforces chmod 444 on both single-command and chunked upload paths (AST literals only)
+  const deployerPath = path.join(rootDir, 'src', 'touch', 'dex-deployer.ts');
+  let chmod444Verified = false;
+  if (fs.existsSync(deployerPath)) {
+    const deployerFile = parseTsSource('src/touch/dex-deployer.ts', fs.readFileSync(deployerPath, 'utf8'));
+    const runDeploymentMethod = findClassMethod(deployerFile, 'DexDeployer', 'runDeployment');
+    if (!runDeploymentMethod || !runDeploymentMethod.body) {
+      throw new Error('Helper policy violation: could not locate DexDeployer.runDeployment().');
+    }
+    const chmodMatches = [];
+    for (const node of collectAstDescendants(
+      runDeploymentMethod.body,
+      (n) =>
+        ts.isStringLiteral(n) ||
+        ts.isNoSubstitutionTemplateLiteral(n) ||
+        ts.isTemplateHead(n) ||
+        ts.isTemplateMiddle(n) ||
+        ts.isTemplateTail(n)
+    )) {
+      for (const m of node.text.matchAll(/\bchmod\s+([0-9a-zA-Z+=-]+)/g)) {
+        chmodMatches.push(`chmod ${m[1]}`);
+      }
+    }
+    if (chmodMatches.length < 2 || chmodMatches.some((match) => match !== 'chmod 444')) {
+      throw new Error(
+        `Helper policy violation: DexDeployer.runDeployment() must enforce "chmod 444" on all upload paths (found: ${chmodMatches.join(', ') || 'none'}).`
+      );
+    }
+    chmod444Verified = true;
+  }
+
+  return { activeTarget: 'cleanRoom', chmod444Verified };
 }
 
 const isMainModule =

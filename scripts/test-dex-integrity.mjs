@@ -5,7 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { verifyCleanRoomManifest } from '../android-helpers/build.mjs';
-import { verifyEmbeddedDexManifest, verifyHelperTargetConsistency, verifyProductionTargetConsistency } from './verify-dex.mjs';
+import {
+  verifyEmbeddedDexManifest,
+  verifyHelperTargetConsistency,
+  verifyProductionTargetConsistency,
+  verifySliceHelperConsistency,
+} from './verify-dex.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const MANIFEST_PATH = path.join(ROOT, 'android-helpers', 'dex-manifest.json');
@@ -1520,4 +1525,115 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and deter
   // Ensure all heuristic auto-trim/auto-crop/focusPoint/silent-drop code is gone
   assert.doesNotMatch(javaCodeOnly, /autoTrim|autoCrop|dropSettledDuplicates|droppedDuplicateCount|focusPoint|analyzeMotion|refineCandidatesAndCrop|computeClusterDiff|selectMotionEnergyIndices|buildFocusProbeCrop|diffTouchesFocusEdge|unionCropSpecs|SHORT_ANIM_WINDOW_MS|SUBTLE_DIFF_THRESHOLD|isActive/);
   assert.doesNotMatch(javaCodeOnly, /printStackTrace|java\.net\.|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|VMRuntime|setHiddenApiExemptions/);
+});
+
+test('verifySliceHelperConsistency enforces DevGenSlice AST SHA-256, remotePath, requireSha256, ordering, no-fallback, and chmod 444 invariants', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-verify-slice-'));
+  try {
+    const touchDir = path.join(tempRoot, 'src', 'touch');
+    const visionDir = path.join(tempRoot, 'src', 'vision');
+    fs.mkdirSync(touchDir, { recursive: true });
+    fs.mkdirSync(visionDir, { recursive: true });
+
+    const realManifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+    const realSliceSrc = fs.readFileSync(path.join(ROOT, 'src', 'vision', 'slice-helper.ts'), 'utf8');
+    const realCleanDexSrc = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'clean-room-slice-dex.ts'), 'utf8');
+    const realDeployerSrc = fs.readFileSync(path.join(ROOT, 'src', 'touch', 'dex-deployer.ts'), 'utf8');
+
+    const slicePath = path.join(visionDir, 'slice-helper.ts');
+    const cleanDexPath = path.join(touchDir, 'clean-room-slice-dex.ts');
+    const deployerPath = path.join(touchDir, 'dex-deployer.ts');
+
+    const writeBaseline = () => {
+      fs.writeFileSync(slicePath, realSliceSrc, 'utf8');
+      fs.writeFileSync(cleanDexPath, realCleanDexSrc, 'utf8');
+      fs.writeFileSync(deployerPath, realDeployerSrc, 'utf8');
+    };
+
+    // Baseline real source passes and reports chmod444Verified: true
+    writeBaseline();
+    assert.deepEqual(verifySliceHelperConsistency(tempRoot, realManifest), {
+      activeTarget: 'cleanRoom',
+      chmod444Verified: true,
+    });
+
+    // 1. Exported SLICE_DEX_SHA256 fails
+    fs.writeFileSync(slicePath, realSliceSrc.replace('const SLICE_DEX_SHA256 =', 'export const SLICE_DEX_SHA256 ='), 'utf8');
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /must remain module-private/);
+
+    // 2. Pinned digest drifting from dex-manifest.json fails
+    writeBaseline();
+    fs.writeFileSync(
+      slicePath,
+      realSliceSrc.replace(realManifest.helpers.DevGenSlice.cleanRoom.sha256, '0'.repeat(64)),
+      'utf8'
+    );
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /SLICE_DEX_SHA256 is/);
+
+    // 3. Altered SLICE_REMOTE_DEX_PATH fails
+    writeBaseline();
+    fs.writeFileSync(
+      slicePath,
+      realSliceSrc.replace('devgen-lite-slice-cleanroom-', 'devgen-lite-slice-unverified-'),
+      'utf8'
+    );
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /SLICE_REMOTE_DEX_PATH must be/);
+
+    // 4. requireSha256 set to false or omitted fails
+    writeBaseline();
+    fs.writeFileSync(slicePath, realSliceSrc.replace('requireSha256: true', 'requireSha256: false'), 'utf8');
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /requireSha256: true/);
+
+    writeBaseline();
+    fs.writeFileSync(slicePath, realSliceSrc.replace(/\s*requireSha256: true,/, ''), 'utf8');
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /requireSha256: true/);
+
+    // 5. Missing in-memory SHA-256 verification before DexDeployer fails
+    writeBaseline();
+    fs.writeFileSync(
+      slicePath,
+      realSliceSrc.replace(
+        'if (actualSha256 !== SLICE_DEX_SHA256)',
+        'if (false && actualSha256 !== SLICE_DEX_SHA256)'
+      ),
+      'utf8'
+    );
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /must verify SHA-256/);
+
+    // 6. Introducing legacy fallback identifier fails
+    writeBaseline();
+    fs.writeFileSync(slicePath, `${realSliceSrc}\nconst legacyDeployer = undefined;\n`, 'utf8');
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /legacy fallback/);
+
+    // 7. Weakening chmod 444 inside DexDeployer.runDeployment() fails
+    writeBaseline();
+    fs.writeFileSync(
+      deployerPath,
+      realDeployerSrc.replace(
+        '&& chmod 444 ${this.deployment.remotePath}',
+        '&& chmod 644 ${this.deployment.remotePath}'
+      ),
+      'utf8'
+    );
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /chmod 444/);
+
+    // 8. Bypassing DexDeployer with direct chmod inside slice-helper.ts fails
+    writeBaseline();
+    fs.writeFileSync(slicePath, `${realSliceSrc}\nconst _bypass = 'chmod 444 /data/local/tmp/x.dex';\n`, 'utf8');
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /must deploy solely through DexDeployer/);
+
+    // 9. Running app_process before ensureDeployed() fails
+    writeBaseline();
+    fs.writeFileSync(
+      slicePath,
+      realSliceSrc.replace(
+        'await deployer.ensureDeployed(bridge, serial);',
+        '/* removed */'
+      ),
+      'utf8'
+    );
+    assert.throws(() => verifySliceHelperConsistency(tempRoot, realManifest), /ensureDeployed\(\) strictly before/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
