@@ -2,7 +2,7 @@ import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
 import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
 import type { MotionTriggerAction } from '../../types/vision.js';
-import { formatTriggerActionSummary, validateClipId } from '../../vision/slice-helper.js';
+import { formatTriggerActionSummary, normalizeTimestampsMs, validateClipId } from '../../vision/slice-helper.js';
 import { MOTION_SWIPE_DIRECTIONS } from '../../vision/motion-physics-engine.js';
 
 const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
@@ -65,9 +65,18 @@ export async function handleMotionTool(
       const frameCount = args.frameCount !== undefined ? parseNumeric(args.frameCount, 'frameCount') : undefined;
       const tileMaxDim = args.tileMaxDim !== undefined ? parseNumeric(args.tileMaxDim, 'tileMaxDim') : undefined;
       const intervalMs = args.intervalMs !== undefined ? parseNumeric(args.intervalMs, 'intervalMs') : undefined;
+      const maxPerSheet = args.maxPerSheet !== undefined ? parseNumeric(args.maxPerSheet, 'maxPerSheet') : undefined;
       const clipId = args.clipId !== undefined ? validateClipId(args.clipId) : undefined;
       const startMs = args.startMs !== undefined ? parseNumeric(args.startMs, 'startMs') : undefined;
       const endMs = args.endMs !== undefined ? parseNumeric(args.endMs, 'endMs') : undefined;
+      const hasTimestamps = args.timestampsMs !== undefined;
+      if (hasTimestamps && (startMs !== undefined || endMs !== undefined || intervalMs !== undefined || frameCount !== undefined)) {
+        throw new Error('Parameter "timestampsMs" cannot be combined with "startMs", "endMs", "intervalMs", or "frameCount".');
+      }
+      const timestampsMs = hasTimestamps ? normalizeTimestampsMs(args.timestampsMs).timestampsMs : undefined;
+      if (maxPerSheet !== undefined && (!Number.isInteger(maxPerSheet) || maxPerSheet < 1 || maxPerSheet > 30)) {
+        throw new Error(`Parameter "maxPerSheet" must be an integer between 1 and 30 (received ${maxPerSheet}).`);
+      }
       if (startMs !== undefined && startMs < 0) {
         throw new Error(`Parameter "startMs" cannot be negative (received ${startMs}).`);
       }
@@ -111,6 +120,8 @@ export async function handleMotionTool(
           frameCount,
           tileMaxDim,
           ...(intervalMs !== undefined ? { intervalMs } : {}),
+          ...(maxPerSheet !== undefined ? { maxPerSheet } : {}),
+          ...(timestampsMs !== undefined ? { timestampsMs } : {}),
           crop,
           ...(clipId !== undefined ? { clipId } : {}),
           ...(startMs !== undefined ? { startMs } : {}),
@@ -149,8 +160,10 @@ export async function handleMotionTool(
           ];
       const payload = {
         mode: sheet.mode,
+        ...(sheet.decodeEngine !== undefined ? { decodeEngine: sheet.decodeEngine } : {}),
         ...(sheet.clipId !== undefined ? { clipId: sheet.clipId } : {}),
         ...(sheet.reusedClip ? { reusedClip: true } : {}),
+        ...(sheet.dedupedInputCount !== undefined ? { dedupedInputCount: sheet.dedupedInputCount } : {}),
         ...(sheet.physicalSize ? { physicalSize: sheet.physicalSize } : {}),
         recordingSize: sheet.recordingSize,
         videoDurationMs: sheet.videoDurationMs,
@@ -171,6 +184,10 @@ export async function handleMotionTool(
         duplicateFrameCount: sheet.duplicateFrameCount,
         byteLength: sheet.byteLength,
         totalDurationMs: sheet.totalDurationMs,
+        ...(sheet.telemetrySchema ? { telemetrySchema: sheet.telemetrySchema } : {}),
+        ...(sheet.telemetryGrid ? { telemetryGrid: sheet.telemetryGrid } : {}),
+        ...(sheet.telemetryUnionBounds !== undefined ? { telemetryUnionBounds: sheet.telemetryUnionBounds } : {}),
+        ...(sheet.telemetry ? { telemetry: sheet.telemetry } : {}),
         sheets: sheetList.map((s) => ({
           index: s.index,
           gridCols: s.gridCols,
@@ -207,16 +224,31 @@ export async function handleMotionTool(
       const clipSummary = sheet.clipId
         ? ` | ${sheet.reusedClip ? 'reused ' : ''}clipId=${sheet.clipId}`
         : '';
+      const engineSummary = sheet.decodeEngine ? ` | engine=${sheet.decodeEngine}` : '';
+      const dedupInputNotice = sheet.dedupedInputCount && sheet.dedupedInputCount > 0
+        ? `Deduplicated ${sheet.dedupedInputCount} duplicate input timestamp(s) from timestampsMs.`
+        : undefined;
+      const telemetrySummary = sheet.telemetry
+        ? `Telemetry (raw YUV 16x16, ${sheet.telemetry.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): unionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`
+        : undefined;
 
       const lines: string[] = [
-        `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video${fpsSummary}, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total${physicalSummary} | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${windowSummary}${cropSummary}${clipSummary})`,
+        `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video${fpsSummary}, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total${engineSummary}${physicalSummary} | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${windowSummary}${cropSummary}${clipSummary})`,
         ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
+        ...(dedupInputNotice ? [`ℹ️ ${dedupInputNotice}`] : []),
         ...(syncFallbackNotice ? [`ℹ️ ${syncFallbackNotice}`] : []),
         ...(duplicateTileNotice ? [`ℹ️ ${duplicateTileNotice}`] : []),
+        ...(telemetrySummary ? [`📊 ${telemetrySummary}`] : []),
         ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
         ...sheet.frames.map((f) => {
           const sheetTag = sheetList.length > 1 && f.sheetIndex !== undefined ? `s${f.sheetIndex}:` : '';
-          return `  • #${f.index} [${sheetTag}r${f.row},c${f.col}] @ ${f.requestedMs}ms${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}`;
+          const ptsTag = f.actualPtsMs !== undefined && f.actualPtsMs !== null && f.actualPtsMs !== f.requestedMs
+            ? ` (pts=${f.actualPtsMs}ms)`
+            : '';
+          const exactDupTag = f.exactDuplicateOf !== undefined && f.exactDuplicateOf !== null
+            ? ` [exactDupOf=#${f.exactDuplicateOf}]`
+            : '';
+          return `  • #${f.index} [${sheetTag}r${f.row},c${f.col}] @ ${f.requestedMs}ms${ptsTag}${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}${exactDupTag}`;
         }),
       ];
       if (hasBlankTile) {

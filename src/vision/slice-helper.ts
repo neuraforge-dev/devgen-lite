@@ -8,11 +8,12 @@ import type {
   ContactSheetMetadata,
   HighFpsMotionReelResult,
   MotionReelCrop,
+  MotionTelemetryGrid,
   MotionTriggerAction,
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8';
+const SLICE_DEX_SHA256 = 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 12_000_000;
 const MAX_RECORDING_LONG_EDGE = 1920;
@@ -34,11 +35,120 @@ const MIN_TILE_MAX_DIM = 120;
 const MAX_TILE_MAX_DIM = 1080;
 const MIN_INTERVAL_MS = 16;
 const MAX_INTERVAL_MS = 500;
+const MIN_MAX_PER_SHEET = 1;
+const MAX_MAX_PER_SHEET = 30;
 const DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS = 300;
 const MIN_HIGH_FPS_TRIGGER_DELAY_MS = 100;
 const MAX_TRIGGER_DELAY_MS = 1000;
 const SAFE_KEYCODE_REGEX = /^[A-Z0-9_]+$/;
 export const SAFE_CLIP_ID_REGEX = /^[a-zA-Z0-9_-]{4,32}$/;
+
+/**
+ * Validates, sorts ascending, and deduplicates caller-supplied `timestampsMs`.
+ * Enforces 1..30 non-negative finite integers and reports collapsed duplicate input count.
+ */
+export function normalizeTimestampsMs(raw: unknown): { timestampsMs: number[]; dedupedInputCount: number } {
+  if (!Array.isArray(raw)) {
+    throw new Error('Parameter "timestampsMs" must be an array of 1 to 30 non-negative integers.');
+  }
+  if (raw.length < 1 || raw.length > MAX_HIGH_FPS_FRAME_COUNT) {
+    throw new Error(`Parameter "timestampsMs" must contain between 1 and ${MAX_HIGH_FPS_FRAME_COUNT} timestamps (received ${raw.length}).`);
+  }
+  const values: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const val = raw[i];
+    if (typeof val !== 'number' || !Number.isFinite(val) || !Number.isInteger(val) || val < 0) {
+      throw new Error(`Parameter "timestampsMs[${i}]" must be a non-negative finite integer (received ${String(val)}).`);
+    }
+    values.push(val);
+  }
+  values.sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (const ts of values) {
+    if (unique.length === 0 || ts !== unique[unique.length - 1]) {
+      unique.push(ts);
+    }
+  }
+  return {
+    timestampsMs: unique,
+    dedupedInputCount: values.length - unique.length,
+  };
+}
+
+/**
+ * Scales a rectangle from recorded video pixel space into physical display pixel space,
+ * preserving zero-sized empty boxes as `[0, 0, 0, 0]`.
+ */
+export function scaleBoundsToPhysicalSize(
+  bounds: MotionReelCrop,
+  recordingSize: { width: number; height: number },
+  physicalSize: { width: number; height: number }
+): MotionReelCrop {
+  if (bounds.width <= 0 || bounds.height <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const scaleX = physicalSize.width / recordingSize.width;
+  const scaleY = physicalSize.height / recordingSize.height;
+  const x = Math.max(0, Math.min(physicalSize.width - 1, Math.round(bounds.x * scaleX)));
+  const y = Math.max(0, Math.min(physicalSize.height - 1, Math.round(bounds.y * scaleY)));
+  const width = Math.max(1, Math.min(physicalSize.width - x, Math.round(bounds.width * scaleX)));
+  const height = Math.max(1, Math.min(physicalSize.height - y, Math.round(bounds.height * scaleY)));
+  return { x, y, width, height };
+}
+
+/**
+ * Scales raw YUV telemetry tuples (`[tMs, pkDelta, blk1, blk2, blk4, blk10, x, y, w, h]`)
+ * and `telemetryUnionBounds` from `recordingSize` into `physicalSize`.
+ */
+export function scaleTelemetryToPhysicalSize(
+  telemetry: number[][] | undefined,
+  unionBounds: MotionReelCrop | null | undefined,
+  grid: MotionTelemetryGrid | undefined,
+  recordingSize: { width: number; height: number },
+  physicalSize: { width: number; height: number }
+): {
+  telemetry?: number[][];
+  telemetryUnionBounds?: MotionReelCrop | null;
+  telemetryGrid?: MotionTelemetryGrid;
+} {
+  if (!telemetry && unionBounds === undefined && !grid) {
+    return {};
+  }
+  const shouldScale =
+    recordingSize.width > 0 &&
+    recordingSize.height > 0 &&
+    physicalSize.width > 0 &&
+    physicalSize.height > 0;
+  const scaledTelemetry = telemetry?.map((row) => {
+    if (!shouldScale || row.length < 10 || row[8] <= 0 || row[9] <= 0) {
+      return row.slice();
+    }
+    const rect = scaleBoundsToPhysicalSize(
+      { x: row[6], y: row[7], width: row[8], height: row[9] },
+      recordingSize,
+      physicalSize
+    );
+    const next = row.slice();
+    next[6] = rect.x;
+    next[7] = rect.y;
+    next[8] = rect.width;
+    next[9] = rect.height;
+    return next;
+  });
+  const scaledUnion = unionBounds === null
+    ? null
+    : unionBounds && shouldScale
+      ? scaleBoundsToPhysicalSize(unionBounds, recordingSize, physicalSize)
+      : unionBounds;
+  const scaledGrid: MotionTelemetryGrid | undefined = grid
+    ? { ...grid, coordSpace: shouldScale ? 'physical' : grid.coordSpace }
+    : undefined;
+  return {
+    ...(scaledTelemetry !== undefined ? { telemetry: scaledTelemetry } : {}),
+    ...(scaledUnion !== undefined ? { telemetryUnionBounds: scaledUnion } : {}),
+    ...(scaledGrid !== undefined ? { telemetryGrid: scaledGrid } : {}),
+  };
+}
 
 /**
  * Validates a caller-supplied cached clip ID strictly against `[a-zA-Z0-9_-]{4,32}`
@@ -179,6 +289,7 @@ interface RawSliceSheet {
 
 interface RawSliceOutput {
   status: string;
+  decodeEngine?: 'mediacodec' | 'retriever_fallback';
   videoDurationMs: number;
   fps?: number | null;
   frameCount: number;
@@ -195,6 +306,10 @@ interface RawSliceOutput {
   effectiveCrop?: MotionReelCrop;
   syncFallbackCount: number;
   duplicateFrameCount: number;
+  telemetrySchema?: string[];
+  telemetryGrid?: MotionTelemetryGrid;
+  telemetryUnionBounds?: MotionReelCrop | null;
+  telemetry?: number[][];
   sheets?: RawSliceSheet[];
   frames: ContactSheetFrameMetadata[];
   code?: string;
@@ -253,6 +368,24 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
   ) {
     throw new Error('DevGenSlice output has invalid numeric/null field "fps".');
   }
+  if (
+    obj.decodeEngine !== undefined &&
+    obj.decodeEngine !== 'mediacodec' &&
+    obj.decodeEngine !== 'retriever_fallback'
+  ) {
+    throw new Error('DevGenSlice output has invalid field "decodeEngine".');
+  }
+  if (obj.telemetry !== undefined) {
+    if (!Array.isArray(obj.telemetry)) {
+      throw new Error('DevGenSlice output has invalid "telemetry" array.');
+    }
+    for (let i = 0; i < obj.telemetry.length; i++) {
+      const row = obj.telemetry[i];
+      if (!Array.isArray(row) || row.length !== 10 || row.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        throw new Error(`DevGenSlice output telemetry[${i}] must be a 10-element finite numeric tuple.`);
+      }
+    }
+  }
   if (!Array.isArray(obj.frames)) {
     throw new Error('DevGenSlice output is missing valid "frames" array.');
   }
@@ -270,6 +403,20 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
       if (typeof f[bf] !== 'boolean') {
         throw new Error(`DevGenSlice output frames[${i}] is missing valid boolean field "${bf}".`);
       }
+    }
+    if (
+      f.actualPtsMs !== undefined &&
+      f.actualPtsMs !== null &&
+      (typeof f.actualPtsMs !== 'number' || !Number.isFinite(f.actualPtsMs) || f.actualPtsMs < 0)
+    ) {
+      throw new Error(`DevGenSlice output frames[${i}] has invalid field "actualPtsMs".`);
+    }
+    if (
+      f.exactDuplicateOf !== undefined &&
+      f.exactDuplicateOf !== null &&
+      (typeof f.exactDuplicateOf !== 'number' || !Number.isInteger(f.exactDuplicateOf) || f.exactDuplicateOf < 0)
+    ) {
+      throw new Error(`DevGenSlice output frames[${i}] has invalid field "exactDuplicateOf".`);
     }
   }
   return obj as RawSliceOutput;
@@ -346,6 +493,9 @@ export interface SliceCaptureOptions {
   frameCount?: number;
   tileMaxDim?: number;
   intervalMs?: number;
+  maxPerSheet?: number;
+  timestampsMs?: number[];
+  emitTelemetry?: boolean;
   crop?: MotionReelCrop;
   clipId?: string;
   startMs?: number;
@@ -393,6 +543,28 @@ export class SliceHelper {
     if (startMs !== undefined && endMs !== undefined && endMs <= startMs) {
       throw new Error(`Invalid time window: endMs (${endMs}) must be greater than startMs (${startMs}).`);
     }
+
+    const hasTimestamps = options.timestampsMs !== undefined;
+    if (
+      hasTimestamps &&
+      (options.startMs !== undefined ||
+        options.endMs !== undefined ||
+        options.intervalMs !== undefined ||
+        options.frameCount !== undefined)
+    ) {
+      throw new Error('Parameter "timestampsMs" cannot be combined with "startMs", "endMs", "intervalMs", or "frameCount".');
+    }
+    const normalizedTs = hasTimestamps ? normalizeTimestampsMs(options.timestampsMs) : undefined;
+    const maxPerSheet =
+      options.maxPerSheet !== undefined
+        ? (() => {
+            if (!Number.isFinite(options.maxPerSheet) || !Number.isInteger(options.maxPerSheet) || options.maxPerSheet < MIN_MAX_PER_SHEET || options.maxPerSheet > MAX_MAX_PER_SHEET) {
+              throw new Error(`Parameter "maxPerSheet" must be an integer between ${MIN_MAX_PER_SHEET} and ${MAX_MAX_PER_SHEET}.`);
+            }
+            return options.maxPerSheet;
+          })()
+        : undefined;
+    const emitTelemetry = options.emitTelemetry !== undefined ? options.emitTelemetry : !reusedClip;
 
     const serial = await bridge.resolveActiveSerial(options.serial);
     if (signal?.aborted) {
@@ -572,17 +744,28 @@ export class SliceHelper {
         ? `${scaledCrop.x},${scaledCrop.y},${scaledCrop.width},${scaledCrop.height}`
         : 'none';
       const extraArgs: string[] = [];
-      if (intervalMs !== undefined) {
-        extraArgs.push(`intervalMs=${intervalMs}`);
+      if (normalizedTs) {
+        extraArgs.push(`timestampsMs=${normalizedTs.timestampsMs.join(',')}`);
+      } else {
+        if (intervalMs !== undefined) {
+          extraArgs.push(`intervalMs=${intervalMs}`);
+        }
+        if (startMs !== undefined) {
+          extraArgs.push(`startMs=${startMs}`);
+        }
+        if (endMs !== undefined) {
+          extraArgs.push(`endMs=${endMs}`);
+        }
       }
-      if (startMs !== undefined) {
-        extraArgs.push(`startMs=${startMs}`);
+      if (maxPerSheet !== undefined) {
+        extraArgs.push(`maxPerSheet=${maxPerSheet}`);
       }
-      if (endMs !== undefined) {
-        extraArgs.push(`endMs=${endMs}`);
+      if (!emitTelemetry) {
+        extraArgs.push('telemetry=false');
       }
+      const effectiveFrameArg = normalizedTs ? normalizedTs.timestampsMs.length : frameCount;
       const trailing = extraArgs.length > 0 ? ` ${extraArgs.join(' ')}` : '';
-      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim} ${cropArg}${trailing}`;
+      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${effectiveFrameArg} ${tileMaxDim} ${cropArg}${trailing}`;
       let sliceStdout: string;
       try {
         sliceStdout = await bridge.executeShell(serial, sliceCmd, 45_000, false, signal);
@@ -646,10 +829,22 @@ export class SliceHelper {
         row: frame.row,
         col: frame.col,
         requestedMs: frame.requestedMs,
+        ...(frame.actualPtsMs !== undefined ? { actualPtsMs: frame.actualPtsMs } : {}),
         isBlank: frame.isBlank,
         usedSyncFallback: frame.usedSyncFallback,
         isDuplicateOfPrevious: frame.isDuplicateOfPrevious,
+        ...(frame.exactDuplicateOf !== undefined ? { exactDuplicateOf: frame.exactDuplicateOf } : {}),
       }));
+
+      const scaledTelemetryPayload = emitTelemetry
+        ? scaleTelemetryToPhysicalSize(
+            meta.telemetry,
+            meta.telemetryUnionBounds,
+            meta.telemetryGrid,
+            recordingSize,
+            physicalSize
+          )
+        : {};
 
       const zeroDurationNotice = meta.videoDurationMs === 0
         ? 'screenrecord reported 0ms video duration (typically seen when the screen stayed static during capture); all tiles may reflect the same frame at 0ms.'
@@ -658,8 +853,10 @@ export class SliceHelper {
       const firstSheet = sheets[0];
       return {
         mode: 'high_fps',
+        ...(meta.decodeEngine !== undefined ? { decodeEngine: meta.decodeEngine } : {}),
         clipId,
         ...(reusedClip ? { reusedClip: true } : {}),
+        ...(normalizedTs && normalizedTs.dedupedInputCount > 0 ? { dedupedInputCount: normalizedTs.dedupedInputCount } : {}),
         physicalSize,
         recordingSize,
         videoDurationMs: meta.videoDurationMs,
@@ -680,6 +877,8 @@ export class SliceHelper {
         duplicateFrameCount: meta.duplicateFrameCount,
         byteLength: totalByteLength,
         totalDurationMs: Date.now() - start,
+        ...(emitTelemetry && meta.telemetrySchema ? { telemetrySchema: meta.telemetrySchema } : {}),
+        ...scaledTelemetryPayload,
         base64: firstSheet.base64,
         sheets,
         frames,
