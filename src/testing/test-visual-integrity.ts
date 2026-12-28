@@ -1148,11 +1148,11 @@ function coloredFrameBuffer(width: number, height: number, r: number, g: number,
 }
 
 test('computeRecordingSize and scaleCropToRecordingSize align safely to multiples of 16', () => {
-  assert.deepEqual(computeRecordingSize(1800, 2880), { width: 1792, height: 2880 });
-  assert.deepEqual(computeRecordingSize(2880, 1800), { width: 2880, height: 1792 });
-  assert.deepEqual(computeRecordingSize(1080, 2400), { width: 1072, height: 2400 });
-  assert.deepEqual(computeRecordingSize(3200, 1440), { width: 2880, height: 1296 });
-  assert.deepEqual(computeRecordingSize(2880, 1800, 1920), { width: 1920, height: 1200 });
+  assert.deepEqual(computeRecordingSize(1800, 2880), { width: 1200, height: 1920 });
+  assert.deepEqual(computeRecordingSize(2880, 1800), { width: 1920, height: 1200 });
+  assert.deepEqual(computeRecordingSize(1080, 2400), { width: 864, height: 1920 });
+  assert.deepEqual(computeRecordingSize(3200, 1440), { width: 1920, height: 864 });
+  assert.deepEqual(computeRecordingSize(2880, 1800, 2880), { width: 2880, height: 1792 });
   assert.deepEqual(computeRecordingSize(240, 320), { width: 240, height: 320 });
   assert.deepEqual(computeRecordingSize(120, 120), { width: 160, height: 160 });
 
@@ -1235,15 +1235,15 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
   });
   assert.ok(res);
 
-  // Verify default high_fps args: 1s time-limit, 1792x2880, 20Mbps, frameCount 6, tileMaxDim 720, scaled crop 179,288,896,1440
+  // Verify default high_fps args for large crop: 1s time-limit, 1200x1920, 12Mbps, frameCount 6, tileMaxDim 720, scaled crop 120,192,600,960
   const recCmd = commands.find(c => c.includes('screenrecord --time-limit'));
   assert.ok(recCmd);
   assert.match(recCmd, /rm -f \/data\/local\/tmp\/devgen_clip_\*\.mp4/);
-  assert.match(recCmd, /screenrecord --time-limit 1 --size 1792x2880 --bit-rate 20000000 \/data\/local\/tmp\/devgen_clip_[a-f0-9]{12}\.mp4/);
+  assert.match(recCmd, /screenrecord --time-limit 1 --size 1200x1920 --bit-rate 12000000 \/data\/local\/tmp\/devgen_clip_[a-f0-9]{12}\.mp4/);
   assert.match(recCmd, /devgen_reel_.*\.pid/);
   const sliceCmd = commands.find(c => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
-  assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 720 179,288,896,1440 autoTrim=true$/);
+  assert.match(sliceCmd, /app_process \/system\/bin devgen\.DevGenSlice .* 6 720 120,192,600,960 autoTrim=true$/);
 
   // Verify cleanup ran for .png and .pid, while keeping cached devgen_clip_<clipId>.mp4 on success
   const cleanupCmd = commands.find(c => c.startsWith('rm -f /data/local/tmp/devgen_reel_') && !c.includes('screenrecord'));
@@ -1259,7 +1259,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
 
   const sc = res.structuredContent as Record<string, unknown>;
   assert.equal(sc.mode, 'high_fps');
-  assert.deepEqual(sc.recordingSize, { width: 1792, height: 2880 });
+  assert.deepEqual(sc.recordingSize, { width: 1200, height: 1920 });
   assert.equal(sc.videoDurationMs, 1000);
   assert.equal(sc.frameCount, 6);
   assert.equal(sc.emittedImageCount, 1);
@@ -1316,7 +1316,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     }),
     /cannot be negative/
   );
-  // Direct SliceHelper rejects & cleans up on screenrecord failure after retrying at 1920px / 10Mbps
+  // Default capture is already 1920px (864x1920 @ 12Mbps) -> NO redundant retry
   await assert.rejects(
     () => SliceHelper.captureContactSheet(bridge, {
       durationMs: 99999,
@@ -1325,8 +1325,19 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     }),
     /screenrecord failed.*MediaCodec encoder unavailable/
   );
+  const defaultRecCmds = commands.filter(c => c.includes('screenrecord --time-limit'));
+  assert.equal(defaultRecCmds.length, 1);
+  assert.match(defaultRecCmds[0], /--time-limit 5 --size 864x1920 --bit-rate 12000000/);
 
-  // Confirm durationMs clamped to 5000ms -> --time-limit 5, native 1072x2400 @ 20Mbps first, then fallback 864x1920 @ 10Mbps
+  // Explicit small manual crop (<=640px) uses native 1072x2400 @ 20Mbps first, then retries once at 864x1920 @ 10Mbps
+  commands.length = 0;
+  await assert.rejects(
+    () => SliceHelper.captureContactSheet(bridge, {
+      durationMs: 5000,
+      crop: { x: 100, y: 100, width: 400, height: 400 },
+    }),
+    /screenrecord failed.*MediaCodec encoder unavailable/
+  );
   const recCmds = commands.filter(c => c.includes('screenrecord --time-limit'));
   assert.equal(recCmds.length, 2);
   assert.match(recCmds[0], /--time-limit 5 --size 1072x2400 --bit-rate 20000000/);
@@ -1418,7 +1429,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
   assert.equal(images[1].data, sheet1.toString('base64'));
 
   const sc = res.structuredContent as Record<string, unknown>;
-  assert.deepEqual(sc.recordingSize, { width: 2880, height: 1792 });
+  assert.deepEqual(sc.recordingSize, { width: 1920, height: 1200 });
   assert.equal(sc.emittedImageCount, 2);
   assert.equal(sc.effectiveIntervalMs, 50);
   assert.equal(sc.autoTrimApplied, true);
@@ -1502,7 +1513,7 @@ test('SliceHelper deletes failed/truncated MP4 after DevGenSlice error, adds FLA
     }),
     /MISSING_DURATION.*FLAG_SECURE/
   );
-  assert.match(lastSliceCmd, /focusPoint=1440,896$/);
+  assert.match(lastSliceCmd, /focusPoint=960,600$/);
   assert.match(lastCleanupCmd, /devgen_clip_[a-f0-9]{12}\.mp4/, 'Failed/truncated MP4 must be deleted when DevGenSlice fails');
 
   // Successful parse keeps cached clip for subsequent clipId zoom-in
