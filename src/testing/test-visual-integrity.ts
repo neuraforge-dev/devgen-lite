@@ -2009,4 +2009,60 @@ test('capture_motion_reel emits sub-threshold Step 2 cue when telemetryUnionBoun
   assert.doesNotMatch(text, /unclipped physical crop from telemetryUnionBounds/);
 });
 
+test('captureRegion does not mix frames across concurrent devices and prunes per serial', async () => {
+  const solidPng = (width: number, height: number, r: number, g: number, b: number): Buffer => {
+    const img = new PNG({ width, height });
+    for (let i = 0; i < img.data.length; i += 4) {
+      img.data[i] = r;
+      img.data[i + 1] = g;
+      img.data[i + 2] = b;
+      img.data[i + 3] = 255;
+    }
+    return PNG.sync.write(img);
+  };
+  const redFrame = solidPng(100, 100, 220, 20, 20);
+  const blueFrame = solidPng(120, 120, 20, 40, 220);
+
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+  let markAStarted!: () => void;
+  const aStarted = new Promise<void>((resolve) => { markAStarted = resolve; });
+
+  const bridge = {
+    resolveActiveSerial: async (s?: string) => s ?? 'dev-a',
+    captureRawFrame: async (serial: string) => {
+      if (serial === 'dev-a') {
+        markAStarted();
+        await gateA;
+        return { buffer: redFrame, latencyMs: 1 };
+      }
+      return { buffer: blueFrame, latencyMs: 1 };
+    },
+  } as unknown as AdbBridge;
+
+  const service = new ScreenCaptureService(bridge);
+  const regionPromiseA = service.captureRegion({ serial: 'dev-a', x: 0, y: 0, width: 20, height: 20 });
+  await aStarted;
+  // Device B captures while Device A's captureRegion is in flight.
+  const frameB = await service.captureFrame({ serial: 'dev-b' });
+  assert.equal(frameB.width, 120);
+  releaseA();
+
+  const croppedA = await regionPromiseA;
+  assert.equal(croppedA.screenWidth, 100);
+  assert.equal(croppedA.screenHeight, 100);
+  const decodedCropA = PNG.sync.read(croppedA.buffer);
+  assert.equal(decodedCropA.data[0], 220, 'Device A crop must contain Device A red pixel');
+  assert.equal(decodedCropA.data[2], 20, 'Device A crop must not contain Device B blue pixel');
+  assert.ok(service.getLastCapturedFrame('dev-a'), 'Device A frame remains cached separately');
+  assert.ok(service.getLastCapturedFrame('dev-b'), 'Device B frame remains cached separately');
+
+  service.pruneCapturedFrames(new Set(['dev-b']));
+  assert.equal(service.getLastCapturedFrame('dev-a'), undefined);
+  assert.ok(service.getLastCapturedFrame('dev-b'));
+
+  service.pruneCapturedFrames(null);
+  assert.equal(service.getLastCapturedFrame('dev-b'), undefined);
+});
+
 

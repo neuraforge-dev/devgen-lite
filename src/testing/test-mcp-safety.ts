@@ -40,6 +40,7 @@ import { InspectHelper } from '../touch/inspect-helper.js';
 import { CLEAN_ROOM_INSPECT_DEX_BASE64 } from '../touch/clean-room-inspect-dex.js';
 import { DexDeployer, DexDeploymentError, validateCleanRoomHelperArtifact } from '../touch/dex-deployer.js';
 import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
+import { SliceHelper } from '../vision/slice-helper.js';
 import type { ServerContext } from '../mcp/handlers/handler-context.js';
 import { formatRadarAlert } from '../mcp/handlers/handler-context.js';
 import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
@@ -1130,6 +1131,20 @@ test('diagnostic errors redact raw, escaped, encoded and nested request strings'
   assert.ok(!sanitized.includes(encoded));
   assert.match(sanitized, /Failure: \[REDACTED\]/);
   assert.equal(FrictionLogger.sanitizeError('device offline', {}), 'device offline');
+});
+
+test('sanitizeError preserves short safe enum values while redacting text and extra sensitive values', () => {
+  const sanitized = FrictionLogger.sanitizeError(
+    'Invalid direction for tap action: fast secret-token extra-secret',
+    {
+      action: 'tap',
+      direction: 'in',
+      velocity: 'fast',
+      text: 'secret-token',
+    },
+    ['extra-secret']
+  );
+  assert.equal(sanitized, 'Invalid direction for tap action: fast [REDACTED] [REDACTED]');
 });
 
 test('sensitive ADB failures omit command payload and process output', async () => {
@@ -7804,29 +7819,55 @@ test('AdbBridge enforces timeoutMs=0, stream maxBytes, AbortSignal, banner strip
     (err: unknown) => isAbortError(err)
   );
 
-  // clearDeviceCaches must clear lastObservedRotation and server maps
-  internal.clearDeviceCaches();
-  assert.equal(internal.lastObservedRotation.size, 0);
-  assert.equal(internal.cachedHierarchy.size, 0);
-  assert.equal(server.settledFreshnessMap.size, 0);
-  assert.equal(server.lastScreenVisualHash.size, 0);
+  // clearDeviceCaches must clear lastObservedRotation, server maps, SliceHelper, and crash radar dedup
+  const crashBridge = {
+    executeShell: async () => '11-16 11:34:59.808 123 123 E AndroidRuntime: FATAL EXCEPTION: main\n11-16 11:34:59.808 123 123 E AndroidRuntime: Process: com.example.crash, PID: 123',
+  } as unknown as AdbBridge;
+  assert.ok(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'gone-serial', 'com.example.crash'));
+  assert.equal(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'gone-serial', 'com.example.crash'), null,
+    'Duplicate crash on same serial must be suppressed while cached');
 
-  // listDevices prunes cachedHierarchy + server maps for disconnected serials while keeping active ones
-  internal.cachedHierarchy.set('keep-serial', { xml: '<h/>', timestamp: Date.now() });
-  internal.cachedHierarchy.set('gone-serial', { xml: '<h/>', timestamp: Date.now() });
-  server.settledFreshnessMap.set('keep-serial', { context: dummyContext, timestamp: Date.now() });
-  server.settledFreshnessMap.set('gone-serial', { context: dummyContext, timestamp: Date.now() });
-  server.lastScreenVisualHash.set('keep-serial', { hash: 'h1', timestamp: Date.now() });
-  server.lastScreenVisualHash.set('gone-serial', { hash: 'h2', timestamp: Date.now() });
-  bridge.exec = async () => 'List of devices attached\nkeep-serial\tdevice\n';
-  const devices = await bridge.listDevices();
-  assert.deepEqual(devices.map((d) => d.serial), ['keep-serial']);
-  assert.equal(internal.cachedHierarchy.has('keep-serial'), true);
-  assert.equal(internal.cachedHierarchy.has('gone-serial'), false);
-  assert.equal(server.settledFreshnessMap.has('keep-serial'), true);
-  assert.equal(server.settledFreshnessMap.has('gone-serial'), false);
-  assert.equal(server.lastScreenVisualHash.has('keep-serial'), true);
-  assert.equal(server.lastScreenVisualHash.has('gone-serial'), false);
+  const sliceClearCalls: Array<string | undefined> = [];
+  const origSliceClear = SliceHelper.clearDeploymentCache;
+  SliceHelper.clearDeploymentCache = (serial?: string) => { sliceClearCalls.push(serial); };
+  try {
+    internal.clearDeviceCaches();
+    assert.equal(internal.lastObservedRotation.size, 0);
+    assert.equal(internal.cachedHierarchy.size, 0);
+    assert.equal(server.settledFreshnessMap.size, 0);
+    assert.equal(server.lastScreenVisualHash.size, 0);
+    assert.deepEqual(sliceClearCalls, [undefined]);
+    assert.ok(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'gone-serial', 'com.example.crash'),
+      'Crash must be reported again after clearDeviceCaches()');
+
+    // listDevices prunes cachedHierarchy, server maps, SliceHelper, and crash radar dedup for disconnected serials
+    sliceClearCalls.length = 0;
+    assert.ok(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'keep-serial', 'com.example.crash'));
+    assert.ok(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'radar-only-gone', 'com.example.crash'));
+    internal.cachedHierarchy.set('keep-serial', { xml: '<h/>', timestamp: Date.now() });
+    internal.cachedHierarchy.set('gone-serial', { xml: '<h/>', timestamp: Date.now() });
+    server.settledFreshnessMap.set('keep-serial', { context: dummyContext, timestamp: Date.now() });
+    server.settledFreshnessMap.set('gone-serial', { context: dummyContext, timestamp: Date.now() });
+    server.lastScreenVisualHash.set('keep-serial', { hash: 'h1', timestamp: Date.now() });
+    server.lastScreenVisualHash.set('gone-serial', { hash: 'h2', timestamp: Date.now() });
+    bridge.exec = async () => 'List of devices attached\nkeep-serial\tdevice\n';
+    const devices = await bridge.listDevices();
+    assert.deepEqual(devices.map((d) => d.serial), ['keep-serial']);
+    assert.equal(internal.cachedHierarchy.has('keep-serial'), true);
+    assert.equal(internal.cachedHierarchy.has('gone-serial'), false);
+    assert.equal(server.settledFreshnessMap.has('keep-serial'), true);
+    assert.equal(server.settledFreshnessMap.has('gone-serial'), false);
+    assert.equal(server.lastScreenVisualHash.has('keep-serial'), true);
+    assert.equal(server.lastScreenVisualHash.has('gone-serial'), false);
+    assert.deepEqual(sliceClearCalls, ['gone-serial']);
+    assert.equal(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'keep-serial', 'com.example.crash'), null,
+      'Active serial crash dedup state must be preserved');
+    assert.ok(await SubconsciousAnomalyRadar.inspectCrash(crashBridge, 'radar-only-gone', 'com.example.crash'),
+      'Disconnected serial crash dedup state must be pruned even when absent from cachedHierarchy');
+  } finally {
+    SliceHelper.clearDeploymentCache = origSliceClear;
+    SubconsciousAnomalyRadar.clearIncidentCache();
+  }
 
   // 3. Live fake-adb subprocess checks for readBinaryStream & startShell (POSIX executable shim)
   if (process.platform !== 'win32') {

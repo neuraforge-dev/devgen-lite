@@ -104,6 +104,7 @@ export class FrictionLogger {
     args: Record<string, unknown>,
     extraSensitiveValues: readonly string[] = []
   ): string {
+    const safeEnumKeys = new Set(['action', 'direction', 'velocity']);
     const values = new Set<string>();
     const addVariants = (value: string): void => {
       if (value.length === 0) return;
@@ -113,13 +114,14 @@ export class FrictionLogger {
       values.add(encodeURIComponent(value));
       values.add(value.replace(/ /g, '%s').replace(/'/g, "'\\''"));
     };
-    const visit = (value: unknown): void => {
+    const visit = (value: unknown, key?: string): void => {
       if (typeof value === 'string') {
+        if (key && safeEnumKeys.has(key)) return;
         addVariants(value);
       } else if (Array.isArray(value)) {
-        value.forEach(visit);
+        value.forEach((item) => visit(item));
       } else if (value && typeof value === 'object') {
-        Object.values(value).forEach(visit);
+        Object.entries(value).forEach(([entryKey, entryValue]) => visit(entryValue, entryKey));
       }
     };
     visit(args);

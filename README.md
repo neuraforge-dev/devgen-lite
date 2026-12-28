@@ -24,7 +24,7 @@
 | --- | --- |
 | **Structural Observation** | Reads live Android accessibility hierarchy labels (including visible `TYPE_APPLICATION` split-pane / multi-window roots on API 34), clickables (`[disabled]`/`[checked]`/`[selected]`/`[hidden]` exception tags), editable inputs, scroll containers, keyboard geometry, and honest display rotation (omitted when unavailable) via `devgen_lite_inspect_screen`. |
 | **Visual Observation** | Captures full-screen or cropped Base64 PNG images (`devgen_lite_capture_screen`) with `isBlank` detection, clamped crop bounds, scaling, and pre-decode deduplication, plus `devgen_lite_capture_motion_reel` (deterministic 60fps `DevGenSlice` MP4 Contact Sheet PNG with 2-step AI workflow: Step 1 single-pass `MediaCodec` raw YUV `16×16` telemetry + overview capture returning `clipId`, `decodeEngine`, `telemetry`, `telemetryUnionBounds`, `fps`, and `physicalSize`, followed by Step 2 adaptive `timestampsMs[]` or window `clipId` re-slice). |
-| **Interaction & Input** | Dispatches `tap`, `press_and_hold`, `swipe`, `scroll`, `fling`, dual-pointer `pinch`, `text` (ASCII direct + Unicode clipboard fallback), hardware `key`, and `dismiss_keyboard` via `devgen_lite_dispatch_gesture`, with end-coordinate alias routing, post-gesture settle `initialDumpSource` + `AbortSignal` parity, `pinch` freshness invalidation, and `input swipe` stdout error guards. |
+| **Interaction & Input** | Dispatches `tap`, `press_and_hold`, `swipe`, `scroll`, `fling`, and dual-pointer `pinch` via `devgen_lite_dispatch_gesture` (with end-coordinate alias routing, post-gesture settle `initialDumpSource` + `AbortSignal` parity, `pinch` freshness invalidation, and `input swipe` stdout error guards), and `text` (ASCII direct + Unicode clipboard fallback), hardware `key`, and `dismiss_keyboard` via `devgen_lite_input_keyboard`. |
 | **Settling & Change Detection** | Waits for screen settlement and diffs added/removed clickables, inputs (`addedInputs`/`removedInputs`), and texts (`devgen_lite_wait_for_change`) with `dumpSource`-switch false-positive protection, empty-dump guards, `deadlineAt`/`AbortSignal` enforcement, and `settledFreshnessMap` invalidation. |
 | **OS Telemetry** | Queries `dumpsys` RAM (MB), CPU %, process-lifetime frame/jank metrics, and cancellable cold/warm launch latency via `am start -W` (`devgen_lite_get_app_telemetry`). |
 | **Concurrency & Diagnostics** | Strict per-device FIFO queue with trimmed `serial` keys and queued-request `AbortSignal` cancellation (distinct serials run in parallel), disconnect/unreachable cache pruning, `16 MiB` stream caps, non-blind screenshot retries, package/component shell validation, redacted/pseudonymized `stderr` diagnostics (zero disk writes), and boundary-aware logcat crash/ANR radar. |
@@ -237,7 +237,7 @@ The runtime `tools/list` catalogue is authoritative. There are **7 tools**; `dev
 
 ```json
 {
-  "name": "devgen_lite_dispatch_gesture",
+  "name": "devgen_lite_input_keyboard",
   "arguments": {
     "action": "text",
     "text": "hello world",

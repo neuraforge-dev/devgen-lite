@@ -733,6 +733,7 @@ export class DevGenLiteMcpServer implements ServerContext {
   }
 
   public pruneDeviceCaches(activeSerials: ReadonlySet<string> | null): void {
+    this.captureService?.pruneCapturedFrames?.(activeSerials);
     if (activeSerials === null) {
       this.settledFreshnessMap?.clear();
       this.lastScreenVisualHash?.clear();

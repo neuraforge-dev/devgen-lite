@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { AdbBridge } from './adb-bridge.js';
+import type { AdbBridge } from './adb-bridge.js';
 import { FrictionLogger } from '../mcp/friction-logger.js';
 import type { AnomalyAlert, CrashDiagnosticSummary } from '../types/observation.js';
 
@@ -16,6 +16,24 @@ export class SubconsciousAnomalyRadar {
   private static readonly MAX_CRASH_EXCERPT_CHARS = 4000;
 
   private static readonly lastSeenIncidentBySerial = new Map<string, string>();
+
+  /** Clears cached crash/ANR deduplication state for one device, or all devices when omitted. */
+  static clearIncidentCache(serial?: string): void {
+    if (serial) {
+      SubconsciousAnomalyRadar.lastSeenIncidentBySerial.delete(serial);
+    } else {
+      SubconsciousAnomalyRadar.lastSeenIncidentBySerial.clear();
+    }
+  }
+
+  /** Prunes cached crash/ANR deduplication entries for serials not in `activeSerials`. */
+  static pruneIncidentCache(activeSerials: ReadonlySet<string>): void {
+    for (const serial of SubconsciousAnomalyRadar.lastSeenIncidentBySerial.keys()) {
+      if (!activeSerials.has(serial)) {
+        SubconsciousAnomalyRadar.clearIncidentCache(serial);
+      }
+    }
+  }
 
   /**
    * Raw logcat excerpts are suppressed by default because MCP clients may be cloud-connected.
