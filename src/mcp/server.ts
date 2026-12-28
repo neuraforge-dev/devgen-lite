@@ -90,7 +90,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'durationMs', 'frameCount', 'intervalMs', 'autoTrim', 'autoCrop', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
+    'durationMs', 'frameCount', 'intervalMs', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -330,30 +330,22 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a temporal motion reel as a dynamic single-sheet 60fps MP4 PNG contact sheet (constraint-driven grid sized to active frames; autoTrim & autoCrop default true when crop omitted, clipId re-slice, optional triggerAction). Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a deterministic temporal motion reel as a 60fps MP4 PNG contact sheet (zero heuristic trimming/cropping/frame-dropping; video-absolute ms badges; spills to multiple sheets when limits are exceeded). 2-step AI workflow: (1) Step 1 Overview — call with defaults (durationMs: 1200, frameCount: 12, optional triggerAction) to receive clipId, video-absolute timestamps, fps, and physicalSize; (2) Step 2 Precision Re-Slice — visually inspect Step 1, then re-call with clipId, exact startMs, endMs, physical-pixel crop, and intervalMs: 16 for zero-drop 60fps inspection. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
               properties: {
                 durationMs: {
                   type: 'number',
-                  description: 'Duration in ms (default 1000, 1000-5000).',
+                  description: 'Duration in ms (default 1200, 1000-5000).',
                 },
                 frameCount: {
                   type: 'number',
-                  description: 'Target tiles (default 6, 2-30; spills to multi-sheet only if crispness/pixel ceiling exceeded).',
+                  description: 'Target uniform tiles (default 12, 2-30; spills across sheets instead of dropping frames).',
                 },
                 intervalMs: {
                   type: 'number',
-                  description: 'Target gap in ms (16-500); adapts to fit 1 sheet unless frameCount forces multi-sheet.',
-                },
-                autoTrim: {
-                  type: 'boolean',
-                  description: 'Trim static lead-in/lead-out and settled tail (default: true).',
-                },
-                autoCrop: {
-                  type: 'boolean',
-                  description: 'Crop to moving region when crop omitted (default: true).',
+                  description: 'Uniform gap in ms (16-500); derives up to 30 frames across startMs..endMs with zero silent dropping.',
                 },
                 tileMaxDim: {
                   type: 'number',
@@ -361,7 +353,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 crop: {
                   type: 'object',
-                  description: 'Physical crop {x,y,width,height}; scopes probing.',
+                  description: 'Physical-pixel crop {x,y,width,height} (<=640px on Step 1 retains native recording up to 2880px @ 20 Mbps).',
                   additionalProperties: false,
                   required: ['x', 'y', 'width', 'height'],
                   properties: {
@@ -373,15 +365,15 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 clipId: {
                   type: 'string',
-                  description: 'Cached clip ID to re-slice without recording.',
+                  description: 'Cached clip ID from Step 1 to re-slice without re-recording.',
                 },
                 startMs: {
                   type: 'number',
-                  description: 'Window start in ms.',
+                  description: 'Video-absolute window start in ms.',
                 },
                 endMs: {
                   type: 'number',
-                  description: 'Window end in ms.',
+                  description: 'Video-absolute window end in ms.',
                 },
                 triggerAction: {
                   type: 'object',

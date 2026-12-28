@@ -119,8 +119,8 @@
         "tsWrapper": "src/touch/clean-room-slice-dex.ts",
         "base64Constant": "CLEAN_ROOM_SLICE_DEX_BASE64",
         "dexVersion": "038",
-        "byteSize": 31004,
-        "sha256": "a6d898bd4dcd891a79575a508d22f6debdf5aba081763adc3f2d2eacd2e60557",
+        "byteSize": 18876,
+        "sha256": "3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8",
         "reproducible": true,
         "staticPolicyScan": "passed",
         "jdkVersion": "javac 17.0.21.1"
