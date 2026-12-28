@@ -1,5 +1,11 @@
 import { AdbBridge, assertSafePackageName, createAbortError, isAbortError } from './adb-bridge.js';
-import type { AppTelemetry } from '../types/telemetry.js';
+import { parseGfxInfo, parseGfxSummaryCounters } from './gfxinfo-parser.js';
+import type { AppTelemetry, GfxFrameStats } from '../types/telemetry.js';
+
+export interface TelemetryCollectionOptions {
+  includeGfxStats?: boolean;
+  resetGfxStats?: boolean;
+}
 
 export class TelemetryService {
   private bridge: AdbBridge;
@@ -14,7 +20,8 @@ export class TelemetryService {
   async collectTelemetry(
     targetPackage?: string,
     targetSerial?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: TelemetryCollectionOptions
   ): Promise<AppTelemetry | null> {
     // Reject unsafe package names before any shell interpolation (throws to the caller)
     if (targetPackage) {
@@ -23,6 +30,9 @@ export class TelemetryService {
     if (signal?.aborted) {
       throw createAbortError('Telemetry collection aborted');
     }
+    const includeGfxStats = options?.includeGfxStats === true;
+    const resetGfxStats = options?.resetGfxStats === true;
+    const needGfxSection = includeGfxStats || resetGfxStats;
     try {
       let serial: string;
       try {
@@ -32,7 +42,7 @@ export class TelemetryService {
       }
       const focused = targetPackage
         ? { packageName: targetPackage, activityName: '', pid: undefined }
-        : await this.bridge.getFocusedApp(serial);
+        : await this.bridge.getFocusedApp(serial, signal);
 
       const packageName = focused.packageName;
       // Every probe below is scoped by package or pid, so without a resolved app the dumps would measure
@@ -66,9 +76,33 @@ export class TelemetryService {
       const [ramMb, cpuPercent, frames, deviceModel] = await Promise.all([
         this.readMemoryMb(serial, packageName, pid, warnings, signal),
         this.readCpuPercent(serial, packageName, pid, warnings, signal),
-        this.readFrameStats(serial, packageName, pid, warnings, signal),
+        needGfxSection
+          ? this.readGfxFrameStats(serial, packageName, pid, warnings, includeGfxStats, signal)
+          : this.readFrameStats(serial, packageName, pid, warnings, signal),
         this.readDeviceModel(serial, warnings),
       ]);
+
+      let gfxStats = frames.gfxStats;
+      if (resetGfxStats) {
+        assertSafePackageName(packageName);
+        if (signal?.aborted) {
+          throw createAbortError('Telemetry reset aborted');
+        }
+        try {
+          await this.bridge.executeShell(serial, `dumpsys gfxinfo ${packageName} reset`, undefined, false, signal);
+          if (gfxStats) {
+            gfxStats = { ...gfxStats, resetPerformed: true };
+          }
+        } catch (error) {
+          if (signal?.aborted || isAbortError(error)) {
+            throw error;
+          }
+          warnings.push(`gfxinfo reset failed (${describeError(error)})`);
+          if (gfxStats) {
+            gfxStats = { ...gfxStats, resetPerformed: false };
+          }
+        }
+      }
 
       return {
         packageName,
@@ -78,6 +112,7 @@ export class TelemetryService {
         totalFrames: frames.totalFrames,
         jankyFrames: frames.jankyFrames,
         jankPercent: frames.jankPercent,
+        ...(gfxStats ? { gfxStats } : {}),
         deviceModel,
         warnings,
         timestamp: Date.now(),
@@ -190,13 +225,120 @@ export class TelemetryService {
     pid: number | undefined,
     warnings: string[],
     signal?: AbortSignal
-  ): Promise<{ totalFrames?: number; jankyFrames?: number; jankPercent?: number }> {
+  ): Promise<{ totalFrames?: number; jankyFrames?: number; jankPercent?: number; gfxStats?: GfxFrameStats }> {
+    const { gfxOut, lastError } = await this.fetchGfxDump(serial, packageName, pid, '', signal);
+    const { totalFrames, jankyFrames, jankPercent } = parseGfxSummaryCounters(gfxOut);
+    if (totalFrames === undefined && jankyFrames === undefined) {
+      if (lastError) {
+        warnings.push(`gfxinfo failed (${describeError(lastError)})`);
+      } else {
+        warnings.push('gfxinfo reported no frame counters for this package');
+      }
+      return {};
+    }
+
+    if (totalFrames === 0) {
+      warnings.push('gfxinfo reported 0 total frames rendered; jank percentage is not measured');
+    }
+
+    return { totalFrames, jankyFrames, jankPercent };
+  }
+
+  /**
+   * Reads detailed HWUI frame smoothness metrics (`framestats` when `includeFramestats` is true,
+   * falling back to plain `dumpsys gfxinfo` only when summary lines are absent on usable output).
+   */
+  private async readGfxFrameStats(
+    serial: string,
+    packageName: string,
+    pid: number | undefined,
+    warnings: string[],
+    includeFramestats: boolean,
+    signal?: AbortSignal
+  ): Promise<{ totalFrames?: number; jankyFrames?: number; jankPercent?: number; gfxStats: GfxFrameStats }> {
+    const refreshPromise = this.readRefreshRate(serial, warnings, signal);
+    const dumpPromise = this.fetchGfxDump(
+      serial,
+      packageName,
+      pid,
+      includeFramestats ? ' framestats' : '',
+      signal
+    );
+    const [refreshInfo, primary] = await Promise.all([refreshPromise, dumpPromise]);
+
+    let parsed = parseGfxInfo(primary.gfxOut, {
+      targetPackage: packageName,
+      targetPid: pid,
+      refreshRateHz: refreshInfo.rate,
+      refreshRateIsFallback: refreshInfo.isFallback,
+    });
+    let lastError = primary.lastError;
+
+    // Fallback to plain summary dump only when framestats returned non-empty process output without summary lines.
+    if (
+      includeFramestats &&
+      !parsed.hasSummaryLines &&
+      primary.gfxOut.trim().length > 0 &&
+      !/\bNo process found\b/i.test(primary.gfxOut)
+    ) {
+      const summaryDump = await this.fetchGfxDump(serial, packageName, pid, '', signal);
+      if (summaryDump.lastError) lastError = summaryDump.lastError;
+      const summaryParsed = parseGfxInfo(summaryDump.gfxOut, {
+        targetPackage: packageName,
+        targetPid: pid,
+        refreshRateHz: refreshInfo.rate,
+        refreshRateIsFallback: refreshInfo.isFallback,
+      });
+      if (summaryParsed.hasSummaryLines) {
+        const merged: GfxFrameStats = {
+          ...summaryParsed.stats,
+          ...(parsed.stats.profiledFrames !== undefined ? { profiledFrames: parsed.stats.profiledFrames } : {}),
+          ...(parsed.stats.framesOverBudget !== undefined ? { framesOverBudget: parsed.stats.framesOverBudget } : {}),
+          multiPidDetected: summaryParsed.stats.multiPidDetected || parsed.stats.multiPidDetected,
+        };
+        if (merged.status === 'NO_HWUI_FRAMES_OBSERVED' && merged.totalFrames !== 0 && (merged.profiledFrames ?? 0) > 0) {
+          merged.status = 'OK';
+        }
+        parsed = { stats: merged, hasSummaryLines: true };
+      }
+    }
+
+    const { stats } = parsed;
+    if (stats.status === 'UNAVAILABLE') {
+      if (lastError) {
+        warnings.push(`gfxinfo failed (${describeError(lastError)})`);
+      } else {
+        warnings.push('gfxinfo reported no frame counters for this package');
+      }
+    } else if (stats.status === 'NO_HWUI_FRAMES_OBSERVED') {
+      if (stats.totalFrames === 0) {
+        warnings.push('gfxinfo reported 0 total frames rendered; jank percentage is not measured');
+      } else {
+        warnings.push('gfxinfo observed no HWUI frames for this package');
+      }
+    }
+
+    return {
+      totalFrames: stats.totalFrames,
+      jankyFrames: stats.jankyFrames,
+      jankPercent: stats.jankyPercent,
+      gfxStats: stats,
+    };
+  }
+
+  private async fetchGfxDump(
+    serial: string,
+    packageName: string,
+    pid: number | undefined,
+    suffix: string,
+    signal?: AbortSignal
+  ): Promise<{ gfxOut: string; lastError: unknown }> {
     let lastError: unknown;
     let gfxOut = '';
     try {
       gfxOut = await this.bridge.executeShell(
         serial,
-        `dumpsys gfxinfo ${packageName}`,
+        `dumpsys gfxinfo ${packageName}${suffix}`,
         undefined,
         false,
         signal
@@ -208,11 +350,11 @@ export class TelemetryService {
       lastError = error;
     }
 
-    if ((!gfxOut || gfxOut.includes('No process found')) && pid) {
+    if ((!gfxOut || /\bNo process found\b/i.test(gfxOut)) && pid) {
       try {
         gfxOut = await this.bridge.executeShell(
           serial,
-          `dumpsys gfxinfo ${pid}`,
+          `dumpsys gfxinfo ${pid}${suffix}`,
           undefined,
           false,
           signal
@@ -225,28 +367,23 @@ export class TelemetryService {
       }
     }
 
-    const totalMatch = gfxOut.match(/Total frames rendered:\s+(\d+)/);
-    const jankMatch = gfxOut.match(/Janky frames:\s+(\d+)/);
-    if (!totalMatch && !jankMatch) {
-      if (lastError) {
-        warnings.push(`gfxinfo failed (${describeError(lastError)})`);
-      } else {
-        warnings.push('gfxinfo reported no frame counters for this package');
+    return { gfxOut, lastError };
+  }
+
+  private async readRefreshRate(
+    serial: string,
+    warnings: string[],
+    signal?: AbortSignal
+  ): Promise<{ rate: number; isFallback: boolean }> {
+    try {
+      return await this.bridge.getDisplayRefreshRateInfo(serial, signal);
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw error;
       }
-      return {};
+      warnings.push(`display refresh rate could not be read (${describeError(error)}); using 60Hz fallback`);
+      return { rate: 60, isFallback: true };
     }
-
-    const totalFrames = totalMatch ? parseInt(totalMatch[1], 10) : undefined;
-    const jankyFrames = jankMatch ? parseInt(jankMatch[1], 10) : undefined;
-    if (totalFrames === 0) {
-      warnings.push('gfxinfo reported 0 total frames rendered; jank percentage is not measured');
-    }
-    const jankPercent =
-      totalFrames && jankyFrames !== undefined
-        ? Math.round((jankyFrames / totalFrames) * 1000) / 10
-        : undefined;
-
-    return { totalFrames, jankyFrames, jankPercent };
   }
 
   /** Reads the hardware model name; undefined when the device does not report one. */

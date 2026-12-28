@@ -7772,6 +7772,8 @@ test('FrictionLogger.sanitizeArgs preserves newer numeric parameters and omits s
     maxDimension: 1024,
     iterations: 2,
     keyCode: 4,
+    includeGfxStats: true,
+    resetGfxStats: false,
     text: 'secret',
     targetPackage: 'com.example.secret',
   });
@@ -7782,7 +7784,10 @@ test('FrictionLogger.sanitizeArgs preserves newer numeric parameters and omits s
     maxDimension: 1024,
     iterations: 2,
     keyCode: 4,
+    includeGfxStats: true,
+    resetGfxStats: false,
   });
+  assert.equal(FrictionLogger.sanitizeArgs({ includeGfxStats: 'true', resetGfxStats: 1 }), undefined);
 });
 
 test('AdbBridge enforces timeoutMs=0, stream maxBytes, AbortSignal, banner stripping, and cache pruning', async (t) => {

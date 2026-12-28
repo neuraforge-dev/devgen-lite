@@ -95,7 +95,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'durationMs', 'frameCount', 'intervalMs', 'maxPerSheet', 'timestampsMs', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_get_app_telemetry: new Set([
-    'targetPackage', 'packageName', 'package', 'measureLaunchSpeed', 'iterations', 'serial',
+    'targetPackage', 'packageName', 'package', 'includeGfxStats', 'resetGfxStats', 'measureLaunchSpeed', 'iterations', 'serial',
   ]),
 };
 
@@ -490,7 +490,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_get_app_telemetry',
-            description: 'Read Android RAM (MB), CPU %, frames/jank, and optional cold/warm launch latency (use instead of adb shell dumpsys). Missing metrics report as not measured, never 0.',
+            description: 'Read Android RAM (MB), CPU %, frames/jank, optional HWUI frame percentiles/jank bottlenecks (includeGfxStats), and optional cold/warm launch latency (use instead of adb shell dumpsys). resetGfxStats clears cumulative gfxinfo counters for the package after reading. Missing metrics report as not measured, never 0.',
             annotations: {
               readOnlyHint: false,
               destructiveHint: false,
@@ -504,6 +504,8 @@ export class DevGenLiteMcpServer implements ServerContext {
                 targetPackage: { type: 'string', description: 'Target package (default: foreground app).' },
                 packageName: { type: 'string', description: 'Alias for targetPackage.' },
                 package: { type: 'string', description: 'Alias for targetPackage.' },
+                includeGfxStats: { type: 'boolean', description: 'Include HWUI frame percentiles, bottleneck counters, and framestats budget counts via dumpsys gfxinfo framestats.' },
+                resetGfxStats: { type: 'boolean', description: 'Reset cumulative dumpsys gfxinfo counters for the package after reading (mutates device counters).' },
                 measureLaunchSpeed: { type: 'boolean', description: 'Measure cold/warm launch via am start -W (force-stops app).' },
                 iterations: { type: 'number', description: 'Launch iterations (default: 2; clamped 1-3).' },
                 serial: { type: 'string', description: 'Device serial (FIFO per serial).' },
