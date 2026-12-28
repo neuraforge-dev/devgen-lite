@@ -75,19 +75,44 @@ export class TextInputError extends Error {
 }
 
 /**
+ * Rejects ADB shell exit-0 stdout that reports a command failure (`Error:`, `Exception:`,
+ * `Usage:`, `command not found`, `Invalid argument`, `Unknown command`).
+ */
+export function assertShellOutputSucceeded(output: string, context: string): void {
+  if (
+    output &&
+    (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(output) ||
+      /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(output))
+  ) {
+    throw new Error(`${context} failed: ${output.trim()}`);
+  }
+}
+
+/**
  * Types a multiline payload one line at a time, pressing ENTER between lines so the device receives
  * the line breaks the caller asked for. Each line is escaped for the ADB shell.
  */
-async function typeLinesWithEnter(bridge: AdbBridge, serial: string, lines: string[]): Promise<void> {
+async function typeLinesWithEnter(
+  bridge: AdbBridge,
+  serial: string,
+  lines: string[],
+  signal?: AbortSignal
+): Promise<void> {
   for (let i = 0; i < lines.length; i++) {
+    if (signal?.aborted) {
+      throw createAbortError('Text input aborted');
+    }
     const line = lines[i];
     if (line.length > 0) {
       const escaped = escapeLineForAdb(line);
-      await bridge.executeShell(serial, `input text '${escaped}'`, undefined, true);
+      await bridge.executeShell(serial, `input text '${escaped}'`, undefined, true, signal);
     }
     // Press ENTER (keyevent 66) between multiline items
     if (i < lines.length - 1) {
-      await bridge.executeShell(serial, 'input keyevent 66');
+      if (signal?.aborted) {
+        throw createAbortError('Text input aborted');
+      }
+      await bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
     }
   }
 }
@@ -107,6 +132,9 @@ const CLEAR_FALLBACK_KEYSTROKES = 30;
 
 /** Maximum delete keyevents per single shell command (prevents command line overflow) */
 const MAX_DELETE_KEYS_PER_COMMAND = 200;
+
+/** Explicit upper bound on total backspaces dispatched by clearFocusedInput() */
+export const MAX_CLEAR_COUNT = 2000;
 
 /** Tap dwell duration bounds in ms (single source of truth for TouchEngine and handlers). */
 export const TAP_DWELL_BOUNDS_MS = { min: 30, max: 300, default: 65 } as const;
@@ -175,13 +203,7 @@ export class TouchEngine {
       false,
       signal
     );
-    if (
-      out &&
-      (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(out) ||
-        /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(out))
-    ) {
-      throw new Error(`Touch gesture failed: ${out.trim()}`);
-    }
+    assertShellOutputSucceeded(out, 'Touch gesture');
   }
 
   /**
@@ -904,7 +926,7 @@ export class TouchEngine {
         );
       }
     } else {
-      await typeLinesWithEnter(this.bridge, activeSerial, lines);
+      await typeLinesWithEnter(this.bridge, activeSerial, lines, options.signal);
     }
 
     let pasteVerification: PasteVerificationStatus = 'UNVERIFIABLE';
@@ -1119,9 +1141,12 @@ export class TouchEngine {
     if (dismissKeyboard && typeof this.bridge.dismissKeyboard === 'function') {
       verificationSnapshot = undefined;
       try {
-        const dismissal = await this.bridge.dismissKeyboard(activeSerial);
+        const dismissal = await this.bridge.dismissKeyboard(activeSerial, options.signal);
         verificationNote += ` [Keyboard dismissal: ${dismissal.status}; Back key dispatch confirmed: ${dismissal.backKeyDispatched}]`;
-      } catch {
+      } catch (err) {
+        if (options.signal?.aborted || isAbortError(err)) {
+          throw err;
+        }
         verificationNote += ' [Keyboard dismissal: unknown]';
       }
     }
@@ -1157,14 +1182,25 @@ export class TouchEngine {
    * Returns a human-readable summary of what was actually dispatched, including when a bounded
    * fallback sweep was used because no focused text field could be identified.
    */
-  async clearFocusedInput(clearCount?: number, serial?: string, packageName?: string): Promise<string> {
+  async clearFocusedInput(
+    clearCount?: number,
+    serial?: string,
+    packageName?: string,
+    signal?: AbortSignal
+  ): Promise<string> {
     if (clearCount !== undefined && (typeof clearCount !== 'number' || !Number.isSafeInteger(clearCount) || clearCount < 0)) {
       throw new Error('clearCount must be a finite non-negative safe integer.');
     }
+    if (clearCount !== undefined && clearCount > MAX_CLEAR_COUNT) {
+      throw new Error(`clearCount must be between 0 and ${MAX_CLEAR_COUNT} (received ${clearCount}).`);
+    }
     if (clearCount === 0) return 'No backspaces dispatched — explicit clearCount is 0';
+    if (signal?.aborted) {
+      throw createAbortError('Clear focused input aborted');
+    }
     const activeSerial = await this.ensureSerial(serial);
     const xml = clearCount === undefined
-      ? await this.bridge.dumpUiHierarchy(activeSerial).catch((err) => {
+      ? await this.bridge.dumpUiHierarchy(activeSerial, signal ? { signal } : undefined).catch((err) => {
           if (err instanceof DexDeploymentError || isAbortError(err)) {
             throw err;
           }
@@ -1191,12 +1227,18 @@ export class TouchEngine {
     }
 
     for (let offset = 0; offset < deletions; offset += MAX_DELETE_KEYS_PER_COMMAND) {
+      if (signal?.aborted) {
+        throw createAbortError('Clear focused input aborted');
+      }
       const chunk = Math.min(MAX_DELETE_KEYS_PER_COMMAND, deletions - offset);
       const deleteKeys = Array(chunk).fill(KEYCODE_DEL).join(' ');
       this.bridge.invalidateHierarchyCache(activeSerial);
       await this.bridge.executeShell(
         activeSerial,
-        `input keyevent ${KEYCODE_MOVE_END} ${deleteKeys}`
+        `input keyevent ${KEYCODE_MOVE_END} ${deleteKeys}`,
+        undefined,
+        false,
+        signal
       );
     }
 

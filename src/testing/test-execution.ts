@@ -2087,3 +2087,144 @@ test('handleTouchTool forwards AbortSignal to tapWithFeedback when inspectFeedba
   }, ac.signal);
   assert.equal(seenSignal, ac.signal);
 });
+
+test('v2.0.1 audit regressions: invalid gesture action, autofocus validation order, keyevent error stdout, clearCount cap, and AbortSignal', async () => {
+  // #2: Invalid explicit gesture action must throw instead of silently tapping
+  let tapCalls = 0;
+  const baseCtx = {
+    bridge: {
+      resolveActiveSerial: async () => 'audit-dev',
+      executeShell: async () => '',
+      dismissKeyboard: async () => ({ status: 'dismissed' as const, backKeyDispatched: true }),
+    },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: () => {},
+    readInteractionSource: async () => ({
+      xml: `<hierarchy><node package="${pkg}" class="android.widget.EditText" text="Search" clickable="true" bounds="[0,0][100,100]"/></hierarchy>`,
+      treePackage: pkg,
+      foregroundPackage: pkg,
+      foregroundActivity: 'Main',
+      consistent: true,
+    }),
+    observeContactOutcome: async () => ({ settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null }),
+    checkInteractionHealth: async () => '',
+    touchEngine: {
+      tap: async () => { tapCalls++; return { success: true, target: { x: 50, y: 50 }, durationMs: 10, details: 'ok' }; },
+      clearFocusedInput: async () => 'ok',
+      inputText: async () => ({ success: true, durationMs: 10, details: 'ok', target: { length: 1, method: 'typed' } }),
+    },
+  } as unknown as ServerContext;
+
+  for (const badAction of ['double_tap', 'hover', 'drag']) {
+    await assert.rejects(
+      () => handleTouchTool(baseCtx, 'devgen_lite_dispatch_gesture', { action: badAction, x: 10, y: 20 }),
+      /Invalid action/
+    );
+  }
+  assert.equal(tapCalls, 0, 'Invalid gesture actions must never dispatch tap');
+
+  // #4: Malformed input_keyboard text requests must fail before autofocus tap
+  await assert.rejects(
+    () => handleTouchTool(baseCtx, 'devgen_lite_input_keyboard', { action: 'text', targetLabel: 'Search' }),
+    /Parameter "text" must be a string/
+  );
+  await assert.rejects(
+    () => handleTouchTool(baseCtx, 'devgen_lite_input_keyboard', { action: 'text', text: 123, targetLabel: 'Search' }),
+    /Parameter "text" must be a string/
+  );
+  await assert.rejects(
+    () => handleTouchTool(baseCtx, 'devgen_lite_input_keyboard', { action: 'text', text: 'hi', targetLabel: 'Search', autoFocus: false, clearCount: 5 }),
+    /requires "clearFirst: true"/
+  );
+  await assert.rejects(
+    () => handleTouchTool(baseCtx, 'devgen_lite_input_keyboard', { action: 'text', text: 'hi', targetLabel: 'Search', clearFirst: true, clearCount: 2001 }),
+    /between 0 and 2000/
+  );
+  assert.equal(tapCalls, 0, 'Autofocus tap must not run before text/clearCount validation succeeds');
+
+  // #5: Keyevent rejects exit-0 stdout containing error markers
+  for (const errOut of ['Error: Invalid key code: 999999', 'Usage: input keyevent <key>', 'Invalid argument: foo']) {
+    const keyCtx = {
+      ...baseCtx,
+      bridge: { resolveActiveSerial: async () => 'audit-dev', executeShell: async () => errOut },
+    } as unknown as ServerContext;
+    await assert.rejects(
+      () => handleTouchTool(keyCtx, 'devgen_lite_input_keyboard', { action: 'key', keyCode: 999999 }),
+      /Keyevent 999999 failed/
+    );
+  }
+
+  // #6: clearFocusedInput enforces MAX_CLEAR_COUNT (0..2000 allowed, 2001 rejected)
+  let clearShellCalls = 0;
+  const clearBridge = {
+    resolveActiveSerial: async () => 'audit-dev',
+    invalidateHierarchyCache: () => {},
+    executeShell: async () => { clearShellCalls++; return ''; },
+    dumpUiHierarchy: async () => '<hierarchy/>',
+  } as unknown as AdbBridge;
+  const clearEngine = new TouchEngine(clearBridge);
+  await assert.rejects(() => clearEngine.clearFocusedInput(2001, 'audit-dev'), /between 0 and 2000/);
+  assert.equal(clearShellCalls, 0);
+  await clearEngine.clearFocusedInput(2000, 'audit-dev');
+  assert.equal(clearShellCalls, 10);
+
+  // #3: AbortSignal stops multiline ASCII inputText and multi-chunk clearFocusedInput
+  const lineAbort = new AbortController();
+  const lineCmds: Array<{ cmd: string; sig?: AbortSignal }> = [];
+  const lineBridge = {
+    resolveActiveSerial: async () => 'audit-dev',
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_s: string, cmd: string, _t?: number, _sens?: boolean, sig?: AbortSignal) => {
+      lineCmds.push({ cmd, sig });
+      if (lineCmds.length === 1) lineAbort.abort();
+      return '';
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(lineBridge).inputText('one\ntwo\nthree', { verifyDelivery: false, signal: lineAbort.signal }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  assert.equal(lineCmds.length, 1);
+  assert.equal(lineCmds[0].sig, lineAbort.signal);
+
+  const clearAbort = new AbortController();
+  const clearChunkSignals: Array<AbortSignal | undefined> = [];
+  const abortClearBridge = {
+    resolveActiveSerial: async () => 'audit-dev',
+    invalidateHierarchyCache: () => {},
+    executeShell: async (_s: string, _cmd: string, _t?: number, _sens?: boolean, sig?: AbortSignal) => {
+      clearChunkSignals.push(sig);
+      clearAbort.abort();
+      return '';
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => new TouchEngine(abortClearBridge).clearFocusedInput(450, 'audit-dev', pkg, clearAbort.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  assert.equal(clearChunkSignals.length, 1);
+  assert.equal(clearChunkSignals[0], clearAbort.signal);
+
+  // Bonus: dismiss_keyboard forwards AbortSignal and aborts cleanly
+  const dismissAbort = new AbortController();
+  let seenDismissSignal: AbortSignal | undefined;
+  const dismissCtx = {
+    ...baseCtx,
+    bridge: {
+      resolveActiveSerial: async () => 'audit-dev',
+      dismissKeyboard: async (_s: string, sig?: AbortSignal) => {
+        seenDismissSignal = sig;
+        return { status: 'dismissed' as const, backKeyDispatched: true };
+      },
+    },
+  } as unknown as ServerContext;
+  await handleTouchTool(dismissCtx, 'devgen_lite_input_keyboard', { action: 'dismiss_keyboard' }, dismissAbort.signal);
+  assert.equal(seenDismissSignal, dismissAbort.signal);
+
+  const alreadyAborted = new AbortController();
+  alreadyAborted.abort();
+  await assert.rejects(
+    () => AdbBridge.prototype.dismissKeyboard.call({} as AdbBridge, 'audit-dev', alreadyAborted.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+});

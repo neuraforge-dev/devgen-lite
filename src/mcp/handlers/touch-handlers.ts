@@ -2,10 +2,31 @@ import type { ServerContext, ToolResult } from './handler-context.js';
 import { collectContactEvidence, parseNumeric, describePostObservation, formatActionEvidence, describeBaselineProvenance, formatRadarAlert, jsonCard, formatTouchEvidence, settlePayloadFields } from './handler-context.js';
 import { sleepAbortable } from '../../device/runtime-constants.js';
 import { UiNodeFinder } from '../../touch/ui-node-finder.js';
-import { TextInputError, TAP_DWELL_BOUNDS_MS, LONG_PRESS_BOUNDS_MS } from '../../touch/touch-engine.js';
+import {
+  TextInputError,
+  TAP_DWELL_BOUNDS_MS,
+  LONG_PRESS_BOUNDS_MS,
+  MAX_CLEAR_COUNT,
+  assertShellOutputSucceeded,
+} from '../../touch/touch-engine.js';
 import { FrictionLogger } from '../friction-logger.js';
 import type { Point } from '../../types/gesture.js';
 import type { ScreenContext } from '../../types/device.js';
+
+const ALLOWED_GESTURE_ACTIONS = new Set([
+  'tap',
+  'press_and_hold',
+  'press',
+  'long_press',
+  'swipe',
+  'scroll',
+  'scroll_up',
+  'scroll_down',
+  'scroll_left',
+  'scroll_right',
+  'fling',
+  'pinch',
+]);
 
 const INPUT_OBSERVATION_FALLBACKS: Record<string, { status: string; note: string }> = {
   VERIFIED_EXACT: {
@@ -81,6 +102,12 @@ export async function handleTouchTool(
                 : 'tap'
             );
 
+            if (!ALLOWED_GESTURE_ACTIONS.has(action)) {
+              throw new Error(
+                `Invalid action "${action}" for devgen_lite_dispatch_gesture. Allowed: "tap", "press_and_hold", "swipe", "scroll", "scroll_up", "scroll_down", "scroll_left", "scroll_right", "fling", "pinch".`
+              );
+            }
+
             if (action === 'swipe' || action === 'fling') {
               return handleTouchTool(ctx, 'devgen_lite_swipe', args, signal);
             }
@@ -98,7 +125,23 @@ export async function handleTouchTool(
             const action = rawAction ?? (args.keyCode !== undefined ? 'key' : 'text');
 
             if (action === 'text' || action === 'input') {
+              if (args.text === undefined || args.text === null || typeof args.text !== 'string') {
+                throw new Error('Parameter "text" must be a string for devgen_lite_input_text.');
+              }
               const hasTargetSelector = Boolean(args.targetLabel || args.targetTag || args.desc || args.resourceId || args.className);
+              const willClearFirst = args.clearFirst !== false && (args.clearFirst === true || (args.autoFocus !== false && hasTargetSelector));
+              if (args.clearCount !== undefined) {
+                if (!willClearFirst) {
+                  throw new Error('Parameter "clearCount" requires "clearFirst: true".');
+                }
+                const parsedClearCount = parseNumeric(args.clearCount, 'clearCount');
+                if (!Number.isSafeInteger(parsedClearCount) || parsedClearCount < 0) {
+                  throw new Error('clearCount must be a finite non-negative safe integer.');
+                }
+                if (parsedClearCount > MAX_CLEAR_COUNT) {
+                  throw new Error(`clearCount must be between 0 and ${MAX_CLEAR_COUNT} (received ${parsedClearCount}).`);
+                }
+              }
               if (args.autoFocus !== false && hasTargetSelector) {
                 await handleTouchTool(ctx, 'devgen_lite_tap', {
                   ...args,
@@ -107,7 +150,7 @@ export async function handleTouchTool(
                 }, signal);
                 await sleepAbortable(300, signal);
               }
-              if (args.clearFirst !== false && (args.clearFirst === true || (args.autoFocus !== false && hasTargetSelector))) {
+              if (willClearFirst) {
                 args.clearFirst = true;
               }
               return handleTouchTool(ctx, 'devgen_lite_input_text', args, signal);
@@ -117,7 +160,7 @@ export async function handleTouchTool(
               // The cached hierarchy was read with the keyboard possibly occluding the viewport, so it is
               // dropped before the contact instead of being reused as a later baseline.
               ctx.invalidateSettledFreshness(serial);
-              const result = await ctx.bridge.dismissKeyboard(serial);
+              const result = await ctx.bridge.dismissKeyboard(serial, signal);
               const statusDetail = {
                 already_hidden: 'Keyboard was observed hidden before dispatch; no Back key was sent.',
                 dismissed: 'Keyboard was observed open before Back and hidden afterward; full viewport accessibility is not established.',
@@ -153,7 +196,8 @@ export async function handleTouchTool(
               if (!Number.isSafeInteger(keyCode) || keyCode < 0) {
                 throw new Error(`Parameter 'keyCode' must be a non-negative safe integer (received ${keyCode}).`);
               }
-              await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`, undefined, false, signal);
+              const keyOut = await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`, undefined, false, signal);
+              assertShellOutputSucceeded(keyOut, `Keyevent ${keyCode}`);
               ctx.invalidateSettledFreshness(serial);
               const cardLines = [
                 `⌨️ **Input Key:** \`keyevent ${keyCode}\``,
@@ -597,7 +641,7 @@ export async function handleTouchTool(
             if (args.clearFirst === true) {
               const clearCount = args.clearCount !== undefined ? parseNumeric(args.clearCount, 'clearCount') : undefined;
               ctx.invalidateSettledFreshness(serial);
-              await ctx.touchEngine.clearFocusedInput(clearCount, serial, targetPackage);
+              await ctx.touchEngine.clearFocusedInput(clearCount, serial, targetPackage, signal);
             } else if (args.clearCount !== undefined) {
               throw new Error('Parameter "clearCount" requires "clearFirst: true".');
             }

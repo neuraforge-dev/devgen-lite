@@ -104,7 +104,15 @@ export class FrictionLogger {
     args: Record<string, unknown>,
     extraSensitiveValues: readonly string[] = []
   ): string {
-    const safeEnumKeys = new Set(['action', 'direction', 'velocity']);
+    const safeEnumValues: Record<string, ReadonlySet<string>> = {
+      action: new Set([
+        'tap', 'press_and_hold', 'press', 'long_press',
+        'swipe', 'scroll', 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right',
+        'fling', 'pinch', 'text', 'input', 'key', 'dismiss_keyboard',
+      ]),
+      direction: new Set(['up', 'down', 'left', 'right', 'in', 'out']),
+      velocity: new Set(['normal', 'fast']),
+    };
     const values = new Set<string>();
     const addVariants = (value: string): void => {
       if (value.length === 0) return;
@@ -116,8 +124,13 @@ export class FrictionLogger {
     };
     const visit = (value: unknown, key?: string): void => {
       if (typeof value === 'string') {
-        if (key && safeEnumKeys.has(key)) return;
+        const enumSet = key ? safeEnumValues[key] : undefined;
+        const normalized = value.trim().toLowerCase();
+        if (enumSet?.has(normalized)) return;
         addVariants(value);
+        if (enumSet && normalized !== value) {
+          addVariants(normalized);
+        }
       } else if (Array.isArray(value)) {
         value.forEach((item) => visit(item));
       } else if (value && typeof value === 'object') {
