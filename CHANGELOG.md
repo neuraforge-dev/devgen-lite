@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- `devgen_lite_capture_motion_reel` / `devgen.DevGenSlice`: single-pass `MediaExtractor` + `MediaCodec` YUV_420_888 raw `16×16` block-mean telemetry sensor and deterministic 2-step AI workflow (with `MediaMetadataRetriever` fallback), returning `clipId`, `decodeEngine`, `physicalSize`, `recordingSize`, `fps`, `telemetrySchema`, `telemetryGrid`, physical-px `telemetryUnionBounds`, verbatim `telemetry` tuples (`[tMs, pkDelta, blk1, blk2, blk4, blk10, x, y, w, h]`), and `frames[].actualPtsMs` badges (`DEX 038`, `42,072` B, SHA-256 `3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960`) (#86, #87, #88).
+- `devgen_lite_capture_motion_reel`: adaptive `timestampsMs[]` (`1–30` sorted/deduped exact ms targets, mutually exclusive with `startMs`/`endMs`/`intervalMs`/`frameCount`), `clipId` caching with `startMs`/`endMs` window slicing, `intervalMs` (`16–500`), `maxPerSheet` (`1–30`) multi-sheet spill with zero silent dropping, and chunked Windows-safe `DexDeployer` base64 upload (#73, #74, #77, #80, #81, #87).
+- `DexDeployer`: best-effort post-deploy pruning of superseded same-helper `devgen-lite-*-cleanroom-*.dex` files on device while preserving the active hashed file, other helpers, and legacy `devgen-lite-{clip,inspect,pinch}.dex` fallbacks (#91).
+
+### Changed
+- `devgen_lite_capture_motion_reel`: replaced heuristic auto-trim/auto-crop and eager Step 1 tile conversions with deterministic 2-step slicing — Step 1 full-frame uncropped overview + raw YUV telemetry, defaulting to `1920px @ 12 Mbps` capture (`<=640px` native `2880px @ 20 Mbps` remains an optional new re-record only after Step 1 `telemetryUnionBounds` confirms fit), and Step 2 `clipId` re-slice with `crop` and primary `timestampsMs[]` (#78, #82, #86, #88, #89).
+- Exposed verbatim raw YUV `telemetry` rows and `telemetryUnionBounds=` in Step 1 MCP `content[0].text` (aligned with `structuredContent`) plus an inline `Next (Step 2):` cue (omitted on `reusedClip: true`), and tightened `DEVGEN_SERVER_INSTRUCTIONS`, `tools/list` descriptions (`crop` Step-2-only, `startMs`/`endMs` VFR `timestampsMs[]` note), `README.md`, `instructions.md`, and `SKILL.md` for naive-prompt reliability (#88, #89, #90, #91).
+
+### Fixed
+- `devgen_lite_capture_motion_reel` / `motion-handlers.ts`: branched `Next (Step 2):` when `telemetryUnionBounds` is `none` (sub-threshold) to direct inspecting the Step 1 overview image directly, clarified `effectiveIntervalMs` text label as `avg requested gap`, and replaced internal `high_fps capture` wording in expired `clipId` errors with `devgen_lite_capture_motion_reel call` (#91).
+- `devgen_lite_wait_for_change` & `AdbBridge`: guarded against `dumpSource`-switch false positives, empty dumps, deadline overruns, and stale freshness caching; propagated `AbortSignal` across FIFO queues, `LaunchSpeedometer`, motion tools, and `SliceHelper`; pruned disconnected serial caches; capped binary streams at `16 MiB`; fixed boundary-aware `CrashRadar` package matching, `pidof`, `serial` trimming, and landscape display-size resolution (#68, #69, #70, #71, #72).
+- `devgen_lite_dispatch_gesture`: wired settle `initialDumpSource` + `AbortSignal` parity, `pinch` freshness invalidation, end-coordinate alias routing, and `input_text` deduplication (#69).
+
+### Removed
+- Removed internal `burst` fallback path and dead burst code from `devgen_lite_capture_motion_reel`, unifying on the single `screenrecord` + `DevGenSlice` pipeline (#79).
+- Removed heuristic `autoTrim`, `autoCrop`, and `focusPoint` logic from `DevGenSlice` and `slice-helper.ts` in favor of deterministic 2-step AI slicing (#86).
+
 ## [1.1.3] - 2026-12-27
 
 ### Added
