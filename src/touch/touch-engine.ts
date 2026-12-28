@@ -5,9 +5,10 @@ import {
   createAbortError,
   dominantPackageOf,
   isAbortError,
+  runCheckedShell,
   sleepAbortable,
 } from '../device/adb-bridge.js';
-export { assertShellOutputSucceeded };
+export { assertShellOutputSucceeded, runCheckedShell };
 import { DexDeploymentError } from './dex-deployer.js';
 import type { DeviceResolution, RefreshRateInfo } from '../types/device.js';
 import type {
@@ -100,16 +101,14 @@ async function typeLinesWithEnter(
     const line = lines[i];
     if (line.length > 0) {
       const escaped = escapeLineForAdb(line);
-      const textOut = await bridge.executeShell(serial, `input text '${escaped}'`, undefined, true, signal);
-      assertShellOutputSucceeded(textOut, 'Text input', true);
+      await runCheckedShell(bridge, serial, `input text '${escaped}'`, 'Text input', undefined, true, signal);
     }
     // Press ENTER (keyevent 66) between multiline items
     if (i < lines.length - 1) {
       if (signal?.aborted) {
         throw createAbortError('Text input aborted');
       }
-      const enterOut = await bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
-      assertShellOutputSucceeded(enterOut, 'Keyevent 66');
+      await runCheckedShell(bridge, serial, 'input keyevent 66', 'Keyevent 66', undefined, false, signal);
     }
   }
 }
@@ -193,14 +192,15 @@ export class TouchEngine {
     signal?: AbortSignal
   ): Promise<void> {
     this.bridge.invalidateHierarchyCache(serial);
-    const out = await this.bridge.executeShell(
+    await runCheckedShell(
+      this.bridge,
       serial,
       `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`,
+      'Touch gesture',
       undefined,
       false,
       signal
     );
-    assertShellOutputSucceeded(out, 'Touch gesture');
   }
 
   /**
@@ -510,14 +510,21 @@ export class TouchEngine {
         throw createAbortError('Curved swipe aborted');
       }
       try {
-        const out = await this.bridge.executeShell(activeSerial, commands.join('; '), undefined, false, options.signal);
+        const joinedCmd = commands.join('; ');
+        const out = typeof this.bridge.executeShellWithOutput === 'function'
+          ? await this.bridge.executeShellWithOutput(activeSerial, joinedCmd, undefined, false, options.signal)
+          : {
+              stdout: await this.bridge.executeShell(activeSerial, joinedCmd, undefined, false, options.signal),
+              stderr: '',
+            };
+        const combinedOut = out.stderr ? (out.stdout ? `${out.stdout}\n${out.stderr}` : out.stderr) : out.stdout;
         const isUnsupportedBeforeDispatch =
-          /(?:Unknown command|command not found|^Usage:)/im.test(out);
+          /(?:Unknown command|command not found|^Usage:)/im.test(combinedOut);
         if (isUnsupportedBeforeDispatch) {
           dispatchedViaMotionEvent = false;
-        } else if (out.includes('Error:')) {
+        } else if (combinedOut.includes('Error:') || /\bException:/i.test(combinedOut)) {
           const cleanupNote = await attemptCancelOrUp(last);
-          throw new Error(`Curved swipe motionevent failed: ${out.trim()} (${cleanupNote})`);
+          throw new Error(`Curved swipe motionevent failed: ${combinedOut.trim()} (${cleanupNote})`);
         } else {
           dispatchedViaMotionEvent = true;
         }
@@ -693,11 +700,15 @@ export class TouchEngine {
     );
 
     if (!dispatchedViaDualPointer) {
-      // Fallback: parallel background sub-process swipe (confirmed pre-dispatch rejection only)
-      await this.bridge.executeShell(
+      // Fallback: parallel background swipe tracking both PIDs explicitly because mksh bare `wait` returns 0.
+      // Always wait for both PIDs with `;` before exiting so neither gesture is orphaned; never retry on failure.
+      await runCheckedShell(
+        this.bridge,
         activeSerial,
-        `input swipe ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${duration} & ` +
-        `input swipe ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${duration} & wait`,
+        `input swipe ${f1From.x} ${f1From.y} ${f1To.x} ${f1To.y} ${duration} & p1=$!; ` +
+        `input swipe ${f2From.x} ${f2From.y} ${f2To.x} ${f2To.y} ${duration} & p2=$!; ` +
+        'wait $p1; r1=$?; wait $p2; r2=$?; [ $r1 -ne 0 ] && exit $r1; [ $r2 -ne 0 ] && exit $r2; exit 0',
+        'Pinch fallback',
         undefined,
         false,
         options.signal
@@ -883,8 +894,7 @@ export class TouchEngine {
         activeNonce = nonce;
         shouldClear = Boolean(nonce) && options.clearClipboardAfterPaste !== false;
         try {
-          const pasteOut = await this.bridge.executeShell(activeSerial, 'input keyevent 279', undefined, false, options.signal);
-          assertShellOutputSucceeded(pasteOut, 'Paste keyevent 279');
+          await runCheckedShell(this.bridge, activeSerial, 'input keyevent 279', 'Paste keyevent 279', undefined, false, options.signal);
           injectedViaClipboard = true;
         } catch (pasteErr) {
           if (shouldClear && activeNonce) {
@@ -1231,14 +1241,15 @@ export class TouchEngine {
       const chunk = Math.min(MAX_DELETE_KEYS_PER_COMMAND, deletions - offset);
       const deleteKeys = Array(chunk).fill(KEYCODE_DEL).join(' ');
       this.bridge.invalidateHierarchyCache(activeSerial);
-      const clearOut = await this.bridge.executeShell(
+      await runCheckedShell(
+        this.bridge,
         activeSerial,
         `input keyevent ${KEYCODE_MOVE_END} ${deleteKeys}`,
+        'Clear focused input',
         undefined,
         false,
         signal
       );
-      assertShellOutputSucceeded(clearOut, 'Clear focused input');
     }
 
     if (clearCount !== undefined) {

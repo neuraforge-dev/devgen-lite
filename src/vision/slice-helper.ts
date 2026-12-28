@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { AdbBridge } from '../device/adb-bridge.js';
-import { assertShellOutputSucceeded, createAbortError, sleepAbortable } from '../device/runtime-constants.js';
+import { createAbortError, runCheckedShell, sleepAbortable } from '../device/runtime-constants.js';
 import { DexDeployer, DexDeploymentError } from '../touch/dex-deployer.js';
 import { CLEAN_ROOM_SLICE_DEX_BASE64 } from '../touch/clean-room-slice-dex.js';
 import type {
@@ -485,8 +485,7 @@ export async function executeMotionTrigger(
     throw new Error(`Invalid triggerAction type "${String((action as { type?: unknown }).type)}".`);
   }
 
-  const triggerOut = await bridge.executeShell(serial, cmd, 10_000, false, signal);
-  assertShellOutputSucceeded(triggerOut, 'Motion trigger');
+  await runCheckedShell(bridge, serial, cmd, 'Motion trigger', 10_000, false, signal);
   return {
     action,
     offsetMs,

@@ -29,6 +29,7 @@ import {
   assertShellOutputSucceeded,
   createAbortError,
   isAbortError,
+  runCheckedShell,
   sleepAbortable,
 } from './runtime-constants.js';
 
@@ -39,6 +40,7 @@ export {
   assertShellOutputSucceeded,
   createAbortError,
   isAbortError,
+  runCheckedShell,
   sleepAbortable,
 };
 
@@ -434,21 +436,30 @@ export class AdbBridge {
   }
 
   /**
-   * Execute an arbitrary ADB command with timeout, banner stripping, and process termination protection
+   * Execute an arbitrary ADB command returning banner-stripped `{ stdout, stderr }` separately
+   * so read callers keep pure stdout contracts while actuation callers can inspect exit-0 stderr.
    */
-  async exec(args: string[], timeoutMs?: number, sensitive = false, signal?: AbortSignal): Promise<string> {
+  protected async execWithOutput(
+    args: string[],
+    timeoutMs?: number,
+    sensitive = false,
+    signal?: AbortSignal
+  ): Promise<{ stdout: string; stderr: string }> {
     if (signal?.aborted) {
       throw createAbortError(`ADB command aborted [${sensitive ? 'sensitive payload omitted' : args.join(' ')}]`);
     }
     const timeout = timeoutMs ?? this.defaultTimeoutMs;
     try {
-      const { stdout } = await execFileAsync(this.adbPath, args, {
+      const { stdout, stderr } = await execFileAsync(this.adbPath, args, {
         windowsHide: true,
         maxBuffer: 10 * 1024 * 1024, // 10MB buffer
         timeout,
         ...(signal ? { signal } : {}),
       });
-      return stripDaemonBanner(stdout);
+      return {
+        stdout: stripDaemonBanner(stdout),
+        stderr: stripDaemonBanner(stderr),
+      };
     } catch (error: unknown) {
       const err = error as { name?: string; killed?: boolean; signal?: string; stderr?: string; stdout?: string; message?: string; code?: string | number };
       if (signal?.aborted || err.name === 'AbortError' || err.code === 'ABORT_ERR') {
@@ -475,6 +486,14 @@ export class AdbBridge {
   }
 
   /**
+   * Execute an arbitrary ADB command with timeout, banner stripping, and process termination protection
+   */
+  async exec(args: string[], timeoutMs?: number, sensitive = false, signal?: AbortSignal): Promise<string> {
+    const { stdout } = await this.execWithOutput(args, timeoutMs, sensitive, signal);
+    return stdout;
+  }
+
+  /**
    * Execute a shell command on a specific target device
    */
   async executeShell(
@@ -486,6 +505,44 @@ export class AdbBridge {
   ): Promise<string> {
     if (!serial) throw new Error('Target device serial is required to execute ADB shell command.');
     return this.exec(['-s', serial, 'shell', command], timeoutMs, sensitive, signal);
+  }
+
+  /**
+   * Execute a shell command returning banner-stripped `{ stdout, stderr }` without merging streams.
+   */
+  async executeShellWithOutput(
+    serial: string,
+    command: string,
+    timeoutMs?: number,
+    sensitive = false,
+    signal?: AbortSignal
+  ): Promise<{ stdout: string; stderr: string }> {
+    if (!serial) throw new Error('Target device serial is required to execute ADB shell command.');
+    return this.execWithOutput(['-s', serial, 'shell', command], timeoutMs, sensitive, signal);
+  }
+
+  /**
+   * Execute an actuation shell command and validate both stdout and banner-stripped stderr on exit 0.
+   * Preserves stdout-only return values and never echoes raw output when `sensitive` is true.
+   */
+  async executeShellChecked(
+    serial: string,
+    command: string,
+    context: string,
+    timeoutMs?: number,
+    sensitive = false,
+    signal?: AbortSignal
+  ): Promise<string> {
+    // Preserve compatibility with tests that monkey-patch `executeShell` or `exec` directly on an AdbBridge instance.
+    if (this.executeShell !== AdbBridge.prototype.executeShell || this.exec !== AdbBridge.prototype.exec) {
+      const out = await this.executeShell(serial, command, timeoutMs, sensitive, signal);
+      assertShellOutputSucceeded(out, context, sensitive);
+      return out;
+    }
+    const { stdout, stderr } = await this.executeShellWithOutput(serial, command, timeoutMs, sensitive, signal);
+    assertShellOutputSucceeded(stdout, context, sensitive);
+    assertShellOutputSucceeded(stderr, context, sensitive);
+    return stdout;
   }
 
   /**
@@ -1977,8 +2034,7 @@ export class AdbBridge {
       }
       if (!state.isKeyboardOpen) return { status: 'already_hidden', backKeyDispatched };
       this.invalidateHierarchyCache(serial);
-      const backOut = await this.executeShell(serial, 'input keyevent 4', 2000, false, signal);
-      assertShellOutputSucceeded(backOut, 'Keyevent 4');
+      await runCheckedShell(this, serial, 'input keyevent 4', 'Keyevent 4', 2000, false, signal);
       backKeyDispatched = true;
       await sleepAbortable(150, signal);
       if (signal?.aborted) {

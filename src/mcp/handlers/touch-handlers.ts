@@ -7,7 +7,7 @@ import {
   TAP_DWELL_BOUNDS_MS,
   LONG_PRESS_BOUNDS_MS,
   MAX_CLEAR_COUNT,
-  assertShellOutputSucceeded,
+  runCheckedShell,
 } from '../../touch/touch-engine.js';
 import { FrictionLogger } from '../friction-logger.js';
 import type { Point } from '../../types/gesture.js';
@@ -202,8 +202,7 @@ export async function handleTouchTool(
               if (!Number.isSafeInteger(keyCode) || keyCode < 0) {
                 throw new Error(`Parameter 'keyCode' must be a non-negative safe integer (received ${keyCode}).`);
               }
-              const keyOut = await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`, undefined, false, signal);
-              assertShellOutputSucceeded(keyOut, `Keyevent ${keyCode}`);
+              await runCheckedShell(ctx.bridge, serial, `input keyevent ${keyCode}`, `Keyevent ${keyCode}`, undefined, false, signal);
               ctx.invalidateSettledFreshness(serial);
               const cardLines = [
                 `⌨️ **Input Key:** \`keyevent ${keyCode}\``,
@@ -704,8 +703,7 @@ export async function handleTouchTool(
 
             let autoSubmitNote = '';
             if (isAutoSubmit) {
-              const submitOut = await ctx.bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
-              assertShellOutputSucceeded(submitOut, 'Auto-submit keyevent 66');
+              await runCheckedShell(ctx.bridge, serial, 'input keyevent 66', 'Auto-submit keyevent 66', undefined, false, signal);
               autoSubmitNote = '- ↩️ Auto-Submit: Dispatched ENTER (keyevent 66)';
               if (dismissOverriddenBySubmit) {
                 autoSubmitNote += ' (dismissKeyboard: true ignored while submit is true)';
