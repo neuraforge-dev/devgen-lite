@@ -10,7 +10,6 @@ const EXPECTED_TOOLS = [
   'devgen_lite_capture_motion_reel',
   'devgen_lite_capture_screen',
   'devgen_lite_dispatch_gesture',
-  'devgen_lite_extract_motion_physics',
   'devgen_lite_get_app_telemetry',
   'devgen_lite_input_keyboard',
   'devgen_lite_inspect_screen',
@@ -59,8 +58,8 @@ async function main(): Promise<void> {
       cursor = page.nextCursor;
     } while (cursor);
     assert.deepEqual(tools.map(tool => tool.name).sort(), [...EXPECTED_TOOLS].sort(),
-      'tools/list must match the pinned 8-tool catalogue without duplicates.');
-    console.log(`Handshake (${serverInfo.name}@${serverInfo.version}) and exact 8-tool catalogue verified.`);
+      'tools/list must match the pinned 7-tool catalogue without duplicates.');
+    console.log(`Handshake (${serverInfo.name}@${serverInfo.version}) and exact 7-tool catalogue verified.`);
     if (protocolOnly) {
       console.log('Protocol-only verification passed. No tools/call requests were sent.');
       return;

@@ -1323,13 +1323,13 @@ test('all registered tools declare additionalProperties: false and reject unknow
   await server.connect(st);
   await client.connect(ct);
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 7);
   for (const tool of tools) {
     assert.equal((tool.inputSchema as Record<string, unknown>).additionalProperties, false,
       `${tool.name} must declare additionalProperties: false`);
   }
   const result = await client.callTool({
-    name: 'devgen_lite_extract_motion_physics',
+    name: 'devgen_lite_capture_motion_reel',
     arguments: { samplingWindowMs: 500 },
   });
   assert.equal(result.isError, true);
@@ -1354,7 +1354,7 @@ test('all registered tools declare additionalProperties: false and reject unknow
   }
 });
 
-test('all 8 tools expose accurate MCP annotations and slim instructions pair with full prompt', async () => {
+test('all 7 tools expose accurate MCP annotations and slim instructions pair with full prompt', async () => {
   const mcp = new DevGenLiteMcpServer() as unknown as { server: Server };
   const client = new Client({ name: 'annotations-audit', version: '1.0.0' });
   const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -1381,13 +1381,12 @@ test('all 8 tools expose accurate MCP annotations and slim instructions pair wit
     devgen_lite_capture_screen: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     devgen_lite_wait_for_change: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     devgen_lite_capture_motion_reel: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    devgen_lite_extract_motion_physics: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     devgen_lite_dispatch_gesture: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     devgen_lite_input_keyboard: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     devgen_lite_get_app_telemetry: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   };
   const tools = (await client.listTools()).tools;
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 7);
   for (const tool of tools) {
     assert.deepEqual(tool.annotations, expectedAnnotations[tool.name], `Unexpected annotations for ${tool.name}`);
   }
@@ -1471,7 +1470,7 @@ test('real stdio handshake and tool catalogue work without ADB or device tool ca
   assert.deepEqual(fs.readdirSync(root), [], 'Stateless bridge leaves zero filesystem footprint on startup');
 });
 
-test('symlinked CLI entrypoint starts stdio MCP server and exposes 8 tools (npx compatibility)', { timeout: 20000 }, async (t) => {
+test('symlinked CLI entrypoint starts stdio MCP server and exposes 7 tools (npx compatibility)', { timeout: 20000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-symlink-bin-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -1569,7 +1568,7 @@ test('symlinked CLI entrypoint starts stdio MCP server and exposes 8 tools (npx 
   child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n');
   const listMsg = await waitForId(2);
   assert.equal(listMsg.error, undefined);
-  assert.equal(listMsg.result?.tools?.length, 8, 'Symlinked MCP server must advertise exactly 8 tools.');
+  assert.equal(listMsg.result?.tools?.length, 7, 'Symlinked MCP server must advertise exactly 7 tools.');
 
   const exitPromise = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
   child.stdin.end();

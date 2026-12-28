@@ -104,19 +104,19 @@ const failures = [
   ['invalid schema type', files => fs.writeFileSync(files.server,
     server.replace("type: 'object'", "type: 'string'")), /inputSchema must be an object schema/],
   ['duplicate registration name', files => fs.writeFileSync(files.server,
-    replaceOnce(server, "name: 'devgen_lite_dispatch_gesture',", "name: 'devgen_lite_capture_screen',")), /Expected exactly 8/],
+    replaceOnce(server, "name: 'devgen_lite_dispatch_gesture',", "name: 'devgen_lite_capture_screen',")), /Expected exactly 7/],
   ['extra duplicate registration', files => fs.writeFileSync(files.server,
-    server.replace('tools: [', "tools: [{ name: 'devgen_lite_dispatch_gesture', description: 'Duplicate', inputSchema: { type: 'object' } },")), /Expected exactly 8/],
-  ['9th tool registration', files => fs.writeFileSync(files.server,
-    server.replace('tools: [', "tools: [{ name: 'devgen_lite_extra', description: 'Extra', inputSchema: { type: 'object' } },")), /Expected exactly 8/],
+    server.replace('tools: [', "tools: [{ name: 'devgen_lite_dispatch_gesture', description: 'Duplicate', inputSchema: { type: 'object' } },")), /Expected exactly 7/],
+  ['8th tool registration', files => fs.writeFileSync(files.server,
+    server.replace('tools: [', "tools: [{ name: 'devgen_lite_extra', description: 'Extra', inputSchema: { type: 'object' } },")), /Expected exactly 7/],
   ['missing tools array', files => fs.writeFileSync(files.server,
     server.replace('tools: [', 'removedTools: [')), /literal property: tools/],
-  ['7 registrations', files => {
+  ['6 registrations', files => {
     const start = server.indexOf("            name: 'devgen_lite_dispatch_gesture',");
     const end = server.indexOf("            name: 'devgen_lite_input_keyboard',", start);
     assert.ok(start >= 0 && end > start);
     fs.writeFileSync(files.server, server.slice(0, start) + server.slice(end));
-  }, /Expected exactly 8/],
+  }, /Expected exactly 7/],
   ['missing motion guidance in capture description', files => fs.writeFileSync(files.server,
     server.replace('use devgen_lite_capture_motion_reel instead', 'use motion capture instead')), /devgen_lite_capture_screen.*missing mandatory guidance/],
   ['missing inspection guidance in capture description', files => fs.writeFileSync(files.server,
@@ -168,7 +168,7 @@ const failures = [
     const realSkill = fs.readFileSync(new URL('../.agents/skills/devgen-app-learning/SKILL.md', import.meta.url), 'utf8');
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
       realSkill.replace(/- `devgen_lite_get_app_telemetry`:[^\n]+\n/, ''));
-  }, /SKILL.md Tool Routing Cheat Sheet must document all 8 registered tools/],
+  }, /SKILL.md Tool Routing Cheat Sheet must document all 7 registered tools/],
 ];
 
 for (const directory of ['report', 'audit', 'gui', 'dashboard', 'export']) {

@@ -1,12 +1,9 @@
 import type { ServerContext, ToolResult } from './handler-context.js';
 import { parseNumeric, BLANK_FRAME_NOTICE } from './handler-context.js';
-import { CLONING_EVIDENCE_BOUNDARIES } from '../../types/operational-contract.js';
 import type { MotionTriggerAction } from '../../types/vision.js';
 import { formatTriggerActionSummary, normalizeTimestampsMs, validateClipId } from '../../vision/slice-helper.js';
-import { MOTION_SWIPE_DIRECTIONS } from '../../vision/motion-physics-engine.js';
 
 const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
-const ALLOWED_MOTION_SWIPE_DIRECTIONS = new Set<string>(MOTION_SWIPE_DIRECTIONS);
 
 function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
   if (raw === undefined) return undefined;
@@ -279,101 +276,6 @@ export async function handleMotionTool(
       return {
         structuredContent: payload,
         content,
-      };
-    }
-
-    case 'devgen_extract_motion_physics':
-    case 'devgen_lite_extract_motion_physics': {
-      const x = args.x !== undefined ? parseNumeric(args.x, 'x') : undefined;
-      const y = args.y !== undefined ? parseNumeric(args.y, 'y') : undefined;
-      if ((x !== undefined && y === undefined) || (x === undefined && y !== undefined)) {
-        throw new Error('Both "x" and "y" coordinates must be provided together for devgen_lite_extract_motion_physics.');
-      }
-      const rawAction = args.action as string | undefined;
-      if (rawAction && !['tap', 'swipe', 'none'].includes(rawAction)) {
-        throw new Error(`Invalid action "${rawAction}" for devgen_lite_extract_motion_physics. Allowed: "tap", "swipe", "none".`);
-      }
-      const rawSwipeDirection = args.swipeDirection;
-      if (rawSwipeDirection !== undefined && (typeof rawSwipeDirection !== 'string' || !ALLOWED_MOTION_SWIPE_DIRECTIONS.has(rawSwipeDirection))) {
-        throw new Error(
-          `Invalid swipeDirection "${String(rawSwipeDirection)}" for devgen_lite_extract_motion_physics. Allowed: "up", "down", "left", "right".`
-        );
-      }
-      const sampleWindowMs = args.sampleWindowMs !== undefined
-        ? parseNumeric(args.sampleWindowMs, 'sampleWindowMs')
-        : undefined;
-
-      const serial = args.serial as string | undefined;
-      const effectiveAction = (rawAction ?? 'tap') as 'tap' | 'swipe' | 'none';
-      const targetSerialForInvalidation = effectiveAction !== 'none'
-        ? (serial ?? (ctx.bridge?.resolveActiveSerial ? await ctx.bridge.resolveActiveSerial(undefined).catch(() => undefined) : undefined))
-        : undefined;
-
-      let profile;
-      try {
-        profile = await ctx.motionPhysicsEngine.extractMotionPhysics({
-          targetText: args.targetText as string | undefined,
-          targetDesc: args.targetDesc as string | undefined,
-          targetResourceId: args.targetResourceId as string | undefined,
-          x,
-          y,
-          action: rawAction as 'tap' | 'swipe' | 'none' | undefined,
-          swipeDirection: rawSwipeDirection as 'up' | 'down' | 'left' | 'right' | undefined,
-          sampleWindowMs,
-          serial,
-          ...(signal ? { signal } : {}),
-        });
-      } finally {
-        if (targetSerialForInvalidation) {
-          ctx.invalidateSettledFreshness?.(targetSerialForInvalidation);
-        }
-      }
-
-      const samplePointsSummary = profile.samplePoints.map(
-        (p) => `  • ${p.timestampMs}ms: Changed pixels: ${p.pixelDeviation === undefined ? 'unavailable' : `${p.pixelDeviation}%`}`
-      );
-
-      const frameLabel = `${profile.sampledFrames} intermediate frame${profile.sampledFrames === 1 ? '' : 's'}`;
-      const temporal = profile.temporalEvidence;
-      const requestedMs = temporal?.requestedSampleWindowMs ?? profile.sampleWindowMs;
-      const appliedMs = temporal?.appliedSampleWindowMs ?? profile.sampleWindowMs;
-      const elapsedMs = temporal?.observedSamplingDurationMs;
-      const windowDetail = elapsedMs !== undefined
-        ? `requested ${requestedMs}ms, applied ${appliedMs}ms, actual elapsed ${elapsedMs}ms`
-        : `requested ${requestedMs}ms, applied ${appliedMs}ms`;
-      const samplingSummary = `Sampling: ${frameLabel} (${windowDetail}; settledState: NOT_VERIFIED)`;
-      const blankFrameCount = temporal?.blankFrameCount ?? temporal?.captures.filter((c) => c.isBlank === true).length ?? 0;
-      const classification = temporal?.classification ?? 'NOT_REPORTED';
-      const clock = temporal?.clock ?? 'HOST_WALL_CLOCK_MS';
-      const provenanceSummary = `Provenance: classification=${classification} | clock=${clock} (host-side elapsed includes capture/decode overhead; baseline 0ms is a compatibility convention)`;
-
-      const payload = {
-        profile,
-        evidenceBoundary: CLONING_EVIDENCE_BOUNDARIES.motion,
-        screenAssociation: 'unverified; capture-window screen provenance is unavailable.',
-        samplePointsSummary,
-      };
-
-      const lines: string[] = [
-        `⚡ **Motion Timeline:** ${profile.summary}`,
-        `• ${samplingSummary}`,
-        `• ${provenanceSummary}`,
-        `• Screen Association: unverified; capture-window screen provenance is unavailable.`,
-        ...(blankFrameCount > 0
-          ? [`⚠️ ${BLANK_FRAME_NOTICE} (${blankFrameCount} capture(s) flagged; 0% pixel change may reflect a blank/near-black/uniform or FLAG_SECURE capture rather than a static app UI.)`]
-          : []),
-        `• Sample Points:`,
-        ...samplePointsSummary,
-      ];
-
-      return {
-        structuredContent: payload,
-        content: [
-          {
-            type: 'text',
-            text: lines.join('\n'),
-          },
-        ],
       };
     }
 
