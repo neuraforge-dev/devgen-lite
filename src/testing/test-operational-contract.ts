@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CLONING_EVIDENCE_BOUNDARIES, OPERATIONAL_GUIDANCE } from '../types/operational-contract.js';
+import { OPERATIONAL_GUIDANCE } from '../types/operational-contract.js';
 
 test('guidance enforces pure stateless hardware bridge without obsolete modes', () => {
   assert.match(OPERATIONAL_GUIDANCE, /pure stateless sensory-motor hardware bridge/);
@@ -13,10 +13,4 @@ test('guidance enforces pure stateless hardware bridge without obsolete modes', 
   assert.match(OPERATIONAL_GUIDANCE, /do not independently verify the intended outcome/);
   assert.match(OPERATIONAL_GUIDANCE, /Terminal Read Economy/);
   assert.match(OPERATIONAL_GUIDANCE, /outside the delivered window/);
-});
-
-test('cloning evidence boundaries preserve non-certification invariant', () => {
-  assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.evidenceKind, 'PIXEL_CHANGE_TIMELINE');
-  assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.visualBehavioralParity, 'NOT_VERIFIED');
-  assert.equal(CLONING_EVIDENCE_BOUNDARIES.motion.originalAnimationParameters, 'NOT_RECOVERED');
 });

@@ -110,7 +110,6 @@ export class ScreenCaptureService {
     }
 
     let captureResult: { buffer: Buffer; latencyMs: number };
-    let captureStartedAt = Date.now();
     try {
       captureResult = await this.bridge.captureRawFrame(serial, undefined, options.signal);
     } catch (err: unknown) {
@@ -123,10 +122,8 @@ export class ScreenCaptureService {
       if (options.signal?.aborted) {
         throw createAbortError('Screen capture aborted');
       }
-      captureStartedAt = Date.now();
       captureResult = await this.bridge.captureRawFrame(serial, undefined, options.signal);
     }
-    const captureCompletedAt = Date.now();
 
     const { buffer, latencyMs } = captureResult;
 
@@ -174,8 +171,6 @@ export class ScreenCaptureService {
         byteLength: buffer.length,
         latencyMs,
         timestamp: Date.now(),
-        captureStartedAt,
-        captureCompletedAt,
       };
     }
     const sourcePng = decodePng(buffer);
@@ -226,11 +221,8 @@ export class ScreenCaptureService {
       byteLength: finalBuffer.length,
       latencyMs,
       timestamp: Date.now(),
-      captureStartedAt,
-      captureCompletedAt,
       rawHash,
       ...(isBlank !== undefined ? { isBlank } : {}),
-      ...(options.includeDecodedPng === true && parsedPng ? { decodedPng: parsedPng } : {}),
     };
 
     // Cache the full unscaled raw frame so subsequent micro-cropping and optical shift comparisons
