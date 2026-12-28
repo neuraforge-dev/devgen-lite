@@ -21,6 +21,7 @@ import {
   parseShellV2Feature,
 } from '../device/adb-bridge.js';
 import { DevGenLiteMcpServer, MCP_SERVER_VERSION } from '../mcp/server.js';
+import { formatConfigSnippet, isSupportedNodeVersion, parseCliArgs, runDoctor } from '../mcp/cli.js';
 import { assertTestRequestAllowed, OBSERVATION_TOOLS } from './mcp-test-policy.js';
 import { INTERACTION_SMOKE_REQUESTS, OBSERVATION_SMOKE_REQUESTS } from './mcp-smoke-plan.js';
 import { FrictionLogger } from '../mcp/friction-logger.js';
@@ -1518,6 +1519,148 @@ test('symlinked CLI entrypoint starts stdio MCP server and exposes 7 tools (npx 
   child.stdin.end();
   const exitCode = await exitPromise;
   assert.equal(exitCode, 0, `Expected clean exit on stdin EOF; stderr=${stderrBuf}`);
+});
+
+test('CLI arg parsing, config snippet formatting, Node version gate, and read-only doctor', async () => {
+  assert.deepEqual(parseCliArgs([]), { kind: 'serve' });
+  assert.deepEqual(parseCliArgs(['--help']), { kind: 'help' });
+  assert.deepEqual(parseCliArgs(['-h']), { kind: 'help' });
+  assert.deepEqual(parseCliArgs(['--version']), { kind: 'version' });
+  assert.deepEqual(parseCliArgs(['-v']), { kind: 'version' });
+  assert.deepEqual(parseCliArgs(['doctor']), { kind: 'doctor' });
+  assert.deepEqual(parseCliArgs(['doctor', '--print-config']), { kind: 'doctor', printConfig: 'standard' });
+  assert.deepEqual(parseCliArgs(['doctor', '--print-config', 'vscode']), { kind: 'doctor', printConfig: 'vscode' });
+  assert.deepEqual(parseCliArgs(['doctor', '--print-config=kilo']), { kind: 'doctor', printConfig: 'kilo' });
+  assert.equal(parseCliArgs(['init']).kind, 'error');
+  assert.equal(parseCliArgs(['--unknown']).kind, 'error');
+  assert.equal(parseCliArgs(['doctor', '--unknown']).kind, 'error');
+  assert.equal(parseCliArgs(['doctor', '--print-config', 'yaml']).kind, 'error');
+  assert.equal(parseCliArgs(['--help', 'extra']).kind, 'error');
+
+  assert.equal(isSupportedNodeVersion('22.12.9'), false);
+  assert.equal(isSupportedNodeVersion('22.13.0'), true);
+  assert.equal(isSupportedNodeVersion('23.5.0'), false);
+  assert.equal(isSupportedNodeVersion('24.0.0'), true);
+  assert.equal(isSupportedNodeVersion('25.1.0'), true);
+
+  // Config snippets: Windows vs POSIX, env/environment includes ADB_PATH only for non-default path
+  const stdPosix = JSON.parse(formatConfigSnippet('standard', 'adb', 'linux')) as {
+    mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+  };
+  assert.deepEqual(stdPosix.mcpServers['devgen-lite'], { command: 'npx', args: ['-y', 'devgen-lite'], env: {} });
+
+  const customAdbWin = 'C:\\Android\\Sdk\\platform-tools\\adb.exe';
+  const vscodeWin = JSON.parse(formatConfigSnippet('vscode', customAdbWin, 'win32')) as {
+    servers: Record<string, { type: string; command: string; args: string[]; env: Record<string, string> }>;
+  };
+  assert.deepEqual(vscodeWin.servers['devgen-lite'], {
+    type: 'stdio',
+    command: 'cmd',
+    args: ['/c', 'npx', '-y', 'devgen-lite'],
+    env: { ADB_PATH: customAdbWin },
+  });
+
+  const kiloPosix = JSON.parse(formatConfigSnippet('kilo', '/opt/sdk/platform-tools/adb', 'darwin')) as {
+    mcp: Record<string, { type: string; command: string[]; enabled: boolean; environment: Record<string, string> }>;
+  };
+  assert.deepEqual(kiloPosix.mcp['devgen-lite'], {
+    type: 'local',
+    command: ['npx', '-y', 'devgen-lite'],
+    enabled: true,
+    environment: { ADB_PATH: '/opt/sdk/platform-tools/adb' },
+  });
+
+  // Healthy doctor run + printed config snippet
+  const okRes = await runDoctor(
+    { printConfig: 'standard' },
+    {
+      nodeVersion: '24.10.0',
+      platform: 'linux',
+      probeAdbVersion: async () => 'Android Debug Bridge version 1.0.41',
+      bridge: {
+        getAdbPath: () => 'adb',
+        listDevices: async () => [{ serial: 'TEST_SERIAL_1', state: 'device' }],
+        getSdkVersion: async () => 34,
+        supportsShellV2: async () => true,
+      },
+    }
+  );
+  assert.equal(okRes.ok, true);
+  assert.match(okRes.output, /\[OK\] Node\.js v24\.10\.0/);
+  assert.match(okRes.output, /clean-room ready/);
+  assert.match(okRes.output, /redact raw device serials/);
+  assert.match(okRes.output, /"mcpServers"/);
+
+  // Unauthorized device fails with clear next step
+  const unauthRes = await runDoctor(
+    {},
+    {
+      nodeVersion: '22.13.0',
+      platform: 'linux',
+      probeAdbVersion: async () => 'Android Debug Bridge version 1.0.41',
+      bridge: {
+        getAdbPath: () => 'adb',
+        listDevices: async () => [{ serial: 'TEST_SERIAL_2', state: 'unauthorized' }],
+        getSdkVersion: async () => undefined,
+        supportsShellV2: async () => false,
+      },
+    }
+  );
+  assert.equal(unauthRes.ok, false);
+  assert.match(unauthRes.output, /unauthorized/);
+  assert.match(unauthRes.output, /accept the USB debugging authorization prompt/);
+
+  // Missing ADB fails clearly but still prints requested config snippet
+  const noAdbRes = await runDoctor(
+    { printConfig: 'vscode' },
+    {
+      nodeVersion: '24.0.0',
+      platform: 'win32',
+      probeAdbVersion: async () => { throw new Error('ENOENT'); },
+      bridge: {
+        getAdbPath: () => 'adb',
+        listDevices: async () => [],
+        getSdkVersion: async () => undefined,
+        supportsShellV2: async () => false,
+      },
+    }
+  );
+  assert.equal(noAdbRes.ok, false);
+  assert.match(noAdbRes.output, /ADB executable not reachable/);
+  assert.match(noAdbRes.output, /"servers"/);
+});
+
+test('compiled CLI handles --help, --version, unknown flag, and keeps bare stdio stdout clean', { timeout: 20000 }, async () => {
+  const execFileAsync = promisify(execFile);
+  const entry = path.resolve(fileURLToPath(new URL('../../dist/mcp/index.js', import.meta.url)));
+  assert.ok(fs.existsSync(entry), 'dist/mcp/index.js must exist');
+
+  const helpOut = await execFileAsync(process.execPath, [entry, '--help'], { timeout: 5000 });
+  assert.match(helpOut.stdout, /Usage: devgen-lite/);
+  assert.equal(helpOut.stderr, '');
+
+  const versionOut = await execFileAsync(process.execPath, [entry, '--version'], { timeout: 5000 });
+  assert.equal(versionOut.stdout.trim(), MCP_SERVER_VERSION);
+  assert.equal(versionOut.stderr, '');
+
+  await assert.rejects(
+    () => execFileAsync(process.execPath, [entry, '--definitely-invalid'], { timeout: 5000 }),
+    (err: unknown) => {
+      const e = err as { code?: number; stdout?: string; stderr?: string };
+      return e.code === 1 && (e.stdout ?? '') === '' && /Unknown command or flag/.test(e.stderr ?? '');
+    }
+  );
+
+  // Bare-run stdio must emit zero stray stdout bytes before receiving a JSON-RPC request
+  const child = spawn(process.execPath, [entry], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let stdoutBuf = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => { stdoutBuf += chunk; });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(stdoutBuf, '', `Bare MCP server emitted unexpected stdout bytes before request: ${JSON.stringify(stdoutBuf)}`);
+  const exitPromise = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+  child.stdin.end();
+  assert.equal(await exitPromise, 0);
 });
 
 test('serializeForDevice enforces FIFO concurrency per serial and runs distinct serials in parallel', async () => {

@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DevGenLiteMcpServer } from './server.js';
+import { DevGenLiteMcpServer, MCP_SERVER_VERSION } from './server.js';
+import { formatHelp, parseCliArgs, runDoctor } from './cli.js';
 
 export async function runServer(): Promise<void> {
   const mcp = new DevGenLiteMcpServer();
@@ -25,8 +26,28 @@ const isDirectExecution =
     resolveCanonicalPath(fileURLToPath(import.meta.url)).toLowerCase();
 
 if (isDirectExecution) {
-  runServer().catch((err) => {
-    console.error('Fatal MCP Server error:', err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+  const cmd = parseCliArgs(process.argv.slice(2));
+  if (cmd.kind === 'help') {
+    process.stdout.write(formatHelp());
+  } else if (cmd.kind === 'version') {
+    process.stdout.write(`${MCP_SERVER_VERSION}\n`);
+  } else if (cmd.kind === 'doctor') {
+    runDoctor({ printConfig: cmd.printConfig })
+      .then((result) => {
+        process.stdout.write(result.output);
+        process.exitCode = result.ok ? 0 : 1;
+      })
+      .catch((err) => {
+        console.error('Doctor error:', err instanceof Error ? err.message : String(err));
+        process.exitCode = 1;
+      });
+  } else if (cmd.kind === 'error') {
+    process.stderr.write(`Error: ${cmd.message}\n\n${formatHelp()}`);
+    process.exitCode = 1;
+  } else {
+    runServer().catch((err) => {
+      console.error('Fatal MCP Server error:', err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
+  }
 }
