@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = 'a6d898bd4dcd891a79575a508d22f6debdf5aba081763adc3f2d2eacd2e60557';
+const SLICE_DEX_SHA256 = '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 12_000_000;
 const MAX_RECORDING_LONG_EDGE = 1920;
@@ -23,10 +23,10 @@ const FALLBACK_SLICE_BIT_RATE = 10_000_000;
 const FALLBACK_RECORDING_LONG_EDGE = 1920;
 const MIN_RECORDING_DIM = 160;
 
-const DEFAULT_HIGH_FPS_DURATION_MS = 1000;
+const DEFAULT_HIGH_FPS_DURATION_MS = 1200;
 const MIN_HIGH_FPS_DURATION_MS = 1000;
 const MAX_HIGH_FPS_DURATION_MS = 5000;
-const DEFAULT_HIGH_FPS_FRAME_COUNT = 6;
+const DEFAULT_HIGH_FPS_FRAME_COUNT = 12;
 const MIN_HIGH_FPS_FRAME_COUNT = 2;
 const MAX_HIGH_FPS_FRAME_COUNT = 30;
 const DEFAULT_TILE_MAX_DIM = 720;
@@ -180,6 +180,7 @@ interface RawSliceSheet {
 interface RawSliceOutput {
   status: string;
   videoDurationMs: number;
+  fps?: number | null;
   frameCount: number;
   sheetCount?: number;
   gridCols: number;
@@ -191,12 +192,9 @@ interface RawSliceOutput {
   effectiveIntervalMs?: number;
   activeWindowStartMs?: number;
   activeWindowEndMs?: number;
-  autoTrimApplied?: boolean;
-  autoCropApplied?: boolean;
   effectiveCrop?: MotionReelCrop;
   syncFallbackCount: number;
   duplicateFrameCount: number;
-  droppedDuplicateCount?: number;
   sheets?: RawSliceSheet[];
   frames: ContactSheetFrameMetadata[];
   code?: string;
@@ -249,10 +247,11 @@ function parseSliceOutput(rawStdout: string): RawSliceOutput {
     throw new Error('DevGenSlice output has invalid non-negative integer field "duplicateFrameCount".');
   }
   if (
-    obj.droppedDuplicateCount !== undefined &&
-    (!Number.isInteger(obj.droppedDuplicateCount) || (obj.droppedDuplicateCount as number) < 0)
+    obj.fps !== undefined &&
+    obj.fps !== null &&
+    (typeof obj.fps !== 'number' || !Number.isFinite(obj.fps) || obj.fps <= 0)
   ) {
-    throw new Error('DevGenSlice output has invalid non-negative integer field "droppedDuplicateCount".');
+    throw new Error('DevGenSlice output has invalid numeric/null field "fps".');
   }
   if (!Array.isArray(obj.frames)) {
     throw new Error('DevGenSlice output is missing valid "frames" array.');
@@ -347,8 +346,6 @@ export interface SliceCaptureOptions {
   frameCount?: number;
   tileMaxDim?: number;
   intervalMs?: number;
-  autoTrim?: boolean;
-  autoCrop?: boolean;
   crop?: MotionReelCrop;
   clipId?: string;
   startMs?: number;
@@ -424,8 +421,6 @@ export class SliceHelper {
       options.intervalMs !== undefined && Number.isFinite(options.intervalMs)
         ? Math.max(MIN_INTERVAL_MS, Math.min(Math.round(options.intervalMs), MAX_INTERVAL_MS))
         : undefined;
-    const autoTrim = options.autoTrim ?? true;
-    const autoCrop = options.autoCrop ?? (options.crop === undefined);
 
     const mp4Path = `/data/local/tmp/devgen_clip_${clipId}.mp4`;
     if (reusedClip) {
@@ -576,19 +571,9 @@ export class SliceHelper {
       const cropArg = scaledCrop
         ? `${scaledCrop.x},${scaledCrop.y},${scaledCrop.width},${scaledCrop.height}`
         : 'none';
-      const extraArgs: string[] = [
-        `autoTrim=${autoTrim ? 'true' : 'false'}`,
-      ];
+      const extraArgs: string[] = [];
       if (intervalMs !== undefined) {
         extraArgs.push(`intervalMs=${intervalMs}`);
-      }
-      if (autoCrop && !scaledCrop) {
-        extraArgs.push('autoCrop=true');
-      }
-      if (!scaledCrop && options.triggerAction?.type === 'tap') {
-        const fx = Math.max(0, Math.min(recordingSize.width - 1, Math.round(options.triggerAction.x * (recordingSize.width / physicalSize.width))));
-        const fy = Math.max(0, Math.min(recordingSize.height - 1, Math.round(options.triggerAction.y * (recordingSize.height / physicalSize.height))));
-        extraArgs.push(`focusPoint=${fx},${fy}`);
       }
       if (startMs !== undefined) {
         extraArgs.push(`startMs=${startMs}`);
@@ -596,7 +581,8 @@ export class SliceHelper {
       if (endMs !== undefined) {
         extraArgs.push(`endMs=${endMs}`);
       }
-      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim} ${cropArg} ${extraArgs.join(' ')}`;
+      const trailing = extraArgs.length > 0 ? ` ${extraArgs.join(' ')}` : '';
+      const sliceCmd = `CLASSPATH=${SLICE_REMOTE_DEX_PATH} app_process /system/bin devgen.DevGenSlice ${mp4Path} ${pngPath} ${frameCount} ${tileMaxDim} ${cropArg}${trailing}`;
       let sliceStdout: string;
       try {
         sliceStdout = await bridge.executeShell(serial, sliceCmd, 45_000, false, signal);
@@ -674,15 +660,15 @@ export class SliceHelper {
         mode: 'high_fps',
         clipId,
         ...(reusedClip ? { reusedClip: true } : {}),
+        physicalSize,
         recordingSize,
         videoDurationMs: meta.videoDurationMs,
+        fps: meta.fps ?? null,
         frameCount: meta.frameCount,
         emittedImageCount: sheets.length,
         ...(meta.effectiveIntervalMs !== undefined ? { effectiveIntervalMs: meta.effectiveIntervalMs } : {}),
         ...(meta.activeWindowStartMs !== undefined ? { activeWindowStartMs: meta.activeWindowStartMs } : {}),
         ...(meta.activeWindowEndMs !== undefined ? { activeWindowEndMs: meta.activeWindowEndMs } : {}),
-        ...(meta.autoTrimApplied !== undefined ? { autoTrimApplied: meta.autoTrimApplied } : {}),
-        ...(meta.autoCropApplied !== undefined ? { autoCropApplied: meta.autoCropApplied } : {}),
         ...(meta.effectiveCrop ? { effectiveCrop: meta.effectiveCrop } : {}),
         gridCols: firstSheet.gridCols,
         gridRows: firstSheet.gridRows,
@@ -692,7 +678,6 @@ export class SliceHelper {
         tileHeight: meta.tileHeight,
         syncFallbackCount: meta.syncFallbackCount,
         duplicateFrameCount: meta.duplicateFrameCount,
-        ...(meta.droppedDuplicateCount !== undefined ? { droppedDuplicateCount: meta.droppedDuplicateCount } : {}),
         byteLength: totalByteLength,
         totalDurationMs: Date.now() - start,
         base64: firstSheet.base64,

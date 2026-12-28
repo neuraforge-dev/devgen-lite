@@ -228,8 +228,6 @@ export class MotionTracker {
       frameCount: options.frameCount,
       tileMaxDim: options.tileMaxDim,
       ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
-      ...(options.autoTrim !== undefined ? { autoTrim: options.autoTrim } : {}),
-      ...(options.autoCrop !== undefined ? { autoCrop: options.autoCrop } : {}),
       crop: options.crop,
       ...(options.clipId !== undefined ? { clipId: options.clipId } : {}),
       ...(options.startMs !== undefined ? { startMs: options.startMs } : {}),

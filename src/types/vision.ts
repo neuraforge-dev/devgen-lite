@@ -184,25 +184,21 @@ export interface MotionReelCrop {
 export interface MotionReelOptions {
   /** Target device serial */
   serial?: string;
-  /** Recording duration in ms (default 1000, clamped 1000..5000; converted to --time-limit seconds). */
+  /** Recording duration in ms (default 1200, clamped 1000..5000; converted to --time-limit seconds). */
   durationMs?: number;
-  /** Number of tiles to extract (default: 6, clamped 2..24; >9 allows multi-sheet) */
+  /** Number of uniform tiles to extract (default: 12, clamped 2..30; spills across sheets when needed). */
   frameCount?: number;
   /** Maximum tile width or height in px (default: 720, clamped to 120..1080) */
   tileMaxDim?: number;
-  /** Optional sampling interval in ms (clamped 16..500); capped to 1 sheet (<=9 tiles) unless frameCount > 9 */
+  /** Optional sampling interval in ms (clamped 16..500); derives uniform frame count (up to 30, zero silent dropping). */
   intervalMs?: number;
-  /** Optional auto-trim of static lead-in/lead-out and settled tail frames (default: true) */
-  autoTrim?: boolean;
-  /** Optional auto-crop to the moving region when no explicit crop is provided (default: false) */
-  autoCrop?: boolean;
-  /** Optional crop region in physical screen pixels (scaled to recording dimensions and scopes probing) */
+  /** Optional crop region in physical screen pixels (scaled to recording dimensions). */
   crop?: MotionReelCrop;
   /** Optional cached clip ID from a prior capture to re-slice without re-recording */
   clipId?: string;
-  /** Optional explicit window start in ms */
+  /** Optional explicit window start in ms (video-absolute) */
   startMs?: number;
-  /** Optional explicit window end in ms */
+  /** Optional explicit window end in ms (video-absolute) */
   endMs?: number;
   /** Optional synchronized input trigger fired while screenrecord is active */
   triggerAction?: MotionTriggerAction;
@@ -258,24 +254,24 @@ export interface HighFpsMotionReelResult {
   clipId?: string;
   /** True when sliced directly from an existing cached clipId without re-recording */
   reusedClip?: boolean;
+  /** Orientation-aware physical display resolution in px (coordinate space for caller crop). */
+  physicalSize?: { width: number; height: number };
   /** Scaled recording resolution passed to screenrecord */
   recordingSize: { width: number; height: number };
   /** Video duration reported by MediaMetadataRetriever in ms */
   videoDurationMs: number;
+  /** Capture frame rate reported by METADATA_KEY_CAPTURE_FRAMERATE, or null when unavailable. */
+  fps?: number | null;
   /** Number of tiles extracted across all contact sheets */
   frameCount: number;
   /** Number of contact-sheet PNG images emitted */
   emittedImageCount: number;
   /** Average gap in ms between extracted frames */
   effectiveIntervalMs?: number;
-  /** Active motion window start/end in ms after optional auto-trim */
+  /** Sampled window start/end in ms (video-absolute). */
   activeWindowStartMs?: number;
   activeWindowEndMs?: number;
-  /** Whether auto-trim shortened the sampled window */
-  autoTrimApplied?: boolean;
-  /** Whether auto-crop selected a moving-region bounding box */
-  autoCropApplied?: boolean;
-  /** Effective crop rectangle in recorded video pixel coordinates, when applied */
+  /** Effective crop rectangle in recorded video pixel coordinates, when crop was supplied */
   effectiveCrop?: MotionReelCrop;
   /** First contact sheet grid column count (backward-compatible) */
   gridCols: number;
@@ -293,15 +289,13 @@ export interface HighFpsMotionReelResult {
   syncFallbackCount: number;
   /** Count of tiles pixel-identical to their previous tile */
   duplicateFrameCount: number;
-  /** Count of pre-render candidate frames dropped by settled-duplicate filtering */
-  droppedDuplicateCount?: number;
   /** Total PNG payload size in bytes across all emitted sheets */
   byteLength: number;
   /** Total host wall-clock duration of the high_fps capture pipeline in ms */
   totalDurationMs: number;
   /** Base64-encoded first contact sheet PNG (backward-compatible) */
   base64: string;
-  /** All emitted contact sheets (1..3 sharp PNGs, max 9 tiles each) */
+  /** All emitted contact sheets (multi-sheet spill when single-sheet crispness/pixel ceiling is exceeded) */
   sheets?: ContactSheetMetadata[];
   /** Per-tile grid metadata returned by DevGenSlice */
   frames: ContactSheetFrameMetadata[];
