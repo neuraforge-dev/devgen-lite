@@ -28,7 +28,6 @@ import { TelemetryService } from '../device/telemetry-service.js';
 import { LaunchSpeedometer } from '../benchmark/launch-speedometer.js';
 import { MotionTracker } from '../vision/motion-tracker.js';
 import { SubconsciousAnomalyRadar } from '../device/crash-radar.js';
-import { MotionPhysicsEngine } from '../vision/motion-physics-engine.js';
 import { FrictionLogger } from './friction-logger.js';
 import type { ScreenContext, HierarchySnapshot, HierarchyDumpSource } from '../types/device.js';
 import type { CachedScreenVisual } from '../types/vision.js';
@@ -47,7 +46,6 @@ export const MCP_SERVER_VERSION = readPackageVersion();
 const INTRINSICALLY_LONG_RUNNING_TOOLS = new Set([
   'devgen_lite_wait_for_change',
   'devgen_lite_capture_motion_reel',
-  'devgen_lite_extract_motion_physics',
 ]);
 
 /** Registered tool names, pinned to the literal tools/list catalogue by the architecture gate. */
@@ -58,7 +56,6 @@ const REGISTERED_TOOL_NAMES = [
   'devgen_lite_inspect_screen',
   'devgen_lite_wait_for_change',
   'devgen_lite_capture_motion_reel',
-  'devgen_lite_extract_motion_physics',
   'devgen_lite_get_app_telemetry',
 ] as const;
 
@@ -96,9 +93,6 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
   ]),
   devgen_lite_capture_motion_reel: new Set([
     'durationMs', 'frameCount', 'intervalMs', 'maxPerSheet', 'timestampsMs', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
-  ]),
-  devgen_lite_extract_motion_physics: new Set([
-    'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
   ]),
   devgen_lite_get_app_telemetry: new Set([
     'targetPackage', 'packageName', 'package', 'measureLaunchSpeed', 'iterations', 'serial',
@@ -151,7 +145,6 @@ ADB REPLACEMENT ROUTING (use devgen_lite_* instead of ad-hoc adb shell commands)
 - input text/keyevent -> devgen_lite_input_keyboard (settle: true default; tap unlabeled fields first + autoFocus: false)
 - screenrecord / animations -> devgen_lite_capture_motion_reel (2-step: Step 1 uncropped full-frame + telemetry -> Step 2 clipId + crop + timestampsMs[])
 - dumpsys meminfo/cpu/gfxinfo -> devgen_lite_get_app_telemetry (measureLaunchSpeed force-stops app)
-- numeric pixel-diff % -> devgen_lite_extract_motion_physics
 
 INVARIANTS:
 - Read-only target app source; observations do not verify UX outcomes or clone parity.
@@ -167,7 +160,6 @@ export class DevGenLiteMcpServer implements ServerContext {
   public telemetryService: TelemetryService;
   public launchSpeedometer: LaunchSpeedometer;
   public motionTracker: MotionTracker;
-  public motionPhysicsEngine: MotionPhysicsEngine;
   public lastScreenVisualHash: Map<string, CachedScreenVisual> = new Map();
   public settledFreshnessMap: Map<string, { context: ScreenContext; timestamp: number }> = new Map();
   private deviceQueues: Map<string, Promise<unknown>> = new Map();
@@ -180,7 +172,6 @@ export class DevGenLiteMcpServer implements ServerContext {
     this.telemetryService = new TelemetryService(this.bridge);
     this.launchSpeedometer = new LaunchSpeedometer(this.bridge);
     this.motionTracker = new MotionTracker(this.bridge, this.captureService, this.touchEngine);
-    this.motionPhysicsEngine = new MotionPhysicsEngine(this.bridge, this.captureService, this.touchEngine);
     this.bridge.setDevicePruneListener((activeSerials) => this.pruneDeviceCaches(activeSerials));
 
     this.server = new Server(
@@ -410,7 +401,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 intervalMs: {
                   type: 'number',
-                  description: 'Uniform gap in ms (16-500); derives up to 30 frames across startMs..endMs with zero silent dropping. VFR caveat: on VFR screenrecord clips, uniform targets can snap to the same encoded PTS and produce duplicate tiles (e.g., 0ms, 0ms, 0ms); prefer timestampsMs[] picked from Step 1 telemetry tMs values.',
+                  description: 'Uniform gap in ms (16-500, up to 30 frames; may snap to duplicate PTS on VFR clips).',
                 },
                 maxPerSheet: {
                   type: 'number',
@@ -419,7 +410,7 @@ export class DevGenLiteMcpServer implements ServerContext {
                 timestampsMs: {
                   type: 'array',
                   items: { type: 'number' },
-                  description: 'Primary Step 2 precision path: explicit 1-30 target timestamps in ms (sorted/deduped; pick actual encoded tMs values from Step 1 telemetry — dense on active deltas, sparse/omitted on static holds — to avoid VFR duplicate snaps; mutually exclusive with startMs, endMs, intervalMs, frameCount).',
+                  description: 'Primary Step 2 targets: 1-30 ms values from Step 1 tMs (sorted/deduped; exclusive with startMs/endMs/intervalMs/frameCount).',
                 },
                 tileMaxDim: {
                   type: 'number',
@@ -443,11 +434,11 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 startMs: {
                   type: 'number',
-                  description: 'Video-absolute window start in ms (prefer timestampsMs[] on Step 2 to avoid VFR duplicate snaps).',
+                  description: 'Video-absolute window start in ms.',
                 },
                 endMs: {
                   type: 'number',
-                  description: 'Video-absolute window end in ms (prefer timestampsMs[] on Step 2 to avoid VFR duplicate snaps).',
+                  description: 'Video-absolute window end in ms.',
                 },
                 triggerAction: {
                   type: 'object',
@@ -491,31 +482,6 @@ export class DevGenLiteMcpServer implements ServerContext {
                   type: 'number',
                   description: 'Delay before triggerAction in ms (default 300, 100-1000).',
                 },
-                serial: { type: 'string', description: 'Device serial (FIFO per serial).' },
-              },
-            },
-          },
-          {
-            name: 'devgen_lite_extract_motion_physics',
-            description: 'Measure numeric pixel-change % timeline after an interaction without image tokens (host clock only; no easing/spring recovery). Use devgen_lite_capture_motion_reel for visual frames. Sampling starts after gesture completion; final frame is not verified settled. Reports isBlank factually.',
-            annotations: {
-              readOnlyHint: false,
-              destructiveHint: false,
-              idempotentHint: false,
-              openWorldHint: false,
-            },
-            inputSchema: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                targetText: { type: 'string', description: 'Target element text.' },
-                targetDesc: { type: 'string', description: 'Target content-desc.' },
-                targetResourceId: { type: 'string', description: 'Target resource-id.' },
-                x: { type: 'number', description: 'Target X (0-1 or px).' },
-                y: { type: 'number', description: 'Target Y (0-1 or px).' },
-                action: { type: 'string', enum: ['tap', 'swipe', 'none'], description: 'Pre-sample action (default: "tap"; "none" skips interaction).' },
-                swipeDirection: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Swipe direction when action is "swipe".' },
-                sampleWindowMs: { type: 'number', description: 'Window in ms, clamped 250-1500 (default: 600).' },
                 serial: { type: 'string', description: 'Device serial (FIFO per serial).' },
               },
             },

@@ -4,7 +4,6 @@ import type { TouchEngine } from '../../touch/touch-engine.js';
 import type { TelemetryService } from '../../device/telemetry-service.js';
 import type { LaunchSpeedometer } from '../../benchmark/launch-speedometer.js';
 import type { MotionTracker } from '../../vision/motion-tracker.js';
-import type { MotionPhysicsEngine } from '../../vision/motion-physics-engine.js';
 import type { ScreenContext, HierarchySnapshot, HierarchyDumpSource, SettleEvidence } from '../../types/device.js';
 import type { CachedScreenVisual } from '../../types/vision.js';
 import type { AnomalyAlert } from '../../types/observation.js';
@@ -60,7 +59,6 @@ export interface ServerContext {
   telemetryService: TelemetryService;
   launchSpeedometer: LaunchSpeedometer;
   motionTracker: MotionTracker;
-  motionPhysicsEngine: MotionPhysicsEngine;
   lastScreenVisualHash: Map<string, CachedScreenVisual>;
   settledFreshnessMap: Map<string, { context: ScreenContext; timestamp: number }>;
   resolveTargetPackage(explicitPackage: unknown): string | undefined;

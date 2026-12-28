@@ -14,7 +14,6 @@ Use `tools/list` for parameter signatures; never probe local config files for sc
 - `devgen_lite_wait_for_change`: skip after settled gestures; use after `settle: false`, `key`, or async changes.
 - `devgen_lite_capture_screen`: visual checks, WebViews, or crops (treat `isBlank: true` factually).
 - `devgen_lite_capture_motion_reel`: deterministic 2-step 60fps MP4 PNG contact sheet (zero heuristics/dropping, `actualPtsMs` badges, multi-sheet spill): Step 1 full-frame (**always omit `crop`**; `durationMs: 1200`, `frameCount: 12`) returns `clipId`, `decodeEngine`, `fps`, `physicalSize`, `recordingSize`, `telemetryUnionBounds`, and verbatim raw YUV `16×16` `telemetry` rows in text + `structuredContent`; Step 2 re-slices `clipId` (`telemetry=false` automatically) with unclipped physical `crop` derived from `telemetryUnionBounds` and primary precision **`timestampsMs[]` picked directly from Step 1 encoded `tMs` values** (dense on active deltas, sparse/omitted on static holds). Prefer `timestampsMs[]` over `intervalMs` (VFR `screenrecord` clips can snap uniform targets to the same PTS, creating duplicate tiles). `<=640px` native `2880px @ 20 Mbps` capture is an optional new re-record only after Step 1 `telemetryUnionBounds` confirms fit.
-- `devgen_lite_extract_motion_physics`: numeric pixel-change % timeline without image tokens.
 - `devgen_lite_get_app_telemetry`: RAM/CPU/jank and optional cold/warm launch timing.
 
 ## Live Evidence & Discovery
