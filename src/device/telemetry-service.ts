@@ -1,4 +1,4 @@
-import { AdbBridge, assertSafePackageName, createAbortError, isAbortError } from './adb-bridge.js';
+import { AdbBridge, assertSafePackageName, createAbortError, isAbortError, runCheckedShell } from './adb-bridge.js';
 import { parseGfxInfo, parseGfxSummaryCounters } from './gfxinfo-parser.js';
 import type { AppTelemetry, GfxFrameStats } from '../types/telemetry.js';
 
@@ -89,7 +89,18 @@ export class TelemetryService {
           throw createAbortError('Telemetry reset aborted');
         }
         try {
-          await this.bridge.executeShell(serial, `dumpsys gfxinfo ${packageName} reset`, undefined, false, signal);
+          const resetOut = await runCheckedShell(
+            this.bridge,
+            serial,
+            `dumpsys gfxinfo ${packageName} reset`,
+            'gfxinfo reset',
+            undefined,
+            false,
+            signal
+          );
+          if (/\b(?:No process found|Can't find service:)/i.test(resetOut)) {
+            throw new Error(`gfxinfo reset failed: ${describeError(resetOut)}`);
+          }
           if (gfxStats) {
             gfxStats = { ...gfxStats, resetPerformed: true };
           }
@@ -274,12 +285,14 @@ export class TelemetryService {
     });
     let lastError = primary.lastError;
 
-    // Fallback to plain summary dump only when framestats returned non-empty process output without summary lines.
+    // Fallback to plain summary dump when framestats returned non-empty usable output without summary
+    // lines (including `Unknown command: framestats` on older Android), but skip fatal errors.
+    const isFatalGfxError = /\b(?:No process found|Permission denied)\b|\bCan't find service:/i.test(primary.gfxOut);
     if (
       includeFramestats &&
       !parsed.hasSummaryLines &&
       primary.gfxOut.trim().length > 0 &&
-      !/\bNo process found\b/i.test(primary.gfxOut)
+      !isFatalGfxError
     ) {
       const summaryDump = await this.fetchGfxDump(serial, packageName, pid, '', signal);
       if (summaryDump.lastError) lastError = summaryDump.lastError;
@@ -300,12 +313,16 @@ export class TelemetryService {
           merged.status = 'OK';
         }
         parsed = { stats: merged, hasSummaryLines: true };
+      } else if (summaryParsed.failureReason && !parsed.failureReason) {
+        parsed = { ...parsed, failureReason: summaryParsed.failureReason };
       }
     }
 
     const { stats } = parsed;
     if (stats.status === 'UNAVAILABLE') {
-      if (lastError) {
+      if (parsed.failureReason) {
+        warnings.push(`gfxinfo failed (${parsed.failureReason})`);
+      } else if (lastError) {
         warnings.push(`gfxinfo failed (${describeError(lastError)})`);
       } else {
         warnings.push('gfxinfo reported no frame counters for this package');

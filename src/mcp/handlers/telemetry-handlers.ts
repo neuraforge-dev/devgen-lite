@@ -110,12 +110,54 @@ export async function handleTelemetryTool(
             const resetGfxStats = args.resetGfxStats === true;
 
             const serial = await ctx.bridge.resolveActiveSerial(args.serial as string | undefined);
-            const rawPkg = args.targetPackage ?? args.packageName ?? args.package;
-            const explicitPackage = typeof rawPkg === 'string' ? rawPkg.trim() : undefined;
-            if (explicitPackage) {
-              assertSafePackageName(explicitPackage);
+            const aliasEntries: Array<[string, unknown]> = [
+              ['targetPackage', args.targetPackage],
+              ['packageName', args.packageName],
+              ['package', args.package],
+            ];
+            let explicitPackage: string | undefined;
+            for (const [aliasName, aliasVal] of aliasEntries) {
+              if (aliasVal === undefined) continue;
+              if (typeof aliasVal !== 'string') {
+                return {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `⚠️ Invalid argument "${aliasName}": must be a non-empty string.`,
+                    },
+                  ],
+                  isError: true,
+                };
+              }
+              const trimmed = aliasVal.trim();
+              if (trimmed.length === 0) {
+                return {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `⚠️ Invalid argument "${aliasName}": must be a non-empty string.`,
+                    },
+                  ],
+                  isError: true,
+                };
+              }
+              assertSafePackageName(trimmed);
+              if (explicitPackage !== undefined && explicitPackage !== trimmed) {
+                return {
+                  content: [
+                    {
+                      type: 'text',
+                      text: `⚠️ Conflicting package arguments: "${explicitPackage}" and "${trimmed}" (${aliasName}) do not match.`,
+                    },
+                  ],
+                  isError: true,
+                };
+              }
+              explicitPackage = trimmed;
             }
-            const targetPackage = ctx.resolveTargetPackage(explicitPackage);
+            const targetPackage = explicitPackage !== undefined
+              ? ctx.resolveTargetPackage(explicitPackage)
+              : undefined;
             const telemetry = includeGfxStats || resetGfxStats
               ? await ctx.telemetryService.collectTelemetry(targetPackage, serial, signal, {
                   includeGfxStats,
@@ -139,7 +181,7 @@ export async function handleTelemetryTool(
               try {
                 launchResult = await ctx.launchSpeedometer.benchmark({
                   serial,
-                  packageName: targetPackage,
+                  packageName: telemetry.packageName,
                   iterations,
                   ...(signal ? { signal } : {}),
                 });
