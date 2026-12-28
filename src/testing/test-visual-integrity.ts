@@ -1191,7 +1191,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1296,7 +1296,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1367,7 +1367,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, fps/physicalSize me
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1489,7 +1489,7 @@ test('SliceHelper deletes failed/truncated MP4 after DevGenSlice error, adds FLA
     resolveActiveSerial: async () => 'slice-hardening-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1604,7 +1604,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1686,7 +1686,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1733,7 +1733,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1797,7 +1797,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
@@ -1935,7 +1935,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd.includes('echo EXISTS || echo MISSING')) {
         return clipExists ? 'EXISTS' : 'MISSING';
@@ -2215,7 +2215,7 @@ test('SliceHelper defaults to deterministic 1200ms/12-frame full-screen capture,
     resolveActiveSerial: async () => 'dynamic-grid-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -2314,7 +2314,7 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
       }
       if (cmd.includes('echo EXISTS || echo MISSING')) return 'EXISTS';
       if (cmd.includes('dumpsys window displays')) {
@@ -2386,6 +2386,11 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
   const text1 = step1.content.map((item) => item.text ?? '').join('\n');
   assert.match(text1, /engine=mediacodec/);
   assert.match(text1, /raw YUV 16x16, 2 frame\(s\), coordSpace=physical/);
+  assert.match(text1, /physicalSize=2880x1800/);
+  assert.match(text1, /recordingSize=1920x1200/);
+  assert.match(text1, /unionBounds=300x300@\(1200,1350\)/);
+  assert.match(text1, /schema=\["tMs","pkDelta","blk1","blk2","blk4","blk10","x","y","w","h"\]/);
+  assert.match(text1, /telemetry=\[\[0,0,0,0,0,0,0,0,0,0\],\[166,-5,4,2,1,0,1200,1350,300,300\]\]/);
   assert.match(text1, /\(pts=1198ms\)/);
 
   // Step 2: adaptive timestampsMs[] + maxPerSheet on reused clipId omits telemetry
@@ -2423,6 +2428,7 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
   assert.equal(sc2.telemetryUnionBounds, undefined);
   assert.equal(sc2.reusedClip, true);
   const text2 = step2.content.map((item) => item.text ?? '').join('\n');
+  assert.doesNotMatch(text2, /\btelemetry=\[/);
   assert.match(text2, /\[exactDupOf=#0\]/);
 
   // Reject malformed telemetry tuple length and invalid decodeEngine
@@ -2448,6 +2454,16 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
     ],
   };
   await assert.rejects(() => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {}), /10-element finite numeric tuple/);
+});
+
+test('capture_motion_reel schema guidance prioritizes uncropped Step 1, timestampsMs[] Step 2, and VFR intervalMs caveat', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const serverSrc = fs.readFileSync(path.resolve('src/mcp/server.ts'), 'utf8');
+  assert.match(serverSrc, /Omit on Step 1 unless the full animation footprint is already known/);
+  assert.match(serverSrc, /Optional re-record mode:.*<=640px/);
+  assert.match(serverSrc, /timestampsMs:\s*\{[\s\S]{0,200}Primary Step 2 precision path:/);
+  assert.match(serverSrc, /VFR caveat:.*same encoded PTS.*duplicate tiles/);
 });
 
 

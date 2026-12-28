@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and deter
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 37868);
-  assert.equal(slice.cleanRoom.sha256, 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2');
+  assert.equal(slice.cleanRoom.byteSize, 42072);
+  assert.equal(slice.cleanRoom.sha256, '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1478,6 +1478,18 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and deter
   assert.match(javaCodeOnly, /getOutputImage/);
   assert.match(javaCodeOnly, /getCropRect/);
   assert.match(javaCodeOnly, /SEEK_TO_PREVIOUS_SYNC/);
+  assert.match(javaCodeOnly, /uniqueTargetPtsUs/);
+  assert.match(javaCodeOnly, /codec\.flush\(\)/);
+  assert.match(javaCodeOnly, /Arrays\.binarySearch\(uniqueTargetPtsUs/);
+  assert.match(javaCodeOnly, /class\s+YuvRowScratch/);
+  assert.match(javaCodeOnly, /readPlaneRow\(/);
+  assert.match(javaCodeOnly, /buf\.get\(dst,\s*0,\s*avail\)/);
+  assert.doesNotMatch(javaCodeOnly, /\b[yuv]Buf\.get\(/);
+  // Ensure Phase 1 never converts tiles or hashes frames before Phase 2 seek+flush
+  const flushIdx = javaCodeOnly.indexOf('codec.flush();');
+  const convertCallIdx = javaCodeOnly.indexOf('convertCropToTile(', javaCodeOnly.indexOf('decodeWithMediaCodec('));
+  const hashCallIdx = javaCodeOnly.indexOf('computeCropYuvHash(', javaCodeOnly.indexOf('decodeWithMediaCodec('));
+  assert.ok(flushIdx > 0 && convertCallIdx > flushIdx && hashCallIdx > flushIdx, 'convertCropToTile/computeCropYuvHash must run only in Phase 2 after codec.flush()');
   assert.match(javaCodeOnly, /decodeWithMediaCodec/);
   assert.match(javaCodeOnly, /decodeWithRetriever/);
   assert.match(javaCodeOnly, /retriever_fallback/);
