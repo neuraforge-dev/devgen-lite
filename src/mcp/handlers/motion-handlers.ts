@@ -233,8 +233,9 @@ export async function handleMotionTool(
         : undefined;
       const telemetrySummary = telemetryRows
         ? [
-            `Telemetry (raw YUV 16x16, ${telemetryRows.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): physicalSize=${sheet.physicalSize ? `${sheet.physicalSize.width}x${sheet.physicalSize.height}` : 'unknown'} | recordingSize=${sheet.recordingSize.width}x${sheet.recordingSize.height} | unionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
+            `Telemetry (raw YUV 16x16, ${telemetryRows.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): physicalSize=${sheet.physicalSize ? `${sheet.physicalSize.width}x${sheet.physicalSize.height}` : 'unknown'} | recordingSize=${sheet.recordingSize.width}x${sheet.recordingSize.height} | telemetryUnionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
             `telemetry=${JSON.stringify(telemetryRows)}`,
+            `Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`,
           ].join('\n')
         : undefined;
 

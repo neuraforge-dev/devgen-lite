@@ -2388,9 +2388,10 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
   assert.match(text1, /raw YUV 16x16, 2 frame\(s\), coordSpace=physical/);
   assert.match(text1, /physicalSize=2880x1800/);
   assert.match(text1, /recordingSize=1920x1200/);
-  assert.match(text1, /unionBounds=300x300@\(1200,1350\)/);
+  assert.match(text1, /telemetryUnionBounds=300x300@\(1200,1350\)/);
   assert.match(text1, /schema=\["tMs","pkDelta","blk1","blk2","blk4","blk10","x","y","w","h"\]/);
   assert.match(text1, /telemetry=\[\[0,0,0,0,0,0,0,0,0,0\],\[166,-5,4,2,1,0,1200,1350,300,300\]\]/);
+  assert.match(text1, /Next \(Step 2\): re-call with clipId="[0-9a-f]{12}", unclipped physical crop from telemetryUnionBounds, and timestampsMs\[\] picked from active tMs rows/);
   assert.match(text1, /\(pts=1198ms\)/);
 
   // Step 2: adaptive timestampsMs[] + maxPerSheet on reused clipId omits telemetry
@@ -2429,6 +2430,8 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
   assert.equal(sc2.reusedClip, true);
   const text2 = step2.content.map((item) => item.text ?? '').join('\n');
   assert.doesNotMatch(text2, /\btelemetry=\[/);
+  assert.doesNotMatch(text2, /telemetryUnionBounds=/);
+  assert.doesNotMatch(text2, /Next \(Step 2\):/);
   assert.match(text2, /\[exactDupOf=#0\]/);
 
   // Reject malformed telemetry tuple length and invalid decodeEngine
@@ -2460,8 +2463,10 @@ test('capture_motion_reel schema guidance prioritizes uncropped Step 1, timestam
   const fs = await import('node:fs');
   const path = await import('node:path');
   const serverSrc = fs.readFileSync(path.resolve('src/mcp/server.ts'), 'utf8');
-  assert.match(serverSrc, /Omit on Step 1 unless the full animation footprint is already known/);
-  assert.match(serverSrc, /Optional re-record mode:.*<=640px/);
+  assert.match(serverSrc, /2-step: Step 1 uncropped full-frame \+ telemetry -> Step 2 clipId \+ crop \+ timestampsMs\[\]/);
+  assert.match(serverSrc, /always call WITHOUT crop \(durationMs: 1200, frameCount: 12, optional triggerAction\)/);
+  assert.match(serverSrc, /Step 2 only \(pass with clipId, derived from Step 1 telemetryUnionBounds\): do NOT pass on Step 1/);
+  assert.doesNotMatch(serverSrc, /Optional re-record mode:.*<=640px/);
   assert.match(serverSrc, /timestampsMs:\s*\{[\s\S]{0,200}Primary Step 2 precision path:/);
   assert.match(serverSrc, /VFR caveat:.*same encoded PTS.*duplicate tiles/);
 });
