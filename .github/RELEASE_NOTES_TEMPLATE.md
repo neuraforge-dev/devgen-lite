@@ -14,8 +14,10 @@
 - <!-- Bug fixes and security remediations. -->
 
 ### Validation Status
+- Privacy scan (`npm run check:privacy`): <!-- pass/fail -->
 - Device-independent suite (`npm run check`): <!-- pass/fail + commit SHA -->
 - Protocol-only smoke test (`npm run test-mcp -- --protocol-only`): <!-- pass/fail -->
+- Package tarball check (`npm pack --dry-run`): <!-- pass/fail -->
 - Dependency audit (`npm audit --omit=dev`): <!-- result -->
 - Live Android device testing: <!-- tested scope or "Not performed for this release" -->
 
