@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-28
+
+### Changed
+- Unified MCP text-output formatting and added scannability icons across `devgen_lite_input_keyboard`, `devgen_lite_dispatch_gesture`, and `devgen_lite_capture_motion_reel` to match `devgen_lite_inspect_screen`'s clean section/bullet layout (#106, #107). Eliminated bracket-stuffed `Details` blobs and duplicate payload/dimension repetition; unified input observation vocabulary (`EXACT_MATCH`, `NORMALIZED_MATCH`, `MASKED_UNVERIFIABLE`, `UNVERIFIABLE`, `FAST_PATH_DISPATCHED`); added missing `> 🛡️` epistemic boundary lines across `key`, `dismiss_keyboard`, `press_and_hold`, `flick`, `swipe`, and `pinch`; standardized `Next Screen Elements` format (`- "Label" @ (x, y) [id]`); preserved `inspectFeedback`'s neutral-icon-only constraint (zero `✅`/`⚠️`) and machine-copyable motion-reel telemetry tokens (`clipId="..."`, `coordSpace=physical`, `telemetryUnionBounds=`, `schema=`, `telemetry=`). Left `devgen_lite_inspect_screen`, `devgen_lite_capture_screen`, `devgen_lite_wait_for_change`, and `devgen_lite_get_app_telemetry` byte-for-byte unchanged.
+- Bumped `package.json` and `package-lock.json` to `2.0.1` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
+### Docs
+- Aligned `README.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `instructions.md`, `SKILL.md`, `android-helpers/README.md`, and PR/Release templates with `v2.0.0` (removed dead `evidenceBoundary`/`liveEvidence` references and stale architecture test assertion, documented PR #102 AST policy verification and PR #103 `clipId` metadata binding / `AbortSignal` paths) (#105). Syncs the updated `README.md` to the npm package page.
+
+### Validation Notes
+- Verified locally and in CI via `npm run check:privacy`, `npm run check`, stdio protocol handshake (`npm run test-mcp -- --protocol-only`), and `npm pack --dry-run`. Live Android device smoke testing was **not** performed for this patch batch.
+
 ## [2.0.0] - 2026-12-28
 
 ### Breaking Changes & Removed
