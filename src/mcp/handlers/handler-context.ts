@@ -38,7 +38,7 @@ export function formatActionEvidence(success: boolean, postObservation: string):
  */
 export function describeBaselineProvenance(context?: ScreenContext): string {
   if (!context || context.readProvenance !== 'REUSED_SETTLED_READ') return '';
-  return '- Baseline Evidence: REUSED_SETTLED_READ — a settled hierarchy read from this session was reused instead of a fresh device dump, and element resolution used that tree.';
+  return '- 🗂️ Baseline Evidence: REUSED_SETTLED_READ — a settled hierarchy read from this session was reused instead of a fresh device dump, and element resolution used that tree.';
 }
 
 export type ToolResult = {
@@ -100,16 +100,16 @@ export function parseNumeric(val: unknown, paramName: string): number {
 export function describeContactSettle(context: ScreenContext): string {
   if (context.settleLatencyMs === undefined) return '';
   const activeWindow = context.consistent && context.foregroundActivity
-    ? `\n- Active app: \`${context.foregroundPackage}/${context.foregroundActivity}\``
+    ? `\n- 📍 Active app: \`${context.foregroundPackage}/${context.foregroundActivity}\``
     : '';
 
   if (context.settled === false) {
-    return `- Settle: Screen still settling (${context.settleLatencyMs}ms elapsed${describesSettleEvidence(context)})${activeWindow}`;
+    return `- ⚡ Settle: ⏳ Screen still settling (${context.settleLatencyMs}ms elapsed${describesSettleEvidence(context)})${activeWindow}`;
   }
   if (context.transitionOccurred === true) {
-    return `- Settle: Layout Mutated (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
+    return `- ⚡ Settle: ✅ Layout Mutated (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
   }
-  return `- Settle: No Layout Change Detected (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
+  return `- ⚡ Settle: ℹ️ No Layout Change Detected (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
 }
 
 /**

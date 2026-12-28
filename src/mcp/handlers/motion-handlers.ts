@@ -256,8 +256,8 @@ export async function handleMotionTool(
             `- schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
             `- telemetry=${JSON.stringify(telemetryRows)}`,
             sheet.telemetryUnionBounds
-              ? `- Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`
-              : `- Next (Step 2): telemetryUnionBounds is none (sub-threshold); inspect the Step 1 overview image directly, or re-call with clipId="${sheet.clipId}" and explicit crop/timestampsMs[] only if subtle motion is visible.`,
+              ? `- ➡️ Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`
+              : `- ➡️ Next (Step 2): telemetryUnionBounds is none (sub-threshold); inspect the Step 1 overview image directly, or re-call with clipId="${sheet.clipId}" and explicit crop/timestampsMs[] only if subtle motion is visible.`,
           ]
         : undefined;
 
@@ -283,10 +283,10 @@ export async function handleMotionTool(
       const sections: string[] = [
         `🎞️ **Motion Reel:** ${headerTags.join(' · ')}`,
         [
-          `- Output: ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B)`,
-          `- Video: ${sheet.videoDurationMs}ms video${fpsSummary} (${sheet.totalDurationMs}ms total)`,
-          `- Dimensions: ${dimensionParts.join(', ')}`,
-          ...(sheet.triggerResult ? [`- ${formatTriggerActionSummary(sheet.triggerResult)}`] : []),
+          `- 🖼️ Output: ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B)`,
+          `- 🎬 Video: ${sheet.videoDurationMs}ms video${fpsSummary} (${sheet.totalDurationMs}ms total)`,
+          `- 📐 Dimensions: ${dimensionParts.join(', ')}`,
+          ...(sheet.triggerResult ? [`- 🎯 ${formatTriggerActionSummary(sheet.triggerResult)}`] : []),
         ].join('\n'),
         ...(telemetryLines ? [telemetryLines.join('\n')] : []),
         ...(noticeLines.length > 0 ? [noticeLines.join('\n')] : []),
