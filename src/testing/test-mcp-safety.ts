@@ -1819,6 +1819,63 @@ test('DexDeployer enforces SHA-256 verification, chmod 444, strict size fallback
   assert.equal(DexDeployer.isMissingOrCorruptDexError('java.lang.ClassNotFoundException: devgen.DevGenClip'), true);
   assert.equal(DexDeployer.isMissingOrCorruptDexError('Failed to open dex file'), true);
   assert.equal(DexDeployer.isMissingOrCorruptDexError('DEVGEN_CLIP_OK'), false);
+
+  // 9. Post-deploy pruning removes superseded clean-room sibling hashes only (best-effort, never fails verified deploy)
+  {
+    const cleanPath = `/data/local/tmp/devgen-lite-slice-cleanroom-${expectedSha256.slice(0, 12)}.dex`;
+    const cmds: string[] = [];
+    let deployed = false;
+    const deployer = new DexDeployer({ remotePath: cleanPath, base64: payload });
+    const bridge = {
+      executeShell: async (_serial: string, cmd: string) => {
+        cmds.push(cmd);
+        if (cmd.startsWith('sha256sum ')) return deployed ? `${expectedSha256}  ${cleanPath}` : '';
+        if (cmd.startsWith('command -v sha256sum')) return '/system/bin/sha256sum';
+        if (cmd.startsWith('rm -f ') && cmd.includes('base64 -d')) { deployed = true; return ''; }
+        if (cmd.startsWith('for f in /data/local/tmp/devgen-lite-slice-cleanroom-*.dex;')) return '';
+        return '';
+      },
+    } as unknown as AdbBridge;
+    await deployer.ensureDeployed(bridge, 'device-prune-ok');
+    const pruneCmds = cmds.filter((c) => c.startsWith('for f in '));
+    assert.equal(pruneCmds.length, 1);
+    assert.equal(
+      pruneCmds[0],
+      `for f in /data/local/tmp/devgen-lite-slice-cleanroom-*.dex; do [ -f "$f" ] && [ "$f" != "${cleanPath}" ] && rm -f "$f" || true; done`
+    );
+    assert.doesNotMatch(pruneCmds[0], /devgen-lite-(clip|inspect|pinch)\.dex/);
+
+    // Prune failure is swallowed without failing a verified deploy
+    deployed = false;
+    const failingDeployer = new DexDeployer({ remotePath: cleanPath, base64: payload });
+    const failingBridge = {
+      executeShell: async (_serial: string, cmd: string) => {
+        if (cmd.startsWith('sha256sum ')) return deployed ? `${expectedSha256}  ${cleanPath}` : '';
+        if (cmd.startsWith('command -v sha256sum')) return '/system/bin/sha256sum';
+        if (cmd.startsWith('rm -f ') && cmd.includes('base64 -d')) { deployed = true; return ''; }
+        if (cmd.startsWith('for f in ')) throw new Error('prune denied');
+        return '';
+      },
+    } as unknown as AdbBridge;
+    await failingDeployer.ensureDeployed(failingBridge, 'device-prune-throw');
+    assert.equal(failingDeployer.getVerificationMode('device-prune-throw'), 'sha256');
+
+    // Legacy non-clean-room DEX path never runs clean-room pruning
+    deployed = false;
+    const legacyCmds: string[] = [];
+    const legacyDeployer = new DexDeployer({ remotePath: '/data/local/tmp/devgen-lite-clip.dex', base64: payload });
+    const legacyBridge = {
+      executeShell: async (_serial: string, cmd: string) => {
+        legacyCmds.push(cmd);
+        if (cmd.startsWith('sha256sum ')) return deployed ? `${expectedSha256}  /data/local/tmp/devgen-lite-clip.dex` : '';
+        if (cmd.startsWith('command -v sha256sum')) return '/system/bin/sha256sum';
+        if (cmd.startsWith('rm -f ') && cmd.includes('base64 -d')) { deployed = true; return ''; }
+        return '';
+      },
+    } as unknown as AdbBridge;
+    await legacyDeployer.ensureDeployed(legacyBridge, 'device-legacy-no-prune');
+    assert.equal(legacyCmds.some((c) => c.startsWith('for f in ')), false);
+  }
 });
 
 test('P0 regression: text input never leaks expected or actual sentinels in serialized MCP responses, snapshots, or stderr diagnostics', async (t) => {

@@ -5,6 +5,8 @@ import { FrictionLogger } from '../mcp/friction-logger.js';
 
 /** Strict allowlist for on-device helper DEX paths to prevent unexpected shell interpolation. */
 const SAFE_DEX_REMOTE_PATH_REGEX = /^\/data\/local\/tmp\/[a-zA-Z0-9._-]+\.dex$/;
+/** Matches immutable hashed clean-room DEX paths so superseded siblings of the same helper can be pruned safely. */
+const CLEAN_ROOM_DEX_PRUNE_REGEX = /^(\/data\/local\/tmp\/devgen-lite-[a-z]+-cleanroom-)[0-9a-f]+\.dex$/;
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/;
 const CANONICAL_BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const DEX_MAGIC_REGEX = /^dex\n\d{3}\0$/;
@@ -459,6 +461,7 @@ export class DexDeployer {
         );
       }
       this.markVerified(serial, postCheck.mode);
+      await this.pruneSupersededCleanRoomDexes(bridge, serial);
       settleAll();
     } catch (err) {
       if (!entry.aborted || this.activeDeployments.get(serial) === entry) {
@@ -476,6 +479,21 @@ export class DexDeployer {
       console.error(
         `[DevGen Lite DexDeployer] sha256sum unavailable on ${deviceTag}; verified ${this.fileName} by strict byte size only (not cryptographic integrity).`
       );
+    }
+  }
+
+  /** Best-effort removal of older hashed clean-room DEX siblings for this helper only. */
+  private async pruneSupersededCleanRoomDexes(bridge: AdbBridge, serial: string): Promise<void> {
+    const match = CLEAN_ROOM_DEX_PRUNE_REGEX.exec(this.deployment.remotePath);
+    if (!match) {
+      return;
+    }
+    const prefix = match[1];
+    const pruneCmd = `for f in ${prefix}*.dex; do [ -f "$f" ] && [ "$f" != "${this.deployment.remotePath}" ] && rm -f "$f" || true; done`;
+    try {
+      await bridge.executeShell(serial, pruneCmd, 4000);
+    } catch {
+      // Best-effort cleanup must never fail a verified DEX deployment.
     }
   }
 

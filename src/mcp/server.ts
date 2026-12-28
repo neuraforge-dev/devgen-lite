@@ -378,11 +378,11 @@ export class DevGenLiteMcpServer implements ServerContext {
                 },
                 startMs: {
                   type: 'number',
-                  description: 'Video-absolute window start in ms.',
+                  description: 'Video-absolute window start in ms (prefer timestampsMs[] on Step 2 to avoid VFR duplicate snaps).',
                 },
                 endMs: {
                   type: 'number',
-                  description: 'Video-absolute window end in ms.',
+                  description: 'Video-absolute window end in ms (prefer timestampsMs[] on Step 2 to avoid VFR duplicate snaps).',
                 },
                 triggerAction: {
                   type: 'object',

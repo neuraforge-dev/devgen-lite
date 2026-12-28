@@ -1441,7 +1441,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, fps/physicalSize me
   assert.equal((sc.sheets as unknown[]).length, 2);
   const text = res.content.find((item) => item.type === 'text')?.text ?? '';
   assert.match(text, /2 sheets/);
-  assert.match(text, /~50ms gap/);
+  assert.match(text, /~50ms avg requested gap/);
   assert.match(text, /60fps/);
   assert.match(text, /physical 2880x1800/);
   assert.match(text, /window 120\.\.670ms/);
@@ -2008,7 +2008,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
   clipExists = false;
   await assert.rejects(
     () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { clipId: 'deadbeef1234' }),
-    /not found on device/
+    /not found on device.*devgen_lite_capture_motion_reel call without clipId/
   );
 
   // Valid cached-clip surgical zoom-in skips screenrecord & triggerAction, keeps clip on device, and passes zero heuristic flags
@@ -2469,6 +2469,55 @@ test('capture_motion_reel schema guidance prioritizes uncropped Step 1, timestam
   assert.doesNotMatch(serverSrc, /Optional re-record mode:.*<=640px/);
   assert.match(serverSrc, /timestampsMs:\s*\{[\s\S]{0,200}Primary Step 2 precision path:/);
   assert.match(serverSrc, /VFR caveat:.*same encoded PTS.*duplicate tiles/);
+  assert.match(serverSrc, /startMs:\s*\{[\s\S]{0,160}prefer timestampsMs\[\] on Step 2 to avoid VFR duplicate snaps/);
+  assert.match(serverSrc, /endMs:\s*\{[\s\S]{0,160}prefer timestampsMs\[\] on Step 2 to avoid VFR duplicate snaps/);
+});
+
+test('capture_motion_reel emits sub-threshold Step 2 cue when telemetryUnionBounds is null', async () => {
+  const ctx = {
+    bridge: { resolveActiveSerial: async () => 'null-bounds-dev' },
+    motionTracker: {
+      captureHighFpsMotionReel: async () => ({
+        mode: 'high_fps' as const,
+        decodeEngine: 'mediacodec' as const,
+        clipId: '0123456789ab',
+        physicalSize: { width: 2880, height: 1800 },
+        recordingSize: { width: 1920, height: 1200 },
+        videoDurationMs: 1200,
+        fps: 60,
+        frameCount: 2,
+        emittedImageCount: 1,
+        effectiveIntervalMs: 1200,
+        gridCols: 2,
+        gridRows: 1,
+        sheetWidth: 602,
+        sheetHeight: 200,
+        tileWidth: 300,
+        tileHeight: 200,
+        syncFallbackCount: 0,
+        duplicateFrameCount: 0,
+        byteLength: 100,
+        totalDurationMs: 2500,
+        telemetrySchema: ['tMs', 'pkDelta', 'blk1', 'blk2', 'blk4', 'blk10', 'x', 'y', 'w', 'h'],
+        telemetryGrid: { cols: 16, rows: 16, coordSpace: 'physical' as const, boundsMinBlockDelta: 2, planes: 'YUV' as const },
+        telemetryUnionBounds: null,
+        telemetry: [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [16, 1, 2, 0, 0, 0, 0, 0, 0, 0]],
+        base64: 'AAAA',
+        frames: [
+          { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+          { index: 1, row: 0, col: 1, requestedMs: 1200, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+        ],
+      }),
+    },
+    invalidateSettledFreshness: () => {},
+  } as unknown as ServerContext;
+  const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {});
+  assert.ok(res);
+  const text = res.content.map((item) => item.text ?? '').join('\n');
+  assert.match(text, /~1200ms avg requested gap/);
+  assert.match(text, /telemetryUnionBounds=none/);
+  assert.match(text, /Next \(Step 2\): telemetryUnionBounds is none \(sub-threshold\); inspect the Step 1 overview image directly, or re-call with clipId="0123456789ab" and explicit crop\/timestampsMs\[\] only if subtle motion is visible\./);
+  assert.doesNotMatch(text, /unclipped physical crop from telemetryUnionBounds/);
 });
 
 
