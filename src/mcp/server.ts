@@ -139,13 +139,19 @@ function computeSlowToolThreshold(name: string, args?: Record<string, unknown>):
 
 const DEVGEN_SERVER_INSTRUCTIONS = `DevGen Lite is a local stateless Android MCP bridge; the connected agent interprets observations and decides actions.
 
-INVARIANTS:
-- Exclusive Tooling: Use devgen_lite_* tools instead of ad-hoc device scripts for supported operations. Tool availability does not certify latency, fidelity, or UX quality.
-- Routing: Start with devgen_lite_inspect_screen (text tokens; coverage is incomplete). Act with devgen_lite_dispatch_gesture (settle: true by default). Skip devgen_lite_wait_for_change after a settled gesture — use it only after settle: false, key, or external UI changes. Escalate to devgen_lite_capture_screen for visual checks/WebViews/crops, devgen_lite_capture_motion_reel for transitions (2-step: Step 1 uncropped full-frame + telemetry -> Step 2 clipId + crop + timestampsMs[]), or devgen_lite_extract_motion_physics for numeric pixel-change % without image tokens.
-- Telemetry & Honesty: NOMINAL means implemented checks found no deviations; coverage is incomplete and missing metrics are not health evidence.
-- Concurrency: Calls sharing a device serial execute strictly FIFO; distinct serials run in parallel.
+ADB REPLACEMENT ROUTING (use devgen_lite_* instead of ad-hoc adb shell commands):
+- uiautomator dump -> devgen_lite_inspect_screen (text tokens; coverage is incomplete)
+- screencap -> devgen_lite_capture_screen
+- input tap/swipe/text/key -> devgen_lite_dispatch_gesture (settle: true default; skip wait_for_change after settled gestures)
+- screenrecord / animations -> devgen_lite_capture_motion_reel (2-step: Step 1 uncropped full-frame + telemetry -> Step 2 clipId + crop + timestampsMs[])
+- dumpsys meminfo/cpu/gfxinfo -> devgen_lite_get_app_telemetry (measureLaunchSpeed force-stops app)
+- numeric pixel-diff % -> devgen_lite_extract_motion_physics
 
-${OPERATIONAL_GUIDANCE}`;
+INVARIANTS:
+- Read-only target app source; observations do not verify UX outcomes or clone parity.
+- Execution is non-transactional; NOMINAL means checks found no deviations (missing metrics are not health evidence).
+- FIFO concurrency per device serial; parallel across distinct serials.
+- Invoke prompt devgen_lite_hardware_instrument for full operational, authority, and evidence-boundary guidance.`;
 
 export class DevGenLiteMcpServer implements ServerContext {
   private server: Server;
@@ -195,7 +201,13 @@ export class DevGenLiteMcpServer implements ServerContext {
         tools: [
           {
             name: 'devgen_lite_capture_screen',
-            description: 'Use when inspecting visual layout, WebViews/canvases, or zoomed crop regions. Skip for routine structure/selectors — use devgen_lite_inspect_screen for text-only evidence. For transitions, use devgen_lite_capture_motion_reel instead. Returns Base64 PNG with isBlank (FLAG_SECURE/black), clamped crop, and raw-hash dedup; treat isBlank: true factually. Default long-edge cap is 1440 px unless scale (1 = native) or maxDimension is set.',
+            description: 'Take an Android screenshot PNG (use instead of adb exec-out screencap) for visual layout, WebViews/canvases, or crops. Skip for routine structure/selectors — use devgen_lite_inspect_screen instead; for transitions, use devgen_lite_capture_motion_reel instead. Returns Base64 PNG with isBlank, clamped crop, and hash dedup (treat isBlank: true factually). Default long-edge cap 1440 px unless scale (1 = native) or maxDimension is set.',
+            annotations: {
+              readOnlyHint: true,
+              destructiveHint: false,
+              idempotentHint: true,
+              openWorldHint: false,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -238,7 +250,13 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_dispatch_gesture',
-            description: 'Use for touch, scroll/fling, pinch, text, key, or dismiss_keyboard. Pixel differences do not establish a ripple, pressed state, or intended outcome. Execution is not transactional: partial effects can remain on failure. settle:true (default) runs settle watch and returns Next Screen Elements; settle:false skips post-contact observation while running the drift/crash health probe.',
+            description: 'Tap, swipe, scroll/fling, pinch, type text, press keys, or dismiss keyboard on Android (use instead of adb shell input). Pixel differences do not establish a ripple, pressed state, or intended outcome. Not transactional: partial effects can remain on failure. settle:true (default) runs settle watch and returns Next Screen Elements; settle:false skips post-contact observation while running the drift/crash probe.',
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: true,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -246,59 +264,65 @@ export class DevGenLiteMcpServer implements ServerContext {
                 action: {
                   type: 'string',
                   enum: ['tap', 'press_and_hold', 'swipe', 'scroll', 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right', 'fling', 'pinch', 'text', 'key', 'dismiss_keyboard'],
-                  description: 'Gesture/input action (inferred from coords/text/direction/keyCode if omitted). For scroll_*, direction is finger swipe movement (not viewport scroll direction): scroll_down drags finger downward (reveals above); scroll_up drags finger upward (reveals below); scroll_left reveals right; scroll_right reveals left. "scroll" defaults to "down".',
+                  description: 'Action (inferred if omitted). For scroll_*, direction is finger swipe movement (not viewport scroll direction): scroll_down drags finger downward (reveals above); scroll_up drags finger upward (reveals below); scroll_left reveals right; scroll_right reveals left. "scroll" defaults to "down".',
                 },
-                x: { type: 'number', description: 'Target X (0-1 normalized or px).' },
-                y: { type: 'number', description: 'Target Y (0-1 normalized or px).' },
-                x1: { type: 'number', description: 'Alias for x/startX.' },
-                y1: { type: 'number', description: 'Alias for y/startY.' },
-                targetLabel: { type: 'string', description: 'Selector matching text, content-desc, or resource-id.' },
-                text: { type: 'string', description: 'Text to type, or alias for targetLabel. "%s" becomes space; tabs may drop; non-ASCII uses DevGenClip (API 34 + shell_v2 fail-closed). Targeted action "text" defaults clearFirst: true.' },
-                desc: { type: 'string', description: 'Content-desc selector.' },
-                resourceId: { type: 'string', description: 'Resource-id selector.' },
-                targetTag: { type: 'string', description: 'Compose testTag / resource-id / content-desc.' },
-                tag: { type: 'string', description: 'Alias for targetTag.' },
-                testTag: { type: 'string', description: 'Alias for targetTag.' },
-                className: { type: 'string', description: 'Class name substring.' },
-                durationMs: { type: 'number', description: 'Duration in ms for tap/swipe/pinch (default 65; 600 for press_and_hold); not an input for "text". Direction-based fling ignores this value. Returned durationMs excludes the post-contact settle watch.' },
-                x2: { type: 'number', description: 'Swipe end X.' },
-                y2: { type: 'number', description: 'Swipe end Y.' },
-                endX: { type: 'number', description: 'Alias for x2.' },
-                endY: { type: 'number', description: 'Alias for y2.' },
-                toX: { type: 'number', description: 'Alias for x2.' },
-                toY: { type: 'number', description: 'Alias for y2.' },
+                x: { type: 'number', description: 'X (0-1 or px).' },
+                y: { type: 'number', description: 'Y (0-1 or px).' },
+                x1: { type: 'number', description: 'Alias: x/startX.' },
+                y1: { type: 'number', description: 'Alias: y/startY.' },
+                targetLabel: { type: 'string', description: 'Text/desc/id selector.' },
+                text: { type: 'string', description: 'Text to type, or targetLabel alias. "%s"=space; tabs may drop; non-ASCII uses DevGenClip (API 34 + shell_v2). Targeted "text" defaults clearFirst:true.' },
+                desc: { type: 'string', description: 'Content-desc.' },
+                resourceId: { type: 'string', description: 'Resource-id.' },
+                targetTag: { type: 'string', description: 'testTag/id/desc selector.' },
+                tag: { type: 'string', description: 'Alias: targetTag.' },
+                testTag: { type: 'string', description: 'Alias: targetTag.' },
+                className: { type: 'string', description: 'Class substring.' },
+                durationMs: { type: 'number', description: 'Duration ms for tap/swipe/pinch (65; 600 hold); not an input for "text". Direction-based fling ignores this value. Returned durationMs excludes the post-contact settle watch.' },
+                x2: { type: 'number', description: 'End X.' },
+                y2: { type: 'number', description: 'End Y.' },
+                endX: { type: 'number', description: 'Alias: x2.' },
+                endY: { type: 'number', description: 'Alias: y2.' },
+                toX: { type: 'number', description: 'Alias: x2.' },
+                toY: { type: 'number', description: 'Alias: y2.' },
                 direction: { type: 'string', enum: ['up', 'down', 'left', 'right', 'in', 'out'], description: 'Cardinal finger-movement direction for swipe/fling/scroll (not viewport direction), or "in"/"out" for pinch.' },
-                velocity: { type: 'string', enum: ['normal', 'fast'], description: 'Swipe speed (default: normal).' },
-                curved: { type: 'boolean', description: 'Bezier swipe path (default: false).' },
-                arcFactor: { type: 'number', description: 'Curve arc -0.5..0.5 (default: 0.15).' },
-                centerX: { type: 'number', description: 'Pinch center X (default: 0.5).' },
-                centerY: { type: 'number', description: 'Pinch center Y (default: 0.5).' },
-                distance: { type: 'number', description: 'Pinch finger travel in px.' },
-                angleDegrees: { type: 'number', description: 'Pinch axis deg (default: 45).' },
-                startX: { type: 'number', description: 'Fling start X.' },
-                startY: { type: 'number', description: 'Fling start Y.' },
-                distanceFactor: { type: 'number', description: 'Fling distance factor.' },
-                refreshRateHz: { type: 'number', description: 'Display Hz for fling tuning.' },
-                keyCode: { type: 'number', description: 'Non-negative integer keyevent code (default: 4 BACK; 66 ENTER).' },
-                autoFocus: { type: 'boolean', description: 'Auto-focus target before typing (default: true).' },
-                dismissKeyboard: { type: 'boolean', description: 'Dismiss IME after text (default: true).' },
-                submit: { type: 'boolean', description: 'Send ENTER after text (default: false).' },
-                pressEnter: { type: 'boolean', description: 'Alias for submit.' },
-                clearFirst: { type: 'boolean', description: 'Clear field before typing.' },
-                clearCount: { type: 'number', description: 'Backspaces when clearFirst is true.' },
-                verifyDelivery: { type: 'boolean', description: 'Verify typed text via hierarchy (default: true); false to skip the delivery-verification dump.' },
-                settle: { type: 'boolean', description: 'Wait for settling on tap/swipe/flick/text (default: true). When false on flick, revealsContent is omitted.' },
-                settleTimeoutMs: { type: 'number', description: 'Settle budget in ms (default: 1200); bounds when each new hierarchy dump may start.' },
-                inspectFeedback: { type: 'boolean', description: 'Return pre/post crop image (default: false).' },
-                radius: { type: 'number', description: 'Feedback crop radius in px (default: 90).' },
-                targetPackage: { type: 'string', description: 'Expected app package.' },
-                serial: { type: 'string', description: 'Device serial (FIFO per serial).' },
+                velocity: { type: 'string', enum: ['normal', 'fast'], description: 'normal|fast.' },
+                curved: { type: 'boolean', description: 'Bezier path (false).' },
+                arcFactor: { type: 'number', description: 'Arc -0.5..0.5 (0.15).' },
+                centerX: { type: 'number', description: 'Pinch center X (0.5).' },
+                centerY: { type: 'number', description: 'Pinch center Y (0.5).' },
+                distance: { type: 'number', description: 'Pinch distance px.' },
+                angleDegrees: { type: 'number', description: 'Pinch deg (45).' },
+                startX: { type: 'number', description: 'Fling X.' },
+                startY: { type: 'number', description: 'Fling Y.' },
+                distanceFactor: { type: 'number', description: 'Fling factor.' },
+                refreshRateHz: { type: 'number', description: 'Display Hz.' },
+                keyCode: { type: 'number', description: 'Keyevent code (4 BACK; 66 ENTER).' },
+                autoFocus: { type: 'boolean', description: 'Focus before type (true).' },
+                dismissKeyboard: { type: 'boolean', description: 'Hide IME (true).' },
+                submit: { type: 'boolean', description: 'Send ENTER (false).' },
+                pressEnter: { type: 'boolean', description: 'Alias: submit.' },
+                clearFirst: { type: 'boolean', description: 'Clear first.' },
+                clearCount: { type: 'number', description: 'Clear backspaces.' },
+                verifyDelivery: { type: 'boolean', description: 'Verify typed text (true); false to skip the delivery-verification dump.' },
+                settle: { type: 'boolean', description: 'Wait for settling (true). When false on flick, revealsContent is omitted.' },
+                settleTimeoutMs: { type: 'number', description: 'Settle budget ms (1200); bounds when each new hierarchy dump may start.' },
+                inspectFeedback: { type: 'boolean', description: 'Pre/post crop (false).' },
+                radius: { type: 'number', description: 'Crop radius px (90).' },
+                targetPackage: { type: 'string', description: 'Expected package.' },
+                serial: { type: 'string', description: 'Device serial (FIFO).' },
               },
             },
           },
           {
             name: 'devgen_lite_inspect_screen',
-            description: 'Default first step for live UI structure, clickable/input selectors, bounds, scroll areas, keyboard state, and exception tags ([disabled], [checked], [selected], [hidden]). Skip for visual layout/WebViews — use devgen_lite_capture_screen instead. Does not verify visual appearance, navigation outcome or flagship UX standards. Consumes text tokens; coverage is incomplete. includeIcons returns unlabeled clickable metadata (not semantic recognition); trackLayoutShift samples displacement (not CLS).',
+            description: 'Read live Android UI tree, bounds, clickable/input selectors, scroll areas, keyboard state, and tags ([disabled], [checked], [selected], [hidden]) (use instead of adb shell uiautomator dump). Skip for visuals/WebViews — use devgen_lite_capture_screen instead. Does not verify visual appearance, navigation outcome or flagship UX standards. Consumes text tokens; coverage is incomplete. includeIcons adds unlabeled metadata (not recognition); trackLayoutShift samples displacement (not CLS).',
+            annotations: {
+              readOnlyHint: true,
+              destructiveHint: false,
+              idempotentHint: true,
+              openWorldHint: false,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -317,7 +341,13 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_wait_for_change',
-            description: 'Skip after a settled devgen_lite_dispatch_gesture (settle: true, default), which already runs the settle watch. Use after settle: false, key, or external/async UI changes. Reports added/removed elements and settle latency (zero image tokens).',
+            description: 'Wait for Android UI settling and diff added/removed elements (zero image tokens). Skip after a settled devgen_lite_dispatch_gesture (settle: true, default); use after settle: false, key, or async UI changes.',
+            annotations: {
+              readOnlyHint: true,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: false,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -330,7 +360,13 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a deterministic temporal motion reel as a 60fps MP4 PNG contact sheet (zero heuristic trimming/cropping/frame-dropping; video-absolute ms badges; spills to multiple sheets when limits are exceeded). 2-step AI workflow: (1) Step 1 Full-Frame Telemetry + Overview — always call WITHOUT crop (durationMs: 1200, frameCount: 12, optional triggerAction) so expanding menus, sheets, or ripples are never clipped. Single-pass MediaCodec decoding returns clipId, decodeEngine, physicalSize, recordingSize, videoDurationMs, fps, telemetryUnionBounds, and full verbatim raw YUV 16x16 telemetry tuples (tMs, pkDelta, blk1/2/4/10, physical x/y/w/h) in text and structuredContent; (2) Step 2 Precision Slicing — derive an unclipped physical crop from telemetryUnionBounds/active per-frame bboxes and populate timestampsMs[] directly from Step 1 encoded tMs values (dense during active deltas, sparse/omitted across static holds and post-settle tails), then re-call with clipId, crop, and timestampsMs[] (telemetry omitted on clipId reuse). Avoid startMs/endMs/intervalMs as the default Step 2 path on VFR screenrecord clips because uniform targets can snap to the same encoded PTS and create duplicate tiles. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture Android animation/transition frames as a deterministic temporal motion reel contact sheet (use instead of adb shell screenrecord; zero heuristic trimming/cropping/dropping; multi-sheet spill). 2-step workflow: (1) Step 1 — always call WITHOUT crop (durationMs: 1200, frameCount: 12, optional triggerAction) to get clipId, overview PNG, telemetryUnionBounds, and raw YUV 16x16 telemetry; (2) Step 2 — re-call with clipId, crop (from telemetryUnionBounds), and timestampsMs[] (from active tMs rows) instead of intervalMs/startMs/endMs, which can snap to duplicate PTS on VFR clips. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: false,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -432,7 +468,13 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_extract_motion_physics',
-            description: 'Use devgen_lite_capture_motion_reel for visual frames; use this only for numeric pixel-change % timeline without image tokens (host clock only; no easing/spring/preset recovery). Sampling starts after gesture completion; final frame is not verified settled. Reports isBlank factually.',
+            description: 'Measure numeric pixel-change % timeline after an interaction without image tokens (host clock only; no easing/spring recovery). Use devgen_lite_capture_motion_reel for visual frames. Sampling starts after gesture completion; final frame is not verified settled. Reports isBlank factually.',
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: false,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -451,7 +493,13 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_get_app_telemetry',
-            description: 'Query dumpsys RAM (MB), CPU %, frames/jank, and optional cold/warm launch latency. Missing metrics report as not measured with reason, never 0.',
+            description: 'Read Android RAM (MB), CPU %, frames/jank, and optional cold/warm launch latency (use instead of adb shell dumpsys). Missing metrics report as not measured, never 0.',
+            annotations: {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: false,
+              openWorldHint: false,
+            },
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -491,7 +539,7 @@ export class DevGenLiteMcpServer implements ServerContext {
               role: 'user',
               content: {
                 type: 'text',
-                text: DEVGEN_SERVER_INSTRUCTIONS,
+                text: `${DEVGEN_SERVER_INSTRUCTIONS}\n\n${OPERATIONAL_GUIDANCE}`,
               },
             },
           ],
