@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-29
+
+### Added
+- **Frame Smoothness & Jank Telemetry (`devgen_lite_get_app_telemetry`, #116):**
+  - Added optional `includeGfxStats` and `resetGfxStats` boolean parameters to `devgen_lite_get_app_telemetry` (preserving the exact 7-tool catalogue and backwards-compatible default `process lifetime` output when omitted or `false`).
+  - Added pure `src/device/gfxinfo-parser.ts` parsing `dumpsys gfxinfo <pkg> framestats` summary percentiles (`p50`/`p90`/`p95`/`p99`), bottleneck counters, dynamic `---PROFILEDATA---` CSV rows (with `BigInt` ns sentinel filtering and multi-PID isolation), display refresh-rate frame budget (`1000 / refreshRateHz` with fallback disclosure), `NO_HWUI_FRAMES_OBSERVED` / `UNAVAILABLE` states, deterministic read-then-reset ordering, and `ℹ️ Evidence limits`.
+  - Threaded optional `AbortSignal` through `AdbBridge.getFocusedApp()` and `AdbBridge.getDisplayRefreshRateInfo()`.
+
+### Fixed
+- **Actuation Reliability (#117):**
+  - Added `execWithOutput()` / `executeShellWithOutput()` / `executeShellChecked()` (`src/device/adb-bridge.ts`) and DRY leaf helper `runCheckedShell()` (`src/device/runtime-constants.ts`) so actuation commands (`TouchEngine`, `SliceHelper.executeMotionTrigger`, `touch-handlers`, `dismissKeyboard`) inspect banner-stripped exit-0 `stderr` without polluting `stdout` parsers or leaking `sensitive = true` payloads.
+  - Fixed `TouchEngine.pinch()` parallel-swipe fallback to track explicit PIDs (`p1=$!`, `p2=$!`, `wait $p1`, `wait $p2`) so Android `mksh` propagates non-zero exit codes without retrying partial gestures.
+
+### Changed
+- **Licensing & Brand Governance (#115):**
+  - Transitioned prospectively from `MIT` to `Apache-2.0` with `NOTICE` (`Copyright 2026 Ayan Majumdar`), `TRADEMARKS.md` (Apache-2.0 Section 6 brand policy), updated clean-room Java SPDX headers, and `npm pack` legal-file assertions (`v2.0.4` and earlier remain under MIT).
+- Bumped `package.json` and `package-lock.json` to `2.1.0` (derived dynamically into `MCP_SERVER_VERSION`), updated `SECURITY.md` supported versions to `2.1.x`, and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
+### Validation Notes
+- Verified locally and in CI via `npm run check:privacy`, `npm run check` (`366/366` automated tests passing), `npm run test-mcp -- --protocol-only` (`devgen-lite-mcp-server@2.1.0`, exact 7-tool catalogue), `npm pack --dry-run` (verifying `LICENSE`, `NOTICE`, and `TRADEMARKS.md`), and `npm audit --omit=dev` (`0` vulnerabilities).
+- Live physical-device smoke test performed on Xiaomi Pad 6 (`Android 14 / API 34`, HyperOS, `144Hz`) verifying `includeGfxStats`, `resetGfxStats`, `PROFILEDATA` (`117` profiled frames, `6.94ms` budget), `UNAVAILABLE` handling for a nonexistent package, and `executeShellChecked` scroll actuation.
+
 ## [2.0.4] - 2026-12-28
 
 ### Security & Privacy
