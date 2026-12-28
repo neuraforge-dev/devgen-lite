@@ -608,7 +608,7 @@ export class SliceHelper {
       }
       if (!existsOut.includes('EXISTS')) {
         throw new Error(
-          `Cached clip "${clipId}" was not found on device (missing or expired). Run a new high_fps capture without clipId.`
+          `Cached clip "${clipId}" was not found on device (missing or expired). Run a new devgen_lite_capture_motion_reel call without clipId.`
         );
       }
     }

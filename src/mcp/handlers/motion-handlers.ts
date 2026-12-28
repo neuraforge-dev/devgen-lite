@@ -212,7 +212,7 @@ export async function handleMotionTool(
       const sheetSummary = sheetList.length > 1
         ? `${sheetList.length} sheets`
         : `${sheet.gridCols}x${sheet.gridRows} grid`;
-      const gapSummary = sheet.effectiveIntervalMs !== undefined ? `, ~${sheet.effectiveIntervalMs}ms gap` : '';
+      const gapSummary = sheet.effectiveIntervalMs !== undefined ? `, ~${sheet.effectiveIntervalMs}ms avg requested gap` : '';
       const windowSummary = sheet.activeWindowStartMs !== undefined && sheet.activeWindowEndMs !== undefined
         ? ` | window ${sheet.activeWindowStartMs}..${sheet.activeWindowEndMs}ms`
         : '';
@@ -235,7 +235,9 @@ export async function handleMotionTool(
         ? [
             `Telemetry (raw YUV 16x16, ${telemetryRows.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): physicalSize=${sheet.physicalSize ? `${sheet.physicalSize.width}x${sheet.physicalSize.height}` : 'unknown'} | recordingSize=${sheet.recordingSize.width}x${sheet.recordingSize.height} | telemetryUnionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
             `telemetry=${JSON.stringify(telemetryRows)}`,
-            `Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`,
+            sheet.telemetryUnionBounds
+              ? `Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`
+              : `Next (Step 2): telemetryUnionBounds is none (sub-threshold); inspect the Step 1 overview image directly, or re-call with clipId="${sheet.clipId}" and explicit crop/timestampsMs[] only if subtle motion is visible.`,
           ].join('\n')
         : undefined;
 
