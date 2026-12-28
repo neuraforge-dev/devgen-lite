@@ -3,6 +3,7 @@
 [![CI](https://github.com/neuraforge-dev/devgen-lite/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/neuraforge-dev/devgen-lite/actions/workflows/ci.yml)
 ![Node.js](https://img.shields.io/badge/node-%5E22.13.0%20%7C%7C%20%3E%3D24.0.0-339933?logo=node.js&logoColor=white)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![neuraforge-dev/devgen-lite MCP server](https://glama.ai/mcp/servers/neuraforge-dev/devgen-lite/badges/score.svg)](https://glama.ai/mcp/servers/neuraforge-dev/devgen-lite)
 
 **DevGen Lite** is a local, stateless Android UI automation and sensory-motor [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server over `stdio`. It gives MCP-compatible AI coding agents direct ADB access to live Android UI hierarchies, screen captures, requested gesture dispatch, pixel-based motion profiling, and `dumpsys` app telemetry — without baking in subjective UX verdicts, report generators, or hidden state.
 
