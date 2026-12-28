@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ayan Majumdar
 // Clean-room implementation of devgen.DevGenPinch for DevGen Lite.
 // This file is an independent clean-room implementation and is not a reconstruction
 // of any previously distributed precompiled binary.

@@ -1441,7 +1441,7 @@ test('package preview excludes compiled tests and preserves runtime assets', asy
   const packages = Object.values(parsed);
   assert.equal(packages.length, 1);
   const files = packages[0].files.map(file => file.path);
-  for (const required of ['package.json', 'README.md', 'LICENSE', 'instructions.md', 'dist/mcp/index.js', 'dist/mcp/server.js']) {
+  for (const required of ['package.json', 'README.md', 'LICENSE', 'NOTICE', 'TRADEMARKS.md', 'instructions.md', 'dist/mcp/index.js', 'dist/mcp/server.js']) {
     assert.ok(files.includes(required), `Missing runtime asset: ${required}`);
   }
   assert.ok(!files.some(file => file.startsWith('dist/testing/')));

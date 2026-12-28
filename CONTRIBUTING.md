@@ -57,7 +57,7 @@ Keep changes minimal, well-typed, and aligned with [ARCHITECTURE.md](ARCHITECTUR
 2. Make a minimal change addressing one issue or feature.
 3. Run `npm run check` and `npm run test-mcp -- --protocol-only`, and report the actual results.
 4. Include clear reproduction steps or test coverage for bug fixes and schema/behavior changes.
-5. Do not modify or replace the embedded `.dex` payloads in `src/touch/*-helper.ts`, `src/touch/clean-room-*-dex.ts`, `src/vision/slice-helper.ts`, or `android-helpers/` without providing verifiable source code, build instructions, and MIT license compatibility.
+5. Do not modify or replace the embedded `.dex` payloads in `src/touch/*-helper.ts`, `src/touch/clean-room-*-dex.ts`, `src/vision/slice-helper.ts`, or `android-helpers/` without providing verifiable source code, build instructions, and Apache-2.0 license compatibility.
 
 ## Reporting Bugs & Feature Requests
 

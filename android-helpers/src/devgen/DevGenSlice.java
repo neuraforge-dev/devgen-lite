@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Ayan Majumdar
 // Clean-room implementation of devgen.DevGenSlice for DevGen Lite.
 // Single-pass MediaExtractor + MediaCodec YUV_420_888 raw telemetry sensor and
 // deterministic MP4 contact-sheet extractor (with MediaMetadataRetriever fallback).

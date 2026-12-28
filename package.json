@@ -12,6 +12,8 @@
     "!dist/testing/**",
     "README.md",
     "LICENSE",
+    "NOTICE",
+    "TRADEMARKS.md",
     "instructions.md",
     "AGENTS.md"
   ],
@@ -50,8 +52,8 @@
     "windsurf",
     "antigravity"
   ],
-  "author": "DevGen Lite Contributors",
-  "license": "MIT",
+  "author": "Ayan Majumdar",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/neuraforge-dev/devgen-lite.git"

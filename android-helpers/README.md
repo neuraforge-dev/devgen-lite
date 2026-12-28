@@ -1,6 +1,6 @@
 # Android Helpers (Clean-Room `.dex` Sources)
 
-`android-helpers/src/devgen/` contains **clean-room** MIT-licensed Java sources for the embedded `devgen.*` DEX helpers. None of these files are reconstructions of any previously shipped binary.
+`android-helpers/src/devgen/` contains **clean-room** Apache-2.0-licensed Java sources for the embedded `devgen.*` DEX helpers. None of these files are reconstructions of any previously shipped binary.
 
 - `android-helpers/src/devgen/DevGenClip.java` — **Promoted active production target** (`DEX 038`, `8,556 B`, strict API 34 + `shell_v2` fail-closed policy).
 - `android-helpers/src/devgen/DevGenInspect.java` — **Promoted active production target on Android 14 (API 34)** (`DEX 038`, `12,232 B`, `sha256=5d4325000935f3cb9349ddb735b48a8aa42d49263e5539e4a6e47ec2d02c2195`; captures visible `TYPE_APPLICATION` multi-window/split-pane roots via `UiAutomation.getWindows()` with `FLAG_RETRIEVE_INTERACTIVE_WINDOWS` and `getRootInActiveWindow()` fallback, excluding system chrome; emits `visible-to-user` via `isVisibleToUser()` and real display rotation via `IWindowManager.getDefaultDisplayRotation()`, omitting `rotation` if unavailable; verified live on Xiaomi Pad 6 / Android 14 / API 34). **Production target:** `cleanRoom` (`status: "promoted_android14_api34"`, single-digest pinned allowlist); non-API-34 and unknown SDK levels route safely to `legacyEmbedded` (`DEX 035`, `5,832 B`).
