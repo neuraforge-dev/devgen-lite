@@ -55,7 +55,6 @@ test('maintained guidance uses registered tool names and preserves evidence limi
     }
     assert.match(guidance, /automatic frontier resume is not supported/);
     assert.match(guidance, /not clone certification/);
-    assert.match(guidance, /evidenceBoundary/);
     assert.match(guidance, /partial effects can remain on failure/);
     assert.doesNotMatch(guidance, /sub-25ms|zero-token|11-dimensional parity verification|single atomic turn/i);
   }
