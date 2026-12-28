@@ -1813,7 +1813,7 @@ test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidat
   assert.equal(txtOut.split('5 chars').length - 1, 1, 'char count must appear exactly once in content text');
   assert.doesNotMatch(txtOut, /• Details:/, 'legacy bracketed Details line must not appear in content text');
   assert.doesNotMatch(txtOut, /VERIFIED_EXACT|VERIFIED_NORMALIZED|FAST_PATH_NOT_VERIFIED/, 'conflicting observation labels must not appear in content text');
-  assert.match(txtOut, /- Observation: `EXACT_MATCH`/);
+  assert.match(txtOut, /- 👁️ Observation: `EXACT_MATCH`/);
   assert.equal((txtRes?.structuredContent as { details?: string }).details, inputDetail);
 });
 
