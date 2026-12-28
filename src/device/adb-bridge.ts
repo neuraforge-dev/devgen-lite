@@ -19,6 +19,7 @@ import { PinchHelper } from '../touch/pinch-helper.js';
 import { DexDeploymentError } from '../touch/dex-deployer.js';
 import { InspectHelper } from '../touch/inspect-helper.js';
 import { SliceHelper } from '../vision/slice-helper.js';
+import { SubconsciousAnomalyRadar } from './crash-radar.js';
 import { extractCompleteHierarchyXml } from '../touch/ui-node-finder.js';
 import { UiNodeFinder } from '../touch/ui-node-finder.js';
 import {
@@ -604,6 +605,7 @@ export class AdbBridge {
     PinchHelper.clearDeploymentCache();
     InspectHelper.clearDeploymentCache();
     SliceHelper.clearDeploymentCache();
+    SubconsciousAnomalyRadar.clearIncidentCache();
     this.devicePruneListener?.(null);
   }
 
@@ -820,8 +822,11 @@ export class AdbBridge {
         ClipboardHelper.clearDeploymentCache(cachedSerial);
         PinchHelper.clearDeploymentCache(cachedSerial);
         InspectHelper.clearDeploymentCache(cachedSerial);
+        SliceHelper.clearDeploymentCache(cachedSerial);
+        SubconsciousAnomalyRadar.clearIncidentCache(cachedSerial);
       }
     }
+    SubconsciousAnomalyRadar.pruneIncidentCache(currentSerials);
     this.devicePruneListener?.(currentSerials);
 
     if (this.cachedActiveSerial && !currentSerials.has(this.cachedActiveSerial)) {

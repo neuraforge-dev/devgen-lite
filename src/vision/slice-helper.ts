@@ -510,8 +510,13 @@ export interface SliceCaptureOptions {
  * Uses the exact same SHA-256 verified `DexDeployer` caching pattern as `PinchHelper`/`InspectHelper`.
  */
 export class SliceHelper {
-  static clearDeploymentCache(): void {
-    cachedSliceDeployer = undefined;
+  static clearDeploymentCache(serial?: string): void {
+    if (serial) {
+      cachedSliceDeployer?.clearDeploymentCache(serial);
+    } else {
+      cachedSliceDeployer?.clearDeploymentCache();
+      cachedSliceDeployer = undefined;
+    }
   }
 
   static async captureContactSheet(

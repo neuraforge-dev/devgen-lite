@@ -525,6 +525,7 @@ export async function handleTouchTool(
             const targetPackage = ctx.resolveTargetPackage(args.targetPackage);
             if (args.clearFirst === true) {
               const clearCount = args.clearCount !== undefined ? parseNumeric(args.clearCount, 'clearCount') : undefined;
+              ctx.invalidateSettledFreshness(serial);
               await ctx.touchEngine.clearFocusedInput(clearCount, serial, targetPackage);
             } else if (args.clearCount !== undefined) {
               throw new Error('Parameter "clearCount" requires "clearFirst: true".');

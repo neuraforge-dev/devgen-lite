@@ -56,14 +56,13 @@ function resolveRoundedCropExtents(options: CropExtent): RoundedCropExtent {
 
 export class ScreenCaptureService {
   private bridge: AdbBridge;
-  private lastCapturedFrame?: {
+  private lastCapturedFrames: Map<string, {
     buffer: Buffer;
     parsedPng?: PNG;
     width: number;
     height: number;
     timestamp: number;
-    serial: string;
-  };
+  }> = new Map();
 
   constructor(bridge?: AdbBridge) {
     this.bridge = bridge || new AdbBridge();
@@ -98,6 +97,10 @@ export class ScreenCaptureService {
    * Parses dimensions directly from PNG header and formats it for multimodal AI in-memory.
    */
   async captureFrame(options: CaptureOptions = {}): Promise<CapturedFrame> {
+    return (await this.captureFrameInternal(options)).frame;
+  }
+
+  private async captureFrameInternal(options: CaptureOptions = {}): Promise<{ frame: CapturedFrame; parsedPng?: PNG }> {
     if (options.signal?.aborted) {
       throw createAbortError('Screen capture aborted');
     }
@@ -159,18 +162,20 @@ export class ScreenCaptureService {
     const orientation = width >= height ? 'landscape' : 'portrait';
     if (options.rawHashMatch !== undefined && rawHash === options.rawHashMatch) {
       return {
-        buffer,
-        base64: '',
-        rawHash,
-        shortCircuited: true,
-        width,
-        height,
-        scale: 1.0,
-        orientation,
-        aspectRatio: Number((width / height).toFixed(2)),
-        byteLength: buffer.length,
-        latencyMs,
-        timestamp: Date.now(),
+        frame: {
+          buffer,
+          base64: '',
+          rawHash,
+          shortCircuited: true,
+          width,
+          height,
+          scale: 1.0,
+          orientation,
+          aspectRatio: Number((width / height).toFixed(2)),
+          byteLength: buffer.length,
+          latencyMs,
+          timestamp: Date.now(),
+        },
       };
     }
     const sourcePng = decodePng(buffer);
@@ -225,34 +230,45 @@ export class ScreenCaptureService {
       ...(isBlank !== undefined ? { isBlank } : {}),
     };
 
-    // Cache the full unscaled raw frame so subsequent micro-cropping and optical shift comparisons
-    // always execute against 1:1 physical display coordinates and matching frame dimensions.
-    this.lastCapturedFrame = {
+    // Cache the full unscaled raw frame per device serial so subsequent micro-cropping and optical shift
+    // comparisons always execute against 1:1 physical display coordinates without cross-device races.
+    this.lastCapturedFrames.set(serial, {
       buffer,
       parsedPng: sourcePng,
       width,
       height,
       timestamp: result.timestamp,
-      serial,
-    };
+    });
 
-    return result;
+    return { frame: result, parsedPng: sourcePng };
   }
 
   /**
-   * Retrieves the most recent captured frame if still fresh within the specified TTL.
+   * Prunes cached raw frames for disconnected serials (`Set`), or clears all entries (`null`).
+   */
+  pruneCapturedFrames(activeSerials: ReadonlySet<string> | null): void {
+    if (activeSerials === null) {
+      this.lastCapturedFrames.clear();
+      return;
+    }
+    for (const serial of this.lastCapturedFrames.keys()) {
+      if (!activeSerials.has(serial)) {
+        this.lastCapturedFrames.delete(serial);
+      }
+    }
+  }
+
+  /**
+   * Retrieves the most recent captured frame for a device if still fresh within the specified TTL.
    * Useful for immediate pre-tap micro-cropping without incurring an extra network round-trip.
    */
   getLastCapturedFrame(
     serial: string,
     maxAgeMs = 400
   ): { buffer: Buffer; parsedPng?: PNG; width: number; height: number; timestamp: number } | undefined {
-    if (
-      this.lastCapturedFrame &&
-      this.lastCapturedFrame.serial === serial &&
-      Date.now() - this.lastCapturedFrame.timestamp < maxAgeMs
-    ) {
-      return this.lastCapturedFrame;
+    const cached = this.lastCapturedFrames.get(serial);
+    if (cached && Date.now() - cached.timestamp < maxAgeMs) {
+      return cached;
     }
     return undefined;
   }
@@ -347,13 +363,13 @@ export class ScreenCaptureService {
       return cropped;
     }
 
-    const fullFrame = await this.captureFrame({
+    const { frame: fullFrame, parsedPng } = await this.captureFrameInternal({
       serial: options.serial,
       skipBase64: true,
       ...(options.signal ? { signal: options.signal } : {}),
     });
     const cropped = ScreenCaptureService.cropRegionFromSource(
-      this.lastCapturedFrame?.parsedPng ?? fullFrame.buffer,
+      parsedPng ?? fullFrame.buffer,
       {
         ...options,
         screenWidth: fullFrame.width,

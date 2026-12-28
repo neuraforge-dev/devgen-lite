@@ -776,7 +776,7 @@ test('a settled contact response is self-sufficient as the terminal read and dis
   assert.equal(compact.totalClickables, 1);
 });
 
-test('handleTouchTool devgen_lite_dispatch_gesture action text with submit sends ENTER keyevent', async () => {
+test('handleTouchTool devgen_lite_input_keyboard action text with submit sends ENTER keyevent', async () => {
   const executedShells: string[] = [];
   const ctx = {
     bridge: {
@@ -1986,4 +1986,67 @@ test('handleTelemetryTool invalidates settled freshness on measureLaunchSpeed (i
     () => new TelemetryService({} as AdbBridge).collectTelemetry('com.example.app', 'tel-fresh-serial', ac.signal),
     (err: unknown) => err instanceof Error && err.name === 'AbortError'
   );
+});
+
+test('handleTouchTool clearFirst invalidates settled freshness before clearing and reading baseline', async () => {
+  const events: string[] = [];
+  let cachedFreshness: { xml: string; foregroundPackage: string; foregroundActivity: string; treePackage: string; consistent: boolean } | undefined = {
+    xml: '<hierarchy><node text="stale-pre-clear"/></hierarchy>',
+    foregroundPackage: pkg,
+    foregroundActivity: 'Main',
+    treePackage: pkg,
+    consistent: true,
+  };
+  let capturedBaselineXml: string | undefined;
+
+  const ctx = {
+    bridge: {
+      resolveActiveSerial: async () => 'clear-fresh-serial',
+    },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: (serial: string) => {
+      assert.equal(serial, 'clear-fresh-serial');
+      events.push('invalidate');
+      cachedFreshness = undefined;
+    },
+    readInteractionSource: async () => {
+      events.push('readBaseline');
+      if (cachedFreshness) {
+        return { ...cachedFreshness, readProvenance: 'REUSED_SETTLED_READ' };
+      }
+      return {
+        xml: '<hierarchy><node text="fresh-post-clear"/></hierarchy>',
+        foregroundPackage: pkg,
+        foregroundActivity: 'Main',
+        treePackage: pkg,
+        consistent: true,
+        readProvenance: 'LIVE_READ',
+      };
+    },
+    touchEngine: {
+      clearFocusedInput: async () => {
+        events.push('clear');
+        return 'Cleared';
+      },
+      inputText: async () => {
+        events.push('inputText');
+        return { success: true, durationMs: 5, details: 'Typed "new"', target: { method: 'typed' } };
+      },
+    },
+    observeContactOutcome: async (_serial: string, opts?: { baselineXml?: string }) => {
+      capturedBaselineXml = opts?.baselineXml;
+      return { settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null };
+    },
+  } as unknown as ServerContext;
+
+  await handleTouchTool(ctx, 'devgen_lite_input_text', {
+    text: 'new',
+    clearFirst: true,
+    settle: true,
+  });
+
+  assert.equal(events[0], 'invalidate', 'Settled freshness must be invalidated before clearFocusedInput');
+  assert.equal(events[1], 'clear', 'clearFocusedInput must run after freshness invalidation');
+  assert.equal(events[2], 'readBaseline', 'Baseline read must happen after clearing');
+  assert.match(capturedBaselineXml ?? '', /fresh-post-clear/, 'Baseline must not reuse pre-clear cached tree');
 });
