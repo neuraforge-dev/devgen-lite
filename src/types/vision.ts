@@ -58,18 +58,12 @@ export interface CapturedFrame {
   latencyMs: number;
   /** Host time after frame processing; not a device render timestamp. */
   timestamp: number;
-  /** Host start of the successful raw capture request; excludes any failed attempt. */
-  captureStartedAt?: number;
-  /** Host completion of the successful raw capture response, before PNG processing. */
-  captureCompletedAt?: number;
   /** Whether the frame is detected as completely blank/black (e.g. FLAG_SECURE window or display off) */
   isBlank?: boolean;
   /** Truncated SHA-256 hex digest of the raw PNG buffer returned by screencap */
   rawHash?: string;
   /** True when a matching rawHashMatch allowed skipping PNG decode, resize, blank scan, and re-encode */
   shortCircuited?: boolean;
-  /** Already-decoded PNG instance, populated only when includeDecodedPng is true */
-  decodedPng?: PNG;
 }
 
 export interface CaptureOptions {
@@ -85,8 +79,6 @@ export interface CaptureOptions {
   skipBase64?: boolean;
   /** Optional previous raw PNG hash; when matched after IHDR validation, skips decode/resize/blank-check */
   rawHashMatch?: string;
-  /** Optional internal hint to attach the decoded PNG object on CapturedFrame (avoids redundant re-decode) */
-  includeDecodedPng?: boolean;
   /** Optional AbortSignal for cancelling the underlying capture */
   signal?: AbortSignal;
 }

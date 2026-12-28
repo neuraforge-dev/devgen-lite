@@ -34,7 +34,7 @@ The runtime `tools/list` catalogue is authoritative: **7 tools**. `devgen_lite_h
 | `src/vision/screen-capture.ts` | `screencap` capture, aspect-preserving downscaling (1440 px default long-edge cap), cropping, and deduplication. |
 | `src/vision/png-codec.ts` | Safe single-pass PNG decode helper (`pngjs`). |
 | `src/vision/motion-tracker.ts` | Unified sampled MP4 contact-sheet orchestration (`capture_motion_reel` via `SliceHelper`), layout-shift sampling, and unlabeled clickable icon metadata. |
-| `src/types/operational-contract.ts` | Shared `CLONING_EVIDENCE_BOUNDARIES` and `OPERATIONAL_GUIDANCE` constants. |
+| `src/types/operational-contract.ts` | Shared `OPERATIONAL_GUIDANCE` constant. |
 
 ## MCP request & execution flow
 

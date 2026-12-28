@@ -84,7 +84,7 @@ export class FrictionLogger {
     if (!args || typeof args !== 'object') return undefined;
     const sanitized: Record<string, unknown> = {};
     const numericKeys = new Set([
-      'x', 'y', 'startX', 'startY', 'endX', 'endY', 'durationMs', 'timeoutMs',
+      'x', 'y', 'x2', 'y2', 'startX', 'startY', 'durationMs', 'timeoutMs',
       'maxWaitMs', 'sampleWindowMs', 'radius', 'limit', 'refreshRateHz', 'distanceFactor',
       'frameCount', 'tileMaxDim', 'maxDimension', 'iterations', 'keyCode',
     ]);

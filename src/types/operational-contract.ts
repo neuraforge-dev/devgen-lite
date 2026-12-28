@@ -1,15 +1,3 @@
-/** Additive response boundaries; detailed measurement provenance remains in each tool result. */
-export const CLONING_EVIDENCE_BOUNDARIES = {
-  motion: {
-    evidenceKind: 'PIXEL_CHANGE_TIMELINE',
-    screenAssociation: 'NOT_VERIFIED',
-    buildFreshness: 'NOT_VERIFIED',
-    originalAnimationParameters: 'NOT_RECOVERED',
-    finalFrameSettlement: 'NOT_VERIFIED',
-    visualBehavioralParity: 'NOT_VERIFIED',
-  },
-} as const;
-
 /** Point-of-use guidance, not a claim that all existing execution paths enforce these policies. */
 export const OPERATIONAL_GUIDANCE = [
   'TASK AUTHORITY & EVIDENCE CONTRACT (agent workflow guidance, not a global tool lock):',

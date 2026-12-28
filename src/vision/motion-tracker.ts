@@ -129,16 +129,6 @@ export class MotionTracker {
   }
 
   /**
-   * Downscales a PNG buffer by an integer factor, which the shared resampler clamps to 1-20, using
-   * single-pixel nearest-neighbour point sampling with no box averaging; a factor it cannot use
-   * (non-finite or <= 1) leaves the image at full size rather than guessing one.
-   * Delegates to ScreenCaptureService.downscaleBuffer for single source of truth (DRY).
-   */
-  static downscalePng(buf: Buffer, factor: number = 2): { buffer: Buffer; width: number; height: number } {
-    return ScreenCaptureService.downscaleBuffer(buf, { factor });
-  }
-
-  /**
    * Performs an interactive tap and immediately checks for visual ripple/pressed state feedback.
    * Compares micro-regions around touch coordinates before and immediately after contact.
    */
