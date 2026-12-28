@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-28
+
+### Added
+- Read-only CLI subcommands (`--help`, `--version`, `doctor`, and `doctor --print-config [standard|vscode|kilo]`) reusing `adb-bridge` helpers with zero disk writes and serial-redaction guidance (#94).
+- MCP tool `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) on all 8 registered tools (#95, #96).
+- New `devgen_lite_input_keyboard` tool (`text`, `key`, `dismiss_keyboard`) split cleanly from `devgen_lite_dispatch_gesture` (total: 8 tools), with runtime `TOOL_ALLOWED_PROPERTIES` rejection coverage for removed/cross-tool keys (#96).
+
+### Changed
+- Promoted `npx -y devgen-lite` to a top-level README Quickstart (with Windows `cmd /c` fallback and local-clone shadowing warning), updated `.agents/mcp_config.example.json`, and updated `SECURITY.md` supported version line from `1.0.x` to `1.1.x` (#94).
+- Rewrote tool descriptions with `adb`-replacement opening triggers, slimmed `initialize.instructions` (`3,274` → `1,174` chars on #95; `1,287` chars after #96), and kept full `OPERATIONAL_GUIDANCE` lazy-loaded inside the `devgen_lite_hardware_instrument` prompt (#95, #96).
+- Bumped `package.json` and `package-lock.json` to `1.1.5` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+
+### Fixed
+- `devgen_lite_input_keyboard`: `autoFocus: false` with a focus selector no longer forces `clearFirst = true` (#96).
+
+### Breaking Changes & Migration
+- **Tool split:** `text`, `key`, and `dismiss_keyboard` actions (and properties `text`, `keyCode`, `autoFocus`, `clearFirst`, `clearCount`, `submit`, `dismissKeyboard`, `verifyDelivery`) moved from `devgen_lite_dispatch_gesture` to `devgen_lite_input_keyboard`. Legacy `tap` + `text` fallback was removed; for unlabeled coordinate-only fields, tap via `devgen_lite_dispatch_gesture` first, then call `devgen_lite_input_keyboard` with `autoFocus: false`.
+- **Removed duplicate aliases:** `endX`, `endY`, `toX`, `toY` → use `x2`, `y2`; `tag`, `testTag` → use `targetTag`; `pressEnter` → use `submit`.
+
 ## [1.1.4] - 2026-12-28
 
 ### Added
