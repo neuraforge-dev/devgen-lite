@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-28
+
+### Security & Privacy
+- Fixed serial redaction regression in `src/mcp/server.ts` by passing the trimmed explicit or auto-resolved concrete device serial (`resolvedSerialForLog`, excluding `'default'`) as `extraSensitiveValues` into `FrictionLogger.sanitizeError()`, preventing serial exposure in MCP error responses and `stderr` diagnostic JSON (#111).
+- Fixed `FrictionLogger` allowlist lookup regression in `src/mcp/friction-logger.ts` by replacing plain-object `safeEnumValues` with a prototype-safe `Map<string, ReadonlySet<string>>`, preventing `TypeError` / JSON-RPC `-32603` errors when requests contain prototype property names (`constructor`, `toString`, `valueOf`, `__proto__`, `hasOwnProperty`) (#111).
+
+### Fixed
+- **Validation, Cancellation & Shell Verification (#111):**
+  - Rejected explicit non-string `args.action` values (`null`, numbers, booleans, objects, arrays) in both `devgen_lite_dispatch_gesture` and `devgen_lite_input_keyboard` before any tap, autofocus, or text side effects, while preserving omitted-`action` (`undefined`) inference.
+  - Threaded optional `AbortSignal` through `AdbBridge.getResolution()` and `AdbBridge.getKeyboardState()` (rethrowing abort errors even when `requireVisibilityEvidence` is `false`), forwarded `signal` to both probes in `dismissKeyboard()`, and added a post-`postState` abort check so cancelled dismissals never resolve as `dismissed`.
+  - Moved `assertShellOutputSucceeded()` to `src/device/adb-bridge.ts` (re-exported from `touch-engine.ts`, zero circular imports) and applied exit-0 error-stdout verification consistently across `typeLinesWithEnter` (`input text` and `keyevent 66`), clipboard paste (`keyevent 279`), `clearFocusedInput` batches, auto-submit (`keyevent 66`), and `dismissKeyboard` (`keyevent 4`).
+
+### Changed
+- Bumped `package.json` and `package-lock.json` to `2.0.3` (derived dynamically into `MCP_SERVER_VERSION`) and updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`.
+- Added regression tests in `src/testing/test-execution.ts` and `src/testing/test-mcp-safety.ts` (#111).
+
+### Validation Notes
+- Verified locally and in CI via `npm run check:privacy`, `npm run check`, stdio protocol handshake (`npm run test-mcp -- --protocol-only`), `npm pack --dry-run`, and `npm audit --omit=dev`. Live Android device smoke testing was **not** performed for this patch batch.
+
 ## [2.0.2] - 2026-12-28
 
 ### Security & Privacy
