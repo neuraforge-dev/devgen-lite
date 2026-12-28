@@ -2050,3 +2050,37 @@ test('handleTouchTool clearFirst invalidates settled freshness before clearing a
   assert.equal(events[2], 'readBaseline', 'Baseline read must happen after clearing');
   assert.match(capturedBaselineXml ?? '', /fresh-post-clear/, 'Baseline must not reuse pre-clear cached tree');
 });
+
+test('handleTouchTool forwards AbortSignal to tapWithFeedback when inspectFeedback is true', async () => {
+  const ac = new AbortController();
+  let seenSignal: AbortSignal | undefined;
+  const ctx = {
+    bridge: {
+      resolveActiveSerial: async () => 'tap-fb-serial',
+    },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: () => {},
+    readInteractionSource: async () => ({
+      xml: '<hierarchy/>',
+      foregroundPackage: pkg,
+      foregroundActivity: 'Main',
+      treePackage: pkg,
+      consistent: true,
+    }),
+    motionTracker: {
+      tapWithFeedback: async (opts: { signal?: AbortSignal }) => {
+        seenSignal = opts.signal;
+        return { feedbackDetected: false, diffPercent: 0, coordinate: { x: 10, y: 20 }, preBase64: '', postBase64: '', latencyMs: 5 };
+      },
+    },
+    observeContactOutcome: async () => ({ settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null }),
+  } as unknown as ServerContext;
+
+  await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', {
+    action: 'tap',
+    x: 10,
+    y: 20,
+    inspectFeedback: true,
+  }, ac.signal);
+  assert.equal(seenSignal, ac.signal);
+});

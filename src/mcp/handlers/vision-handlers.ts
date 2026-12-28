@@ -64,6 +64,7 @@ export async function handleVisionTool(
                   width,
                   height,
                   serial,
+                  ...(signal ? { signal } : {}),
                 }),
                 ctx.bridge.getFocusedApp(serial).catch(() => ({ packageName: '', activityName: '' })),
               ]);
@@ -145,6 +146,7 @@ export async function handleVisionTool(
                 maxDimension: effectiveMaxDimension,
                 checkBlank: true,
                 ...(rawHashMatch !== undefined ? { rawHashMatch } : {}),
+                ...(signal ? { signal } : {}),
               }),
               ctx.bridge.getFocusedApp(serial).catch(() => ({ packageName: '', activityName: '' })),
             ]);
@@ -414,6 +416,7 @@ export async function handleVisionTool(
                 const shiftRes = await ctx.motionTracker.detectLayoutShift({
                   sampleWindowMs,
                   serial,
+                  ...(signal ? { signal } : {}),
                 });
                 layoutShift = { status: 'AVAILABLE', data: shiftRes, reason: null };
                 lines.push(

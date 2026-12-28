@@ -827,6 +827,7 @@ export class AdbBridge {
       }
     }
     SubconsciousAnomalyRadar.pruneIncidentCache(currentSerials);
+    SliceHelper.pruneClipMetadata(currentSerials);
     this.devicePruneListener?.(currentSerials);
 
     if (this.cachedActiveSerial && !currentSerials.has(this.cachedActiveSerial)) {

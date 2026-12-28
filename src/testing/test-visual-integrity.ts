@@ -6,6 +6,7 @@ import type { ServerContext } from '../mcp/handlers/handler-context.js';
 import type { ScreenContext } from '../types/device.js';
 import { ScreenCaptureService } from '../vision/screen-capture.js';
 import { AdbBridge } from '../device/adb-bridge.js';
+import { DexDeployer } from '../touch/dex-deployer.js';
 import { MotionTracker } from '../vision/motion-tracker.js';
 import {
   SliceHelper,
@@ -1486,6 +1487,9 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     },
     startShell: () => {
       recordCalls++;
+      if (recordCalls === 1) {
+        return { promise: Promise.resolve(''), terminate: () => {} };
+      }
       throw new Error('screenrecord must not run when clipId is provided');
     },
     readBinaryStream: async () => sheetPng,
@@ -1522,9 +1526,13 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
 
   // Valid cached-clip surgical zoom-in skips screenrecord & triggerAction, keeps clip on device, and passes zero heuristic flags
   clipExists = true;
+  const step1Res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {});
+  assert.ok(step1Res);
+  const step1ClipId = String((step1Res.structuredContent as Record<string, unknown>).clipId);
+  const recordCallsBeforeReuse = recordCalls;
   commands.length = 0;
   const res = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    clipId: 'deadbeef1234',
+    clipId: step1ClipId,
     startMs: 200,
     endMs: 320,
     intervalMs: 16,
@@ -1532,12 +1540,12 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     triggerAction: { type: 'tap', x: 50, y: 50 },
   });
   assert.ok(res);
-  assert.equal(recordCalls, 0);
+  assert.equal(recordCalls, recordCallsBeforeReuse);
   assert.deepEqual(invalidated, [], 'clipId reuse must not trigger input or invalidate settled freshness');
   assert.equal(commands.some((c) => c.startsWith('input ')), false, 'triggerAction must be skipped on clipId reuse');
   const sliceCmd = commands.find((c) => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
-  assert.match(sliceCmd, /\/data\/local\/tmp\/devgen_clip_deadbeef1234\.mp4/);
+  assert.match(sliceCmd, new RegExp(`/data/local/tmp/devgen_clip_${step1ClipId}\\.mp4`));
   assert.match(sliceCmd, /intervalMs=16 startMs=200 endMs=320 telemetry=false$/);
   assert.doesNotMatch(sliceCmd, /autoTrim|autoCrop|focusPoint/);
   const cleanupCmd = commands.find((c) => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
@@ -1545,12 +1553,12 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
   assert.doesNotMatch(cleanupCmd, /devgen_clip_/, 'Reused cached clip must not be deleted');
 
   const sc = res.structuredContent as Record<string, unknown>;
-  assert.equal(sc.clipId, 'deadbeef1234');
+  assert.equal(sc.clipId, step1ClipId);
   assert.equal(sc.reusedClip, true);
   assert.equal(sc.activeWindowStartMs, 200);
   assert.equal(sc.activeWindowEndMs, 320);
   const text = res.content.find((item) => item.type === 'text')?.text ?? '';
-  assert.match(text, /reused clipId=deadbeef1234/);
+  assert.match(text, new RegExp(`reused clipId=${step1ClipId}`));
 });
 
 test('handleMotionTool invalidates settled freshness only for mutating calls and propagates AbortSignal', async () => {
@@ -1907,7 +1915,7 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
     ],
   };
   const step2 = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
-    clipId: 'cafebabe0001',
+    clipId: String(sc1.clipId),
     timestampsMs: [256, 64, 64, 192],
     maxPerSheet: 2,
   });
@@ -2063,6 +2071,189 @@ test('captureRegion does not mix frames across concurrent devices and prunes per
 
   service.pruneCapturedFrames(null);
   assert.equal(service.getLastCapturedFrame('dev-b'), undefined);
+});
+
+test('SliceHelper binds clipId metadata, scales Step 2 small crops against recorded size, handles fallback/rotation/missing metadata, and forwards AbortSignal', async () => {
+  SliceHelper.clearDeploymentCache();
+  const validPng = coloredFrameBuffer(200, 120, 30, 60, 90);
+  const validSliceJson = JSON.stringify({
+    status: 'ok',
+    decodeEngine: 'mediacodec',
+    videoDurationMs: 1200,
+    fps: 60,
+    frameCount: 2,
+    gridCols: 2,
+    gridRows: 1,
+    sheetWidth: 200,
+    sheetHeight: 120,
+    tileWidth: 99,
+    tileHeight: 120,
+    syncFallbackCount: 0,
+    duplicateFrameCount: 0,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1200, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  });
+
+  const seenSliceCmds: string[] = [];
+  const seenDeploySignals: Array<AbortSignal | undefined> = [];
+  let displaySize = 'cur=2880x1800';
+  let failNativeRecord = false;
+  const ac = new AbortController();
+  const origEnsureDeployed = DexDeployer.prototype.ensureDeployed;
+  DexDeployer.prototype.ensureDeployed = async function (b, s, opts) {
+    seenDeploySignals.push(opts?.signal);
+    return origEnsureDeployed.call(this, b, s, opts);
+  };
+
+  try {
+  const bridge = {
+    resolveActiveSerial: async (s?: string) => s ?? 'pad-serial',
+    executeShell: async (_serial: string, cmd: string) => {
+      if (cmd.includes('sha256sum ')) {
+        return '3d03654da1a84ad19dc8c40f244b9a8c5265f1894226ed129aceb4bd2e13d960  /data/local/tmp/devgen-lite-slice-cleanroom-3d03654da1a8.dex';
+      }
+      if (cmd.includes('dumpsys window displays')) {
+        return displaySize;
+      }
+      if (cmd.includes('echo EXISTS')) {
+        return 'EXISTS';
+      }
+      if (cmd.includes('devgen.DevGenSlice')) {
+        seenSliceCmds.push(cmd);
+        return validSliceJson;
+      }
+      return '';
+    },
+    startShell: (_serial: string, cmd: string) => {
+      if (failNativeRecord && cmd.includes('2880x1792')) {
+        return {
+          promise: Promise.reject(new Error('native encoder unsupported')),
+          terminate: () => {},
+        };
+      }
+      return { promise: Promise.resolve(''), terminate: () => {} };
+    },
+    readBinaryStream: async () => validPng,
+  } as unknown as AdbBridge;
+
+  // (a) Step 1 on 2880x1800 records at 1920x1200; Step 2 with small 400x400 crop scales against 1920x1200
+  const step1 = await SliceHelper.captureContactSheet(bridge, { serial: 'pad-serial', signal: ac.signal });
+  assert.deepEqual(step1.recordingSize, { width: 1920, height: 1200 });
+  assert.ok(seenDeploySignals.length >= 1 && seenDeploySignals[0] === ac.signal,
+    'SliceHelper must forward AbortSignal into DexDeployer.ensureDeployed');
+
+  const step2 = await SliceHelper.captureContactSheet(bridge, {
+    serial: 'pad-serial',
+    clipId: step1.clipId,
+    crop: { x: 1440, y: 900, width: 400, height: 400 },
+  });
+  assert.deepEqual(step2.recordingSize, { width: 1920, height: 1200 });
+  assert.match(seenSliceCmds[1], /\s960,600,267,267\b/, 'Step 2 crop must scale 2880->1920, not stay 1:1');
+
+  // (b) Step 1 native 2880 -> 1920 fallback saves 1920x1200 for Step 2
+  failNativeRecord = true;
+  seenSliceCmds.length = 0;
+  const fallbackStep1 = await SliceHelper.captureContactSheet(bridge, {
+    serial: 'pad-serial',
+    crop: { x: 100, y: 100, width: 400, height: 400 },
+  });
+  assert.deepEqual(fallbackStep1.recordingSize, { width: 1920, height: 1200 });
+  const fallbackStep2 = await SliceHelper.captureContactSheet(bridge, {
+    serial: 'pad-serial',
+    clipId: fallbackStep1.clipId,
+    crop: { x: 1440, y: 900, width: 400, height: 400 },
+  });
+  assert.deepEqual(fallbackStep2.recordingSize, { width: 1920, height: 1200 });
+  assert.match(seenSliceCmds[1], /\s960,600,267,267\b/);
+
+  // (c) Orientation change between Step 1 and Step 2 fails cleanly
+  displaySize = 'cur=1800x2880';
+  await assert.rejects(
+    () => SliceHelper.captureContactSheet(bridge, {
+      serial: 'pad-serial',
+      clipId: fallbackStep1.clipId,
+      crop: { x: 100, y: 100, width: 200, height: 200 },
+    }),
+    /orientation changed/i
+  );
+
+  // (d) Disconnect pruning clears metadata; missing metadata fails cleanly
+  displaySize = 'cur=2880x1800';
+  SliceHelper.pruneClipMetadata(new Set(['other-serial']));
+  await assert.rejects(
+    () => SliceHelper.captureContactSheet(bridge, {
+      serial: 'pad-serial',
+      clipId: fallbackStep1.clipId,
+      crop: { x: 100, y: 100, width: 200, height: 200 },
+    }),
+    /Metadata for cached clip.*unavailable/i
+  );
+  } finally {
+    DexDeployer.prototype.ensureDeployed = origEnsureDeployed;
+    SliceHelper.clearDeploymentCache();
+  }
+});
+
+test('vision and motion handlers forward AbortSignal and reject unknown triggerAction keys', async () => {
+  const ac = new AbortController();
+  let regionSignal: AbortSignal | undefined;
+  let frameSignal: AbortSignal | undefined;
+  let shiftSignal: AbortSignal | undefined;
+  const img = coloredFrameBuffer(10, 10, 100, 100, 100);
+
+  const ctx = {
+    bridge: {
+      resolveActiveSerial: async () => 'sig-serial',
+      getFocusedApp: async () => ({ packageName: 'com.example.app', activityName: 'Main' }),
+      getKeyboardState: async () => ({ isKeyboardOpen: false }),
+      readScreenContext: async () => ({
+        xml: '<hierarchy/>',
+        foregroundPackage: 'com.example.app',
+        foregroundActivity: 'Main',
+        treePackage: 'com.example.app',
+        consistent: true,
+      }),
+    },
+    resolveTargetPackage: (p: unknown) => p as string | undefined,
+    getSettledFreshness: () => undefined,
+    lastScreenVisualHash: new Map(),
+    captureService: {
+      captureRegion: async (opts: { signal?: AbortSignal }) => {
+        regionSignal = opts.signal;
+        return { base64: '', width: 10, height: 10, screenWidth: 100, screenHeight: 100, region: { x: 0, y: 0, width: 10, height: 10 }, byteLength: 0, latencyMs: 0, timestamp: Date.now() };
+      },
+      captureFrame: async (opts: { signal?: AbortSignal }) => {
+        frameSignal = opts.signal;
+        return { buffer: img, base64: '', width: 10, height: 10, scale: 1, orientation: 'portrait', aspectRatio: 1, byteLength: img.length, latencyMs: 0, timestamp: Date.now() };
+      },
+    },
+    motionTracker: {
+      detectLayoutShift: async (opts: { signal?: AbortSignal }) => {
+        shiftSignal = opts.signal;
+        return { hasLayoutShift: false, maxShiftPx: 0, shiftedCount: 0, risk: 'NONE', shifts: [], sampleWindowMs: 500, detectionMode: 'SEMANTIC_HIERARCHY' };
+      },
+    },
+  } as unknown as ServerContext;
+
+  await handleVisionTool(ctx, 'devgen_lite_capture_screen', { x: 0, y: 0, width: 10, height: 10 }, ac.signal);
+  await handleVisionTool(ctx, 'devgen_lite_capture_screen', {}, ac.signal);
+  await handleVisionTool(ctx, 'devgen_lite_inspect_screen', { trackLayoutShift: true }, ac.signal);
+  assert.equal(regionSignal, ac.signal);
+  assert.equal(frameSignal, ac.signal);
+  assert.equal(shiftSignal, ac.signal);
+
+  for (const badTrigger of [
+    { type: 'tap', x: 10, y: 10, extra: true },
+    { type: 'swipe', x1: 0, y1: 0, x2: 10, y2: 10, bogus: 1 },
+    { type: 'key', keycode: 4, extra: 'x' },
+  ]) {
+    await assert.rejects(
+      () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { triggerAction: badTrigger }),
+      /Invalid property/
+    );
+  }
 });
 
 

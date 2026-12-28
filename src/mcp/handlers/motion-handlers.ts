@@ -4,6 +4,20 @@ import type { MotionTriggerAction } from '../../types/vision.js';
 import { formatTriggerActionSummary, normalizeTimestampsMs, validateClipId } from '../../vision/slice-helper.js';
 
 const SAFE_KEYCODE_NAME_REGEX = /^[A-Z0-9_]+$/;
+const TRIGGER_ALLOWED_KEYS: Record<'tap' | 'swipe' | 'key', ReadonlySet<string>> = {
+  tap: new Set(['type', 'x', 'y']),
+  swipe: new Set(['type', 'x1', 'y1', 'x2', 'y2', 'durationMs']),
+  key: new Set(['type', 'keycode']),
+};
+
+function assertAllowedTriggerKeys(obj: Record<string, unknown>, type: 'tap' | 'swipe' | 'key'): void {
+  const allowed = TRIGGER_ALLOWED_KEYS[type];
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Invalid property "${key}" in triggerAction.${type}.`);
+    }
+  }
+}
 
 function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
   if (raw === undefined) return undefined;
@@ -13,6 +27,7 @@ function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
   const obj = raw as Record<string, unknown>;
   const type = obj.type;
   if (type === 'tap') {
+    assertAllowedTriggerKeys(obj, 'tap');
     const x = parseNumeric(obj.x, 'triggerAction.x');
     const y = parseNumeric(obj.y, 'triggerAction.y');
     if (x < 0 || y < 0) {
@@ -21,6 +36,7 @@ function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
     return { type: 'tap', x, y };
   }
   if (type === 'swipe') {
+    assertAllowedTriggerKeys(obj, 'swipe');
     const x1 = parseNumeric(obj.x1, 'triggerAction.x1');
     const y1 = parseNumeric(obj.y1, 'triggerAction.y1');
     const x2 = parseNumeric(obj.x2, 'triggerAction.x2');
@@ -34,6 +50,7 @@ function parseTriggerAction(raw: unknown): MotionTriggerAction | undefined {
     return { type: 'swipe', x1, y1, x2, y2, durationMs };
   }
   if (type === 'key') {
+    assertAllowedTriggerKeys(obj, 'key');
     const keycode = obj.keycode;
     if (typeof keycode === 'number') {
       if (!Number.isInteger(keycode) || keycode < 0) {
