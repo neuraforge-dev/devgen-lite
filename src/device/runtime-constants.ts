@@ -14,6 +14,23 @@ export const CLEAN_ROOM_SUPPORTED_SDK_LEVELS: readonly number[] = Object.freeze(
 export const UNSUPPORTED_SDK_LEVEL_MESSAGE =
   'Clean-room clipboard helper requires Android 14 (API 34); unsupported or unknown device API level failed closed.';
 
+/**
+ * Rejects ADB shell exit-0 stdout that reports a command failure (`Error:`, `Exception:`,
+ * `Usage:`, `command not found`, `Invalid argument`, `Unknown command`).
+ * When `sensitive` is true, omits raw stdout from the thrown error message.
+ */
+export function assertShellOutputSucceeded(output: string, context: string, sensitive = false): void {
+  if (
+    output &&
+    (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(output) ||
+      /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(output))
+  ) {
+    throw new Error(
+      sensitive ? `${context} failed [sensitive payload omitted]` : `${context} failed: ${output.trim()}`
+    );
+  }
+}
+
 /** Creates a standard AbortError so callers can distinguish cancellation from transport errors. */
 export function createAbortError(message = 'Operation aborted'): Error {
   const err = new Error(message);

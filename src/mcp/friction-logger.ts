@@ -122,7 +122,11 @@ export class FrictionLogger {
       values.add(value);
       values.add(JSON.stringify(value).slice(1, -1));
       values.add(Buffer.from(value, 'utf8').toString('base64'));
-      values.add(encodeURIComponent(value));
+      try {
+        values.add(encodeURIComponent(value));
+      } catch {
+        // Unpaired UTF-16 surrogate cannot be percent-encoded; preserve remaining redaction variants.
+      }
       values.add(value.replace(/ /g, '%s').replace(/'/g, "'\\''"));
     };
     const visit = (value: unknown, key?: string): void => {
@@ -133,6 +137,14 @@ export class FrictionLogger {
         addVariants(value);
         if (enumSet && normalized !== value) {
           addVariants(normalized);
+        }
+        if (/[\r\n]/.test(value)) {
+          for (const line of value.split(/\r?\n/)) {
+            const trimmedLine = line.trim();
+            if (trimmedLine.length >= 4 && !enumSet?.has(trimmedLine.toLowerCase())) {
+              addVariants(trimmedLine);
+            }
+          }
         }
       } else if (Array.isArray(value)) {
         value.forEach((item) => visit(item));

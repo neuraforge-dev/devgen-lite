@@ -101,7 +101,7 @@ async function typeLinesWithEnter(
     if (line.length > 0) {
       const escaped = escapeLineForAdb(line);
       const textOut = await bridge.executeShell(serial, `input text '${escaped}'`, undefined, true, signal);
-      assertShellOutputSucceeded(textOut, 'Text input');
+      assertShellOutputSucceeded(textOut, 'Text input', true);
     }
     // Press ENTER (keyevent 66) between multiline items
     if (i < lines.length - 1) {

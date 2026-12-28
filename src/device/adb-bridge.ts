@@ -26,6 +26,7 @@ import {
   SHELL_V2_UNAVAILABLE_MESSAGE,
   CLEAN_ROOM_SUPPORTED_SDK_LEVELS,
   UNSUPPORTED_SDK_LEVEL_MESSAGE,
+  assertShellOutputSucceeded,
   createAbortError,
   isAbortError,
   sleepAbortable,
@@ -35,6 +36,7 @@ export {
   SHELL_V2_UNAVAILABLE_MESSAGE,
   CLEAN_ROOM_SUPPORTED_SDK_LEVELS,
   UNSUPPORTED_SDK_LEVEL_MESSAGE,
+  assertShellOutputSucceeded,
   createAbortError,
   isAbortError,
   sleepAbortable,
@@ -69,21 +71,6 @@ export function assertSafeComponentName(component: string): void {
     );
   }
 }
-
-/**
- * Rejects ADB shell exit-0 stdout that reports a command failure (`Error:`, `Exception:`,
- * `Usage:`, `command not found`, `Invalid argument`, `Unknown command`).
- */
-export function assertShellOutputSucceeded(output: string, context: string): void {
-  if (
-    output &&
-    (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(output) ||
-      /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(output))
-  ) {
-    throw new Error(`${context} failed: ${output.trim()}`);
-  }
-}
-
 
 /**
  * Marker segments that identify a soft keyboard (IME) package by whole dotted segment rather

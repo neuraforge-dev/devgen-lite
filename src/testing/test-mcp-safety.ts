@@ -8099,3 +8099,138 @@ test('v2.0.2 audit regressions: resolved/padded serial redaction and prototype-s
     process.stderr.write = origWrite;
   }
 });
+
+test('v2.0.3 audit regressions: multiline redaction, sensitive input text MCP path, and lone UTF-16 surrogates', async () => {
+  // Finding 1 defense-in-depth: multiline per-line redaction without corrupting short lines or enums
+  const multilineCases = [
+    {
+      label: 'LF line 1',
+      payload: 'SYNTH_LF_LINE1\nSYNTH_LF_LINE2',
+      err: 'Text input failed: Error: bad SYNTH_LF_LINE1',
+      secret: 'SYNTH_LF_LINE1',
+    },
+    {
+      label: 'CRLF line 1',
+      payload: 'SYNTH_CRLF_LINE1\r\nSYNTH_CRLF_LINE2',
+      err: 'Text input failed: Error: bad SYNTH_CRLF_LINE1',
+      secret: 'SYNTH_CRLF_LINE1',
+    },
+    {
+      label: 'shell-escaped line 1',
+      payload: "SYNTH ONE'S\nSYNTH TWO",
+      err: "Text input failed: Error: bad SYNTH%sONE'\\''S",
+      secret: "SYNTH%sONE'\\''S",
+    },
+    {
+      label: 'URI-encoded line 1',
+      payload: 'SYNTH KEY=1\nSYNTH KEY=2',
+      err: `Text input failed: Error: bad ${encodeURIComponent('SYNTH KEY=1')}`,
+      secret: encodeURIComponent('SYNTH KEY=1'),
+    },
+    {
+      label: 'JSON-escaped line 1',
+      payload: 'SYNTH\\LINE"1\nSYNTH_LINE2',
+      err: `Text input failed: Error: bad ${JSON.stringify('SYNTH\\LINE"1').slice(1, -1)}`,
+      secret: JSON.stringify('SYNTH\\LINE"1').slice(1, -1),
+    },
+  ];
+  for (const c of multilineCases) {
+    const out = FrictionLogger.sanitizeError(c.err, { action: 'text', text: c.payload });
+    assert.equal(out.includes(c.secret), false, `${c.label} leaked: ${out}`);
+    assert.match(out, /\[REDACTED\]/, `${c.label} should redact line`);
+  }
+
+  // Short lines (< 4 chars) must not corrupt normal error words, while long lines still redact
+  const shortLineOut = FrictionLogger.sanitizeError(
+    'Invalid argument failed on token SECRET_TOKEN_999',
+    { action: 'text', text: 'a\nin\nSECRET_TOKEN_999' }
+  );
+  assert.equal(shortLineOut, 'Invalid argument failed on token [REDACTED]');
+
+  // Finding 3 direct: lone UTF-16 surrogates never throw URIError; valid emoji pairs remain unaffected
+  for (const args of [
+    { action: 'tap\uD800' },
+    { action: 'tap\uDC00' },
+    { action: 'tap', nested: { label: 'btn\uD800' } },
+    { action: 'tap', list: ['ok', 'bad\uDC00'] },
+  ]) {
+    const out = FrictionLogger.sanitizeError('Some error', args);
+    assert.equal(out, 'Some error');
+  }
+  const emojiSecret = 'EMOJI_SECRET_😀_42';
+  const emojiOut = FrictionLogger.sanitizeError(`Failed with ${emojiSecret}`, { action: 'text', text: emojiSecret });
+  assert.equal(emojiOut, 'Failed with [REDACTED]');
+
+  // End-to-end through real DevGenLiteMcpServer + in-memory Client
+  const stderrLines: string[] = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderrLines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+
+  const serverWrapper = new DevGenLiteMcpServer();
+  const internalServer = (serverWrapper as unknown as { server: Server }).server;
+  const line1 = 'SYNTH_MCP_LINE_ONE_8472';
+  const line2 = 'SYNTH_MCP_LINE_TWO_9134';
+  const partialPrefix = 'SYNTH_MCP_PARTIAL_PREFIX';
+
+  serverWrapper.bridge.resolveActiveSerial = async () => 'SAFE-DEV-001';
+  serverWrapper.bridge.invalidateHierarchyCache = () => {};
+  serverWrapper.readInteractionSource = async () => undefined;
+  serverWrapper.bridge.executeShell = async (_s: string, cmd: string) => {
+    if (cmd.startsWith('input text')) {
+      return `Error: invalid argument ${cmd.includes(partialPrefix) ? partialPrefix : line1}`;
+    }
+    return '';
+  };
+
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'audit-regression-client', version: '1.0.0' });
+  await internalServer.connect(st);
+  await client.connect(ct);
+  try {
+    // Finding 1 MCP multiline & partial single-line exit-0 error stdout
+    for (const payload of [`${line1}\n${line2}`, `${partialPrefix}_SUFFIX`]) {
+      const beforeCount = stderrLines.length;
+      const res = await client.callTool({
+        name: 'devgen_lite_input_keyboard',
+        arguments: { action: 'text', text: payload, autoFocus: false, verifyDelivery: false, settle: false },
+      });
+      assert.equal(res.isError, true);
+      const mcpText = (res.content as Array<{ text?: string }>)[0].text ?? '';
+      assert.match(mcpText, /Text input failed \[sensitive payload omitted\]/);
+      assert.equal(mcpText.includes(line1), false);
+      assert.equal(mcpText.includes(line2), false);
+      assert.equal(mcpText.includes(partialPrefix), false);
+      assert.equal(stderrLines.length, beforeCount + 1);
+      const logLine = stderrLines[stderrLines.length - 1];
+      assert.match(logLine, /Text input failed \[sensitive payload omitted\]/);
+      assert.equal(logLine.includes(line1), false);
+      assert.equal(logLine.includes(line2), false);
+      assert.equal(logLine.includes(partialPrefix), false);
+    }
+
+    // Finding 3 MCP lone UTF-16 surrogates (top-level, nested, array) do not throw -32603 and still log stderr
+    for (const badArgs of [
+      { action: 'tap\uD800' },
+      { action: 'tap\uDC00' },
+      { action: 'tap', nested: { label: 'btn\uD800' } },
+      { action: 'tap', list: ['ok', 'bad\uDC00'] },
+      { action: 'tap', targetLabel: 'btn\uD800' },
+    ]) {
+      const beforeCount = stderrLines.length;
+      const res = await client.callTool({ name: 'devgen_lite_dispatch_gesture', arguments: badArgs });
+      assert.equal(res.isError, true);
+      assert.equal(stderrLines.length, beforeCount + 1, 'stderr friction record must still be emitted');
+    }
+
+    // Subsequent valid request remains functional
+    const toolsRes = await client.listTools();
+    assert.equal(toolsRes.tools.length, 7);
+  } finally {
+    await client.close().catch(() => {});
+    await internalServer.close().catch(() => {});
+    process.stderr.write = origWrite;
+  }
+});
