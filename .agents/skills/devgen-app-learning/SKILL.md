@@ -12,7 +12,7 @@ Use `tools/list` for parameter signatures; never probe local config files for sc
 - `devgen_lite_dispatch_gesture`: tap, press_and_hold, swipe/scroll/fling, pinch, text, key, dismiss_keyboard.
 - `devgen_lite_wait_for_change`: skip after settled gestures; use after `settle: false`, `key`, or async changes.
 - `devgen_lite_capture_screen`: visual checks, WebViews, or crops (treat `isBlank: true` factually).
-- `devgen_lite_capture_motion_reel`: visual transition frames (`burst` or `high_fps` Contact Sheet).
+- `devgen_lite_capture_motion_reel`: unified adaptive 60fps MP4 PNG contact sheet (`autoTrim` & `autoCrop` default `true`, dynamic single-sheet grid, `clipId` re-slice, `1920px @ 12 Mbps` default).
 - `devgen_lite_extract_motion_physics`: numeric pixel-change % timeline without image tokens.
 - `devgen_lite_get_app_telemetry`: RAM/CPU/jank and optional cold/warm launch timing.
 
@@ -37,4 +37,4 @@ Use `tools/list` for parameter signatures; never probe local config files for sc
 Record per step: target, settle choice, `durationMs`, `settleNote` latency + `settleEvidence`, `postObservation`, and source. Evaluate silently (omit from user reports): `SELF-CHECK: I1 continuity | I2 dispatch is not outcome | I3 one settle per step | I4 durations not mixed | terminal=live-or-reused | VERDICT=GREEN-or-AMBER-or-RED`. Every cited number must name its source field.
 
 ## Boundaries & Session Discipline
-Read `evidenceBoundary` and provenance; optical captures and motion traces do not recover source design tokens or original animation parameters. Finish with a concise findings table (screen, evidence, limits, proposed remediation) separating observations from inferences. Do not create report/progress markdown files or claim live-device validation from unit tests.
+Read `evidenceBoundary` and provenance; optical captures and motion traces do not recover source design tokens or original animation parameters. For visual motion behavior, rely on 1–2 clean contact sheets (or `clipId` re-slicing), and read authorized app source code for exact animation alpha, duration, or easing tokens rather than inferring them from H.264 MP4 frames. Finish with a concise findings table (screen, evidence, limits, proposed remediation) separating observations from inferences. Do not create report/progress markdown files or claim live-device validation from unit tests.
