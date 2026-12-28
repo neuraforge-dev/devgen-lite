@@ -213,7 +213,7 @@ function stripDaemonBanner(output: string): string {
 /**
  * Discovers the ADB binary path with zero-configuration fallback for Windows / Android SDK.
  */
-function resolveDefaultAdbPath(customPath?: string): string {
+export function resolveDefaultAdbPath(customPath?: string): string {
   if (customPath) return customPath;
   if (process.env.ADB_PATH) return process.env.ADB_PATH;
 
@@ -419,6 +419,11 @@ export class AdbBridge {
   constructor(options: AdbBridgeOptions = {}) {
     this.adbPath = resolveDefaultAdbPath(options.adbPath);
     this.defaultTimeoutMs = options.defaultTimeoutMs || 15000;
+  }
+
+  /** Returns the resolved ADB executable path used by this bridge instance. */
+  getAdbPath(): string {
+    return this.adbPath;
   }
 
   /** Registers a listener notified when disconnected serials are pruned (`Set`) or all caches are cleared (`null`). */

@@ -77,6 +77,35 @@ flowchart LR
 
 ## Installation & Setup
 
+### Quickstart (`npx`)
+
+Confirm prerequisites first:
+
+```bash
+node -v        # requires ^22.13.0 || >=24.0.0
+adb devices    # must show an authorized device (state: device)
+```
+
+Add DevGen Lite to your MCP client configuration (see [`.agents/mcp_config.example.json`](.agents/mcp_config.example.json)):
+
+```json
+{
+  "mcpServers": {
+    "devgen-lite": {
+      "command": "npx",
+      "args": ["-y", "devgen-lite"],
+      "env": {}
+    }
+  }
+}
+```
+
+- **Windows fallback:** If your MCP client cannot spawn `npx` directly, use `"command": "cmd"` with `"args": ["/c", "npx", "-y", "devgen-lite"]`.
+- **Local clone caveat:** Do not run `npx -y devgen-lite` from inside a local clone of this repository — the local package name shadows the published npm package.
+- **Read-only CLI helpers:** Run `npx -y devgen-lite --help`, `--version`, `doctor`, or `doctor --print-config [standard|vscode|kilo]` to check Node, ADB, and device readiness without starting the MCP server or writing any files.
+
+### Build from Source / Development
+
 ```bash
 git clone https://github.com/neuraforge-dev/devgen-lite.git
 cd devgen-lite
@@ -89,7 +118,7 @@ adb devices
 npm run check
 ```
 
-Point your MCP client at the compiled `dist/mcp/index.js` using [`.agents/mcp_config.example.json`](.agents/mcp_config.example.json).
+Point your MCP client at the compiled `dist/mcp/index.js` using the local-build snippet under [Configuration](#configuration).
 
 Run the server directly from the compiled output (`dist/mcp/index.js`):
 
@@ -111,21 +140,7 @@ See [.env.example](.env.example) for the supported environment variables:
 | `DEVGEN_SLOW_TOOL_MS` | No | `5000` | Latency threshold (ms) above which a tool call emits a `LATENCY_SPIKE` diagnostic line to `stderr`. |
 | `DEVGEN_INCLUDE_RAW_CRASH_EXCERPT` | No | Disabled | Set to `1` or `true` to include raw Logcat crash excerpts (up to 4,000 chars) in local MCP crash alerts. Do **not** enable with remote/cloud MCP clients, as raw logcat can contain user text, tokens, or file paths. |
 
-**MCP client configuration** (see [.agents/mcp_config.example.json](.agents/mcp_config.example.json)):
-
-Published npm package (`devgen-lite`, one-command `npx`):
-
-```json
-{
-  "mcpServers": {
-    "devgen-lite": {
-      "command": "npx",
-      "args": ["-y", "devgen-lite"],
-      "env": {}
-    }
-  }
-}
-```
+**MCP client configuration:** For the published `npx -y devgen-lite` snippet, see [Quickstart (`npx`)](#quickstart-npx) and [`.agents/mcp_config.example.json`](.agents/mcp_config.example.json).
 
 Local build (from a cloned repository):
 
