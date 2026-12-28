@@ -586,13 +586,14 @@ export class DevGenLiteMcpServer implements ServerContext {
             throw new Error('Invalid argument "serial": must be a non-empty string.');
           }
           rawSerial = argsRecord.serial.trim();
+          resolvedSerialForLog = rawSerial;
         }
         const targetSerial = rawSerial ?? (
           this.bridge?.resolveActiveSerial
             ? await this.bridge.resolveActiveSerial(undefined)
             : 'default'
         );
-        resolvedSerialForLog = targetSerial !== 'default' ? targetSerial : undefined;
+        resolvedSerialForLog = targetSerial !== 'default' ? targetSerial : resolvedSerialForLog;
         const dispatchArgs: Record<string, unknown> = targetSerial !== 'default'
           ? { ...argsRecord, serial: targetSerial }
           : { ...argsRecord };
@@ -630,7 +631,11 @@ export class DevGenLiteMcpServer implements ServerContext {
 
       return result;
     } catch (err: unknown) {
-      const errorMessage = FrictionLogger.sanitizeError(err instanceof Error ? err.message : String(err), args as Record<string, unknown>);
+      const errorMessage = FrictionLogger.sanitizeError(
+        err instanceof Error ? err.message : String(err),
+        args as Record<string, unknown>,
+        resolvedSerialForLog ? [resolvedSerialForLog] : []
+      );
       const latencyMs = Date.now() - toolStartTime;
       FrictionLogger.record({
         timestamp: new Date().toISOString(),

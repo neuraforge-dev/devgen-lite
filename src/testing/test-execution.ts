@@ -2228,3 +2228,133 @@ test('v2.0.1 audit regressions: invalid gesture action, autofocus validation ord
     (err: unknown) => err instanceof Error && err.name === 'AbortError'
   );
 });
+
+test('v2.0.2 audit regressions: non-string action rejection, dismissKeyboard/getKeyboardState abort, and exit-0 shell error checks', async () => {
+  // #1: Non-string explicit action values must throw in both tools; omitted action still infers default
+  let tapCount = 0;
+  let typeCount = 0;
+  const actionCtx = {
+    bridge: { resolveActiveSerial: async () => 'dev-1', executeShell: async () => '' },
+    resolveTargetPackage: () => pkg,
+    invalidateSettledFreshness: () => {},
+    readInteractionSource: async () => undefined,
+    observeContactOutcome: async () => ({ settleNote: '', postReadProblem: '', driftAlert: '', anomaly: null }),
+    checkInteractionHealth: async () => '',
+    touchEngine: {
+      tap: async (x: number, y: number) => { tapCount++; return { success: true, target: { x, y }, durationMs: 10, details: 'ok' }; },
+      inputText: async () => { typeCount++; return { success: true, durationMs: 10, details: 'ok', target: { length: 2, method: 'typed' } }; },
+      clearFocusedInput: async () => 'ok',
+    },
+  } as unknown as ServerContext;
+
+  for (const badAction of [null, 123, false, {}, []]) {
+    await assert.rejects(
+      () => handleTouchTool(actionCtx, 'devgen_lite_dispatch_gesture', { action: badAction, x: 10, y: 20, settle: false }),
+      /must be a string/
+    );
+    await assert.rejects(
+      () => handleTouchTool(actionCtx, 'devgen_lite_input_keyboard', { action: badAction, text: 'hi', settle: false }),
+      /must be a string/
+    );
+  }
+  assert.equal(tapCount, 0);
+  assert.equal(typeCount, 0);
+
+  await handleTouchTool(actionCtx, 'devgen_lite_dispatch_gesture', { x: 10, y: 20, settle: false });
+  await handleTouchTool(actionCtx, 'devgen_lite_input_keyboard', { text: 'hi', settle: false });
+  assert.equal(tapCount, 1);
+  assert.equal(typeCount, 1);
+
+  // #4: dismissKeyboard forwards signal into both getKeyboardState probes and rejects on abort during final probe
+  const seenProbeSignals: Array<AbortSignal | undefined> = [];
+  const finalAbort = new AbortController();
+  let probeCall = 0;
+  const fakeDismissBridge = {
+    getKeyboardState: async (_s: string, _h?: number, _r?: boolean, sig?: AbortSignal) => {
+      seenProbeSignals.push(sig);
+      probeCall++;
+      if (probeCall === 1) {
+        return { isKeyboardOpen: true, keyboardVisible: true, keyboardHeight: 300, occludedY: 1700, probeSucceeded: true };
+      }
+      finalAbort.abort();
+      return { isKeyboardOpen: false, keyboardVisible: false, keyboardHeight: 0, occludedY: 2000, probeSucceeded: true };
+    },
+    invalidateHierarchyCache: () => {},
+    executeShell: async () => '',
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => AdbBridge.prototype.dismissKeyboard.call(fakeDismissBridge, 'dev-1', finalAbort.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  assert.deepEqual(seenProbeSignals, [finalAbort.signal, finalAbort.signal]);
+
+  // getKeyboardState rethrows AbortError even when requireVisibilityEvidence is false
+  const probeAbort = new AbortController();
+  const fakeKbBridge = {
+    getResolution: async () => ({ width: 1080, height: 2400 }),
+    executeShell: async (_s: string, _cmd: string, _t?: number, _sens?: boolean, sig?: AbortSignal) => {
+      assert.equal(sig, probeAbort.signal);
+      probeAbort.abort();
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    },
+  } as unknown as AdbBridge;
+  await assert.rejects(
+    () => AdbBridge.prototype.getKeyboardState.call(fakeKbBridge, 'dev-1', undefined, false, probeAbort.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+
+  // #6: exit-0 error stdout rejected across typeLinesWithEnter, clearFocusedInput, paste keyevent 279, auto-submit 66, and dismissKeyboard 4
+  const errStdoutBridge = {
+    resolveActiveSerial: async () => 'dev-1',
+    invalidateHierarchyCache: () => {},
+    executeShell: async () => 'Error: Invalid argument',
+  } as unknown as AdbBridge;
+  const errEngine = new TouchEngine(errStdoutBridge);
+  await assert.rejects(() => errEngine.inputText('hello', { verifyDelivery: false }), /Text input failed/);
+  await assert.rejects(() => errEngine.inputText('a\nb', { verifyDelivery: false }), /Text input failed/);
+  await assert.rejects(() => errEngine.clearFocusedInput(5, 'dev-1'), /Clear focused input failed/);
+
+  // Auto-submit keyevent 66
+  const submitCtx = {
+    ...actionCtx,
+    bridge: { resolveActiveSerial: async () => 'dev-1', executeShell: async () => 'Error: Invalid argument' },
+  } as unknown as ServerContext;
+  await assert.rejects(
+    () => handleTouchTool(submitCtx, 'devgen_lite_input_keyboard', { action: 'text', text: 'hi', submit: true, settle: false }),
+    /Auto-submit keyevent 66 failed/
+  );
+
+  // Paste keyevent 279 (clean-room clipboard seam via mock)
+  let sawPasteErr = false;
+  const origSetStdin = (await import('../touch/clipboard-helper.js')).ClipboardHelper.setClipboardWithStdin;
+  const origClearDetail = (await import('../touch/clipboard-helper.js')).ClipboardHelper.clearClipboardWithDetail;
+  const { ClipboardHelper } = await import('../touch/clipboard-helper.js');
+  ClipboardHelper.setClipboardWithStdin = async () => true;
+  ClipboardHelper.clearClipboardWithDetail = async () => ({ status: 'CLEARED' });
+  try {
+    const pasteBridge = {
+      resolveActiveSerial: async () => 'dev-1',
+      invalidateHierarchyCache: () => {},
+      executeShell: async (_s: string, cmd: string) => cmd.includes('279') ? 'Error: Invalid argument' : '',
+    } as unknown as AdbBridge;
+    await new TouchEngine(pasteBridge).inputText('বাংলা', { verifyDelivery: false });
+  } catch (err) {
+    sawPasteErr = err instanceof Error && /Paste keyevent 279 failed/.test(err.message);
+  } finally {
+    ClipboardHelper.setClipboardWithStdin = origSetStdin;
+    ClipboardHelper.clearClipboardWithDetail = origClearDetail;
+  }
+  assert.equal(sawPasteErr, true, 'Paste keyevent 279 must reject exit-0 error stdout');
+
+  // dismissKeyboard keyevent 4 exit-0 error stdout -> returns unknown (not dismissed)
+  const dismissErrBridge = {
+    getKeyboardState: async () => ({ isKeyboardOpen: true, keyboardVisible: true, keyboardHeight: 300, occludedY: 1700, probeSucceeded: true }),
+    invalidateHierarchyCache: () => {},
+    executeShell: async () => 'Error: Invalid argument',
+  } as unknown as AdbBridge;
+  const dismissErrRes = await AdbBridge.prototype.dismissKeyboard.call(dismissErrBridge, 'dev-1');
+  assert.equal(dismissErrRes.status, 'unknown');
+  assert.equal(dismissErrRes.backKeyDispatched, false);
+});

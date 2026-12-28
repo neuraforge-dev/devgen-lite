@@ -8028,3 +8028,74 @@ test('v2.0.1 audit regressions: serial binding rejects whitespace/non-string and
     'Invalid direction for tap action: fast'
   );
 });
+
+test('v2.0.2 audit regressions: resolved/padded serial redaction and prototype-safe FrictionLogger lookup', async () => {
+  // #3: Prototype property names (top-level and nested) must not throw TypeError
+  for (const key of ['constructor', 'toString', 'valueOf', '__proto__', 'hasOwnProperty']) {
+    assert.equal(FrictionLogger.sanitizeError('Some error', { [key]: 'abc' }), 'Some error');
+    assert.equal(FrictionLogger.sanitizeError('Some error', { nested: { [key]: 'abc' } }), 'Some error');
+  }
+
+  // #2 & #3 end-to-end through Server (both MCP response and stderr JSON)
+  const paddedSerial = '  SYNTH-SERIAL-98765  ';
+  const trimmedSerial = 'SYNTH-SERIAL-98765';
+  const autoSerial = 'AUTO-SERIAL-55555';
+  const stderrLines: string[] = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderrLines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    const app = Object.create(DevGenLiteMcpServer.prototype) as unknown as {
+      server: Server;
+      bridge: unknown;
+      resolveTargetPackage: () => undefined;
+      invalidateSettledFreshness: () => void;
+      telemetryService: unknown;
+      registerHandlers: () => void;
+    };
+    const server = new Server({ name: 'test', version: '2.0.2' }, { capabilities: { tools: {}, prompts: {} } });
+    const client = new Client({ name: 'client', version: '1.0.0' });
+    Object.assign(app, {
+      server,
+      bridge: { resolveActiveSerial: async (s?: string) => s ?? autoSerial },
+      resolveTargetPackage: () => undefined,
+      invalidateSettledFreshness: () => {},
+      telemetryService: {
+        collectTelemetry: async (_p: string | undefined, s: string) => {
+          throw new Error(`ADB command failed [-s ${s} shell dumpsys]`);
+        },
+      },
+    });
+    app.registerHandlers();
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+
+    // Padded explicit serial redacted in both MCP error response and stderr
+    const paddedRes = await client.callTool({ name: 'devgen_lite_get_app_telemetry', arguments: { serial: paddedSerial } });
+    assert.equal(paddedRes.isError, true);
+    const paddedText = (paddedRes.content as Array<{ text?: string }>)[0].text ?? '';
+    assert.equal(paddedText.includes(trimmedSerial), false);
+    assert.match(paddedText, /\[REDACTED\]/);
+    assert.equal(stderrLines[stderrLines.length - 1].includes(trimmedSerial), false);
+
+    // Auto-resolved omitted serial redacted in both MCP error response and stderr
+    const autoRes = await client.callTool({ name: 'devgen_lite_get_app_telemetry', arguments: {} });
+    assert.equal(autoRes.isError, true);
+    const autoText = (autoRes.content as Array<{ text?: string }>)[0].text ?? '';
+    assert.equal(autoText.includes(autoSerial), false);
+    assert.match(autoText, /\[REDACTED\]/);
+    assert.equal(stderrLines[stderrLines.length - 1].includes(autoSerial), false);
+
+    // Prototype key returns real validation error (not MCP -32603)
+    const protoRes = await client.callTool({ name: 'devgen_lite_get_app_telemetry', arguments: { constructor: 'abc' } });
+    assert.equal(protoRes.isError, true);
+    const protoText = (protoRes.content as Array<{ text?: string }>)[0].text ?? '';
+    assert.match(protoText, /Invalid argument "constructor"/);
+  } finally {
+    process.stderr.write = origWrite;
+  }
+});
