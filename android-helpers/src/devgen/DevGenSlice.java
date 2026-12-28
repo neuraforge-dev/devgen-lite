@@ -47,7 +47,7 @@ import java.io.RandomAccessFile;
  */
 public final class DevGenSlice {
     private static final int MIN_FRAME_COUNT = 2;
-    private static final int MAX_FRAME_COUNT = 24;
+    private static final int MAX_FRAME_COUNT = 30;
     private static final int DEFAULT_FRAME_COUNT = 6;
 
     private static final int MIN_TILE_MAX_DIM = 120;
@@ -57,11 +57,19 @@ public final class DevGenSlice {
     private static final int MIN_INTERVAL_MS = 16;
     private static final int MAX_INTERVAL_MS = 500;
     private static final long SHORT_ANIM_WINDOW_MS = 400L;
-    private static final int ADAPTIVE_SHORT_MAX_FRAMES = 9;
 
     private static final int MIN_PER_SHEET = 1;
-    private static final int MAX_PER_SHEET = 9;
-    private static final int DEFAULT_PER_SHEET = 9;
+    private static final int MAX_PER_SHEET = 30;
+    private static final int DEFAULT_PER_SHEET = 0;
+
+    private static final int MIN_CRISP_TILE_LONG_EDGE = 240;
+    private static final int FALLBACK_CRISP_TILE_LONG_EDGE = 180;
+    private static final int MAX_SHEET_DIM_PX = 4096;
+    private static final long MAX_SHEET_PIXELS = 12_000_000L;
+    private static final double TARGET_SHEET_ASPECT_MIN = 1.0;
+    private static final double TARGET_SHEET_ASPECT_MAX = 1.6;
+    private static final int FOCUS_PROBE_EDGE_MARGIN_PX = 8;
+    private static final int FOCUS_VIDEO_EDGE_MARGIN_PX = 24;
 
     private static final int BLANK_BLACK_THRESHOLD = 5;
     private static final int UNIFORM_CHANNEL_TOLERANCE = 2;
@@ -146,19 +154,45 @@ public final class DevGenSlice {
         }
     }
 
+    private static final class GridLayout {
+        final int cols;
+        final int rows;
+        final int tileW;
+        final int tileH;
+        final int sheetW;
+        final int sheetH;
+
+        GridLayout(int cols, int rows, int tileW, int tileH, int sheetW, int sheetH) {
+            this.cols = cols;
+            this.rows = rows;
+            this.tileW = tileW;
+            this.tileH = tileH;
+            this.sheetW = sheetW;
+            this.sheetH = sheetH;
+        }
+    }
+
     private static final class MotionAnalysis {
         final long windowStartMs;
         final long windowEndMs;
         final boolean autoTrimApplied;
         final boolean autoCropApplied;
         final CropSpec autoCrop;
+        final boolean touchesFocusEdge;
 
-        MotionAnalysis(long windowStartMs, long windowEndMs, boolean autoTrimApplied, boolean autoCropApplied, CropSpec autoCrop) {
+        MotionAnalysis(
+                long windowStartMs,
+                long windowEndMs,
+                boolean autoTrimApplied,
+                boolean autoCropApplied,
+                CropSpec autoCrop,
+                boolean touchesFocusEdge) {
             this.windowStartMs = windowStartMs;
             this.windowEndMs = windowEndMs;
             this.autoTrimApplied = autoTrimApplied;
             this.autoCropApplied = autoCropApplied;
             this.autoCrop = autoCrop;
+            this.touchesFocusEdge = touchesFocusEdge;
         }
     }
 
@@ -217,6 +251,7 @@ public final class DevGenSlice {
         }
 
         int frameCount;
+        boolean hasExplicitFrameCount = false;
         int tileMaxDim = DEFAULT_TILE_MAX_DIM;
         CropSpec cropSpec = null;
         int[] focusPoint = null;
@@ -232,6 +267,7 @@ public final class DevGenSlice {
                 frameCount = DEFAULT_FRAME_COUNT;
             } else {
                 frameCount = clamp(Integer.parseInt(args[2]), MIN_FRAME_COUNT, MAX_FRAME_COUNT);
+                hasExplicitFrameCount = true;
             }
             if (args.length >= 4 && args[3] != null && args[3].length() > 0) {
                 tileMaxDim = clamp(Integer.parseInt(args[3]), MIN_TILE_MAX_DIM, MAX_TILE_MAX_DIM);
@@ -340,13 +376,22 @@ public final class DevGenSlice {
                 probeCrop = buildFocusProbeCrop(focusPoint, videoW, videoH);
             }
 
+            CropSpec pass1AutoCrop = null;
+            boolean probeIsFocusWindow = (cropSpec == null && probeCrop != null);
             if (!hasExplicitWindow && durationMs > 0L && (effectiveAutoTrim || (autoCrop && cropSpec == null))) {
-                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, effectiveAutoTrim, autoCrop && cropSpec == null, probeCrop, cropSpec == null && probeCrop != null);
+                MotionAnalysis analysis = analyzeMotion(retriever, durationMs, effectiveAutoTrim, autoCrop && cropSpec == null, probeCrop, probeIsFocusWindow);
+                if (probeIsFocusWindow && analysis.touchesFocusEdge) {
+                    // Focus box clipped active motion (e.g. wide card); re-probe full frame.
+                    probeCrop = null;
+                    probeIsFocusWindow = false;
+                    analysis = analyzeMotion(retriever, durationMs, effectiveAutoTrim, autoCrop && cropSpec == null, null, false);
+                }
                 windowStartMs = analysis.windowStartMs;
                 windowEndMs = analysis.windowEndMs;
                 autoTrimApplied = analysis.autoTrimApplied;
                 if (analysis.autoCropApplied && analysis.autoCrop != null) {
-                    effectiveCrop = analysis.autoCrop;
+                    pass1AutoCrop = analysis.autoCrop;
+                    effectiveCrop = pass1AutoCrop;
                     autoCropApplied = true;
                 }
             }
@@ -358,9 +403,8 @@ public final class DevGenSlice {
                 candidateFrameCount = clamp(derived, MIN_FRAME_COUNT, MAX_FRAME_COUNT);
             } else if (autoTrimApplied && windowSpanMs > 0L && windowSpanMs <= SHORT_ANIM_WINDOW_MS
                     && frameCount <= DEFAULT_FRAME_COUNT) {
-                // Automatically tighten short active animations down to 16ms (up to a single 3x3 sheet).
                 int derived = (int) Math.floor((double) windowSpanMs / (double) MIN_INTERVAL_MS) + 1;
-                candidateFrameCount = clamp(derived, MIN_FRAME_COUNT, ADAPTIVE_SHORT_MAX_FRAMES);
+                candidateFrameCount = clamp(derived, MIN_FRAME_COUNT, MAX_FRAME_COUNT);
             }
 
             long[] candidateTimestamps = new long[candidateFrameCount];
@@ -384,7 +428,7 @@ public final class DevGenSlice {
                         dropSettledDuplicates,
                         autoCrop && cropSpec == null,
                         probeCrop,
-                        cropSpec == null && probeCrop != null,
+                        probeIsFocusWindow,
                         cropSpec,
                         tileMaxDim);
                 if (dropSettledDuplicates && plan.timestamps.length >= 1) {
@@ -396,33 +440,76 @@ public final class DevGenSlice {
                 } else {
                     recycleBitmapArray(plan.cachedTiles);
                 }
-                if (autoCrop && cropSpec == null && plan.autoCropApplied && plan.autoCrop != null) {
-                    effectiveCrop = plan.autoCrop;
-                    autoCropApplied = true;
+                if (autoCrop && cropSpec == null) {
+                    CropSpec pass2Crop = (plan.autoCropApplied && plan.autoCrop != null) ? plan.autoCrop : null;
+                    if (pass1AutoCrop != null && pass2Crop != null) {
+                        CropSpec union = unionCropSpecs(pass1AutoCrop, pass2Crop, videoW, videoH);
+                        effectiveCrop = union;
+                        autoCropApplied = (union != null);
+                    } else if (pass2Crop != null) {
+                        effectiveCrop = pass2Crop;
+                        autoCropApplied = true;
+                    }
                 }
             }
 
-            boolean allowMultiSheet = frameCount > maxPerSheet;
-            if (!allowMultiSheet && requestedTimestamps.length > maxPerSheet) {
-                int[] selectedIndices = selectMotionEnergyIndices(requestedTimestamps.length, motionEnergy, maxPerSheet);
-                long[] downTimestamps = new long[selectedIndices.length];
-                Bitmap[] downTiles = cachedTiles != null ? new Bitmap[selectedIndices.length] : null;
-                boolean[] downSync = cachedSyncFallback != null ? new boolean[selectedIndices.length] : null;
-                for (int i = 0; i < selectedIndices.length; i++) {
-                    int idx = selectedIndices[i];
-                    downTimestamps[i] = requestedTimestamps[idx];
-                    if (downTiles != null) {
-                        downTiles[i] = cachedTiles[idx];
-                        cachedTiles[idx] = null;
+            int refSrcW = (effectiveCrop != null) ? effectiveCrop.w : (videoW > 0 ? videoW : DEFAULT_TILE_MAX_DIM);
+            int refSrcH = (effectiveCrop != null) ? effectiveCrop.h : (videoH > 0 ? videoH : DEFAULT_TILE_MAX_DIM);
+            int effectivePerSheet;
+            if (maxPerSheet > 0) {
+                effectivePerSheet = maxPerSheet;
+                boolean allowMultiSheet = frameCount > maxPerSheet;
+                if (!allowMultiSheet && requestedTimestamps.length > maxPerSheet) {
+                    int[] selectedIndices = selectMotionEnergyIndices(requestedTimestamps.length, motionEnergy, maxPerSheet);
+                    long[] downTimestamps = new long[selectedIndices.length];
+                    Bitmap[] downTiles = cachedTiles != null ? new Bitmap[selectedIndices.length] : null;
+                    boolean[] downSync = cachedSyncFallback != null ? new boolean[selectedIndices.length] : null;
+                    for (int i = 0; i < selectedIndices.length; i++) {
+                        int idx = selectedIndices[i];
+                        downTimestamps[i] = requestedTimestamps[idx];
+                        if (downTiles != null) {
+                            downTiles[i] = cachedTiles[idx];
+                            cachedTiles[idx] = null;
+                        }
+                        if (downSync != null) {
+                            downSync[i] = cachedSyncFallback[idx];
+                        }
                     }
-                    if (downSync != null) {
-                        downSync[i] = cachedSyncFallback[idx];
-                    }
+                    recycleBitmapArray(cachedTiles);
+                    requestedTimestamps = downTimestamps;
+                    cachedTiles = downTiles;
+                    cachedSyncFallback = downSync;
                 }
-                recycleBitmapArray(cachedTiles);
-                requestedTimestamps = downTimestamps;
-                cachedTiles = downTiles;
-                cachedSyncFallback = downSync;
+            } else {
+                GridLayout singleFit = solveBestGrid(requestedTimestamps.length, refSrcW, refSrcH, tileMaxDim);
+                if (singleFit != null) {
+                    effectivePerSheet = Math.max(1, requestedTimestamps.length);
+                } else {
+                    int maxFit = findMaxSingleSheetCapacity(requestedTimestamps.length, refSrcW, refSrcH, tileMaxDim);
+                    boolean forceMultiSheet = hasExplicitFrameCount && frameCount > maxFit;
+                    if (!forceMultiSheet && requestedTimestamps.length > maxFit) {
+                        int[] selectedIndices = selectMotionEnergyIndices(requestedTimestamps.length, motionEnergy, maxFit);
+                        long[] downTimestamps = new long[selectedIndices.length];
+                        Bitmap[] downTiles = cachedTiles != null ? new Bitmap[selectedIndices.length] : null;
+                        boolean[] downSync = cachedSyncFallback != null ? new boolean[selectedIndices.length] : null;
+                        for (int i = 0; i < selectedIndices.length; i++) {
+                            int idx = selectedIndices[i];
+                            downTimestamps[i] = requestedTimestamps[idx];
+                            if (downTiles != null) {
+                                downTiles[i] = cachedTiles[idx];
+                                cachedTiles[idx] = null;
+                            }
+                            if (downSync != null) {
+                                downSync[i] = cachedSyncFallback[idx];
+                            }
+                        }
+                        recycleBitmapArray(cachedTiles);
+                        requestedTimestamps = downTimestamps;
+                        cachedTiles = downTiles;
+                        cachedSyncFallback = downSync;
+                    }
+                    effectivePerSheet = maxFit;
+                }
             }
 
             int finalFrameCount = requestedTimestamps.length;
@@ -437,7 +524,7 @@ public final class DevGenSlice {
                     ? (int) Math.round((double) finalSpanMs / (double) (finalFrameCount - 1))
                     : 0;
 
-            int sheetCount = (finalFrameCount + maxPerSheet - 1) / maxPerSheet;
+            int sheetCount = (finalFrameCount + effectivePerSheet - 1) / effectivePerSheet;
             int firstGridCols = 0;
             int firstGridRows = 0;
             int firstSheetWidth = 0;
@@ -454,11 +541,16 @@ public final class DevGenSlice {
             Typeface badgeTypeface = loadBadgeTypeface();
 
             for (int s = 0; s < sheetCount; s++) {
-                int sheetFrameStart = s * maxPerSheet;
-                int sheetFrameCount = Math.min(maxPerSheet, finalFrameCount - sheetFrameStart);
-                int[] layout = resolveGridLayout(sheetFrameCount);
-                int gridCols = layout[0];
-                int gridRows = layout[1];
+                int sheetFrameStart = s * effectivePerSheet;
+                int sheetFrameCount = Math.min(effectivePerSheet, finalFrameCount - sheetFrameStart);
+                GridLayout solved = solveBestGrid(sheetFrameCount, refSrcW, refSrcH, tileMaxDim);
+                if (solved == null) {
+                    solved = solveGridLayout(sheetFrameCount, refSrcW, refSrcH, tileMaxDim, MIN_TILE_MAX_DIM);
+                }
+                int gridCols = solved != null ? solved.cols : 1;
+                int gridRows = solved != null ? solved.rows : sheetFrameCount;
+                int solvedTileW = solved != null ? solved.tileW : computeTileSize(refSrcW, refSrcH, tileMaxDim)[0];
+                int solvedTileH = solved != null ? solved.tileH : computeTileSize(refSrcW, refSrcH, tileMaxDim)[1];
                 String sheetPath = resolveSheetPath(outputPngPath, s, sheetCount);
 
                 Bitmap sheet = null;
@@ -517,12 +609,21 @@ public final class DevGenSlice {
 
                             int srcW = cropped.getWidth();
                             int srcH = cropped.getHeight();
-                            if (globalIdx == 0) {
-                                int[] tileSize = computeTileSize(srcW, srcH, tileMaxDim);
-                                tileWidth = tileSize[0];
-                                tileHeight = tileSize[1];
-                            }
                             if (localIdx == 0) {
+                                int tw = solvedTileW;
+                                int th = solvedTileH;
+                                // If decoded crop dimensions differ from metadata fallback, solve accurately once.
+                                if (s == 0 && (srcW != refSrcW || srcH != refSrcH) && effectiveCrop == null) {
+                                    GridLayout recalc = solveBestGrid(sheetFrameCount, srcW, srcH, tileMaxDim);
+                                    if (recalc != null) {
+                                        gridCols = recalc.cols;
+                                        gridRows = recalc.rows;
+                                        tw = recalc.tileW;
+                                        th = recalc.tileH;
+                                    }
+                                }
+                                tileWidth = tw;
+                                tileHeight = th;
                                 sheetWidth = gridCols * tileWidth + Math.max(0, gridCols - 1) * GRID_GAP_PX;
                                 sheetHeight = gridRows * tileHeight + Math.max(0, gridRows - 1) * GRID_GAP_PX;
                                 sheet = Bitmap.createBitmap(sheetWidth, sheetHeight, Bitmap.Config.ARGB_8888);
@@ -1211,6 +1312,7 @@ public final class DevGenSlice {
         int unionMinY = Integer.MAX_VALUE;
         int unionMaxX = -1;
         int unionMaxY = -1;
+        boolean touchesFocusEdge = false;
 
         for (int i = 0; i < probeCount; i++) {
             long us = probeMs[i] * 1000L;
@@ -1253,6 +1355,10 @@ public final class DevGenSlice {
                             if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
                             if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
                         }
+                        if (probeIsFocusWindow && probeCrop != null && diff.maxX >= diff.minX && diff.maxY >= diff.minY
+                                && diffTouchesFocusEdge(diff, probeCrop, rawW, rawH, thumbW, thumbH)) {
+                            touchesFocusEdge = true;
+                        }
                     }
                 }
 
@@ -1268,7 +1374,7 @@ public final class DevGenSlice {
         }
 
         if (firstActiveIdx < 0) {
-            return new MotionAnalysis(0L, durationMs, false, false, null);
+            return new MotionAnalysis(0L, durationMs, false, false, null, false);
         }
 
         long winStart = 0L;
@@ -1294,26 +1400,154 @@ public final class DevGenSlice {
             cropApplied = (autoCropSpec != null);
         }
 
-        return new MotionAnalysis(winStart, winEnd, trimApplied, cropApplied, autoCropSpec);
+        return new MotionAnalysis(winStart, winEnd, trimApplied, cropApplied, autoCropSpec, touchesFocusEdge);
     }
 
-    private static int[] resolveGridLayout(int count) {
-        if (count <= 1) {
-            return new int[] { 1, 1 };
+    private static boolean diffTouchesFocusEdge(
+            DiffResult diff,
+            CropSpec probeCrop,
+            int rawW,
+            int rawH,
+            int thumbW,
+            int thumbH) {
+        if (probeCrop == null || rawW <= 0 || rawH <= 0 || thumbW <= 0 || thumbH <= 0) {
+            return false;
         }
-        if (count == 2) {
-            return new int[] { 2, 1 };
+        double sx = (double) probeCrop.w / (double) thumbW;
+        double sy = (double) probeCrop.h / (double) thumbH;
+        int vidLeft = (int) Math.floor(diff.minX * sx);
+        int vidTop = (int) Math.floor(diff.minY * sy);
+        int vidRight = probeCrop.w - (int) Math.ceil((diff.maxX + 1) * sx);
+        int vidBottom = probeCrop.h - (int) Math.ceil((diff.maxY + 1) * sy);
+
+        boolean checkLeft = probeCrop.x > 0;
+        boolean checkTop = probeCrop.y > 0;
+        boolean checkRight = (probeCrop.x + probeCrop.w) < rawW;
+        boolean checkBottom = (probeCrop.y + probeCrop.h) < rawH;
+
+        if (checkLeft && (diff.minX <= FOCUS_PROBE_EDGE_MARGIN_PX || vidLeft <= FOCUS_VIDEO_EDGE_MARGIN_PX)) {
+            return true;
         }
-        if (count == 3) {
-            return new int[] { 3, 1 };
+        if (checkTop && (diff.minY <= FOCUS_PROBE_EDGE_MARGIN_PX || vidTop <= FOCUS_VIDEO_EDGE_MARGIN_PX)) {
+            return true;
         }
-        if (count == 4) {
-            return new int[] { 2, 2 };
+        if (checkRight && ((thumbW - 1 - diff.maxX) <= FOCUS_PROBE_EDGE_MARGIN_PX || vidRight <= FOCUS_VIDEO_EDGE_MARGIN_PX)) {
+            return true;
         }
-        if (count <= 6) {
-            return new int[] { 3, 2 };
+        if (checkBottom && ((thumbH - 1 - diff.maxY) <= FOCUS_PROBE_EDGE_MARGIN_PX || vidBottom <= FOCUS_VIDEO_EDGE_MARGIN_PX)) {
+            return true;
         }
-        return new int[] { 3, 3 };
+        return false;
+    }
+
+    private static CropSpec unionCropSpecs(CropSpec a, CropSpec b, int rawW, int rawH) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        int left = clamp(Math.min(a.x, b.x), 0, Math.max(0, rawW - 1));
+        int top = clamp(Math.min(a.y, b.y), 0, Math.max(0, rawH - 1));
+        int right = clamp(Math.max(a.x + a.w, b.x + b.w), left + 1, rawW);
+        int bottom = clamp(Math.max(a.y + a.h, b.y + b.h), top + 1, rawH);
+        int w = Math.max(1, right - left);
+        int h = Math.max(1, bottom - top);
+        if (rawW > 0 && rawH > 0) {
+            double areaRatio = ((double) w * (double) h) / ((double) rawW * (double) rawH);
+            if (areaRatio >= AUTO_CROP_MAX_AREA_RATIO) {
+                return null;
+            }
+        }
+        return new CropSpec(left, top, w, h);
+    }
+
+    private static GridLayout solveBestGrid(int count, int srcW, int srcH, int tileMaxDim) {
+        GridLayout primary = solveGridLayout(count, srcW, srcH, tileMaxDim, MIN_CRISP_TILE_LONG_EDGE);
+        if (primary != null) {
+            return primary;
+        }
+        return solveGridLayout(count, srcW, srcH, tileMaxDim, FALLBACK_CRISP_TILE_LONG_EDGE);
+    }
+
+    private static int findMaxSingleSheetCapacity(int requestedCount, int srcW, int srcH, int tileMaxDim) {
+        int upper = Math.min(requestedCount, MAX_FRAME_COUNT);
+        for (int k = upper; k >= 2; k--) {
+            if (solveBestGrid(k, srcW, srcH, tileMaxDim) != null) {
+                return k;
+            }
+        }
+        return 1;
+    }
+
+    private static GridLayout solveGridLayout(int count, int srcW, int srcH, int tileMaxDim, int minCrispLongEdge) {
+        int n = Math.max(1, count);
+        int safeW = Math.max(1, srcW);
+        int safeH = Math.max(1, srcH);
+        double maxSrc = (double) Math.max(safeW, safeH);
+        double baseMaxScale = Math.min(1.0, (double) tileMaxDim / maxSrc);
+
+        GridLayout best = null;
+        double bestScore = -1.0;
+
+        for (int cols = 1; cols <= n; cols++) {
+            int rows = (n + cols - 1) / cols;
+            int gapW = Math.max(0, cols - 1) * GRID_GAP_PX;
+            int gapH = Math.max(0, rows - 1) * GRID_GAP_PX;
+            int availW = MAX_SHEET_DIM_PX - gapW;
+            int availH = MAX_SHEET_DIM_PX - gapH;
+            if (availW <= 0 || availH <= 0) {
+                continue;
+            }
+            double scaleW = (double) availW / ((double) cols * (double) safeW);
+            double scaleH = (double) availH / ((double) rows * (double) safeH);
+            double areaScale = Math.sqrt((double) MAX_SHEET_PIXELS / ((double) cols * (double) safeW * (double) rows * (double) safeH));
+            double scale = Math.min(baseMaxScale, Math.min(scaleW, Math.min(scaleH, areaScale)));
+            if (scale <= 0.0) {
+                continue;
+            }
+            int tileW = Math.max(1, (int) Math.floor((double) safeW * scale));
+            int tileH = Math.max(1, (int) Math.floor((double) safeH * scale));
+            int sheetW = cols * tileW + gapW;
+            int sheetH = rows * tileH + gapH;
+            int shrinkGuard = 0;
+            while ((sheetW > MAX_SHEET_DIM_PX || sheetH > MAX_SHEET_DIM_PX
+                    || ((long) sheetW * (long) sheetH) > MAX_SHEET_PIXELS) && tileW > 1 && tileH > 1 && shrinkGuard < 200) {
+                double ratio = Math.min(0.98, Math.min(
+                        (double) availW / (double) Math.max(1, sheetW - gapW),
+                        (double) availH / (double) Math.max(1, sheetH - gapH)));
+                int nextW = Math.max(1, Math.min(tileW - 1, (int) Math.floor((double) tileW * ratio)));
+                int nextH = Math.max(1, (int) Math.round((double) safeH * ((double) nextW / (double) safeW)));
+                tileW = nextW;
+                tileH = nextH;
+                sheetW = cols * tileW + gapW;
+                sheetH = rows * tileH + gapH;
+                shrinkGuard++;
+            }
+            if (sheetW > MAX_SHEET_DIM_PX || sheetH > MAX_SHEET_DIM_PX
+                    || ((long) sheetW * (long) sheetH) > MAX_SHEET_PIXELS) {
+                continue;
+            }
+            if (Math.max(tileW, tileH) < minCrispLongEdge) {
+                continue;
+            }
+
+            long tileArea = (long) tileW * (long) tileH;
+            double wasteRatio = (double) (cols * rows - n) / (double) (cols * rows);
+            double sheetAspect = (double) sheetW / (double) Math.max(1, sheetH);
+            double aspectPenalty = 0.0;
+            if (sheetAspect < TARGET_SHEET_ASPECT_MIN) {
+                aspectPenalty = Math.log(TARGET_SHEET_ASPECT_MIN / Math.max(0.05, sheetAspect));
+            } else if (sheetAspect > TARGET_SHEET_ASPECT_MAX) {
+                aspectPenalty = Math.log(sheetAspect / TARGET_SHEET_ASPECT_MAX);
+            }
+            double score = (double) tileArea * (1.0 - 0.12 * wasteRatio) / (1.0 + 0.18 * aspectPenalty);
+            if (best == null || score > bestScore) {
+                bestScore = score;
+                best = new GridLayout(cols, rows, tileW, tileH, sheetW, sheetH);
+            }
+        }
+        return best;
     }
 
     private static Typeface loadBadgeTypeface() {

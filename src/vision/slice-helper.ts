@@ -12,7 +12,7 @@ import type {
   MotionTriggerResult,
 } from '../types/vision.js';
 
-const SLICE_DEX_SHA256 = '38a60a8f64cca638e21009784dc28cab288ac23c143b69691761c58bb34960fa';
+const SLICE_DEX_SHA256 = '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607';
 const SLICE_REMOTE_DEX_PATH = `/data/local/tmp/devgen-lite-slice-cleanroom-${SLICE_DEX_SHA256.slice(0, 12)}.dex`;
 const SLICE_BIT_RATE = 20_000_000;
 const MAX_RECORDING_LONG_EDGE = 2880;
@@ -25,13 +25,12 @@ const MIN_HIGH_FPS_DURATION_MS = 1000;
 const MAX_HIGH_FPS_DURATION_MS = 5000;
 const DEFAULT_HIGH_FPS_FRAME_COUNT = 6;
 const MIN_HIGH_FPS_FRAME_COUNT = 2;
-const MAX_HIGH_FPS_FRAME_COUNT = 24;
+const MAX_HIGH_FPS_FRAME_COUNT = 30;
 const DEFAULT_TILE_MAX_DIM = 720;
 const MIN_TILE_MAX_DIM = 120;
 const MAX_TILE_MAX_DIM = 1080;
 const MIN_INTERVAL_MS = 16;
 const MAX_INTERVAL_MS = 500;
-const MAX_TILES_PER_SHEET = 9;
 const DEFAULT_HIGH_FPS_TRIGGER_DELAY_MS = 300;
 const MIN_HIGH_FPS_TRIGGER_DELAY_MS = 100;
 const MAX_TRIGGER_DELAY_MS = 1000;
@@ -423,7 +422,7 @@ export class SliceHelper {
         ? Math.max(MIN_INTERVAL_MS, Math.min(Math.round(options.intervalMs), MAX_INTERVAL_MS))
         : undefined;
     const autoTrim = options.autoTrim ?? true;
-    const autoCrop = options.autoCrop ?? false;
+    const autoCrop = options.autoCrop ?? (options.crop === undefined);
 
     const mp4Path = `/data/local/tmp/devgen_clip_${clipId}.mp4`;
     if (reusedClip) {
@@ -572,7 +571,6 @@ export class SliceHelper {
         : 'none';
       const extraArgs: string[] = [
         `autoTrim=${autoTrim ? 'true' : 'false'}`,
-        `maxPerSheet=${MAX_TILES_PER_SHEET}`,
       ];
       if (intervalMs !== undefined) {
         extraArgs.push(`intervalMs=${intervalMs}`);
