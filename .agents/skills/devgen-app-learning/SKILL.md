@@ -9,7 +9,8 @@ Use `tools/list` for parameter signatures; never probe local config files for sc
 
 ## Tool Routing Cheat Sheet
 - `devgen_lite_inspect_screen`: default first step for structure, selectors, scroll areas, and state tags.
-- `devgen_lite_dispatch_gesture`: tap, press_and_hold, swipe/scroll/fling, pinch, text, key, dismiss_keyboard.
+- `devgen_lite_dispatch_gesture`: tap, press_and_hold, swipe/scroll/fling, pinch.
+- `devgen_lite_input_keyboard`: text, key, dismiss_keyboard (tap unlabeled fields first + `autoFocus: false`).
 - `devgen_lite_wait_for_change`: skip after settled gestures; use after `settle: false`, `key`, or async changes.
 - `devgen_lite_capture_screen`: visual checks, WebViews, or crops (treat `isBlank: true` factually).
 - `devgen_lite_capture_motion_reel`: deterministic 2-step 60fps MP4 PNG contact sheet (zero heuristics/dropping, `actualPtsMs` badges, multi-sheet spill): Step 1 full-frame (**always omit `crop`**; `durationMs: 1200`, `frameCount: 12`) returns `clipId`, `decodeEngine`, `fps`, `physicalSize`, `recordingSize`, `telemetryUnionBounds`, and verbatim raw YUV `16×16` `telemetry` rows in text + `structuredContent`; Step 2 re-slices `clipId` (`telemetry=false` automatically) with unclipped physical `crop` derived from `telemetryUnionBounds` and primary precision **`timestampsMs[]` picked directly from Step 1 encoded `tMs` values** (dense on active deltas, sparse/omitted on static holds). Prefer `timestampsMs[]` over `intervalMs` (VFR `screenrecord` clips can snap uniform targets to the same PTS, creating duplicate tiles). `<=640px` native `2880px @ 20 Mbps` capture is an optional new re-record only after Step 1 `telemetryUnionBounds` confirms fit.

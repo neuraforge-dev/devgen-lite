@@ -8,12 +8,12 @@ No HTML/report exporters, general shell wrappers, session cleanup tools, or heur
 
 ## Runtime structure
 
-The runtime `tools/list` catalogue is authoritative: **7 tools**. `devgen_lite_hardware_instrument` is an MCP prompt, not a tool. See [README.md](README.md) for the operation catalogue rather than maintaining a duplicate parameter table.
+The runtime `tools/list` catalogue is authoritative: **8 tools**. `devgen_lite_hardware_instrument` is an MCP prompt, not a tool. See [README.md](README.md) for the operation catalogue rather than maintaining a duplicate parameter table.
 
 | Path | Responsibility |
 | --- | --- |
 | `src/mcp/index.ts` | CLI entrypoint with direct-execution guard and stdio server bootstrap. |
-| `src/mcp/server.ts` | `DevGenLiteMcpServer`: registers the 7 tools and 1 prompt, validates argument keys against `TOOL_ALLOWED_PROPERTIES`, owns per-device FIFO queues, settled-freshness window, crash/drift post-action observation, and graceful stdin/signal shutdown. |
+| `src/mcp/server.ts` | `DevGenLiteMcpServer`: registers the 8 tools and 1 prompt, validates argument keys against `TOOL_ALLOWED_PROPERTIES`, owns per-device FIFO queues, settled-freshness window, crash/drift post-action observation, and graceful stdin/signal shutdown. |
 | `src/mcp/handlers/handler-context.ts` | Shared `ServerContext` contract, settle description helpers, drift/crash alert formatting, and contact outcome collection. |
 | `src/mcp/handlers/touch-handlers.ts` | Delegates `devgen_lite_dispatch_gesture` actions to `TouchEngine` and `ClipboardHelper`. |
 | `src/mcp/handlers/vision-handlers.ts` | Delegates `devgen_lite_capture_screen`, `devgen_lite_inspect_screen`, and `devgen_lite_wait_for_change`. |
@@ -106,14 +106,14 @@ Evidence comparison evaluates live observations without a parity grade. Explicit
 
 | Stage | Command / Script | Scope |
 | --- | --- | --- |
-| Architecture gate | `npm run check:arch` (`scripts/check-architecture.mjs`, `scripts/test-architecture.mjs`) | AST verification of 7-tool catalogue, prohibited module/tool checks, `args` static access & schema parity, doc invariants, and mutation-fixture tests (43 tests). |
+| Architecture gate | `npm run check:arch` (`scripts/check-architecture.mjs`, `scripts/test-architecture.mjs`) | AST verification of 8-tool catalogue, prohibited module/tool checks, `args` static access & schema parity, doc invariants, and mutation-fixture tests (43 tests). |
 | DEX integrity & policy | `npm run verify:dex && npm run test:dex` (`scripts/verify-dex.mjs`, `scripts/test-dex-integrity.mjs`) | Verifies embedded DEX payloads against `android-helpers/dex-manifest.json`, clean-room allowlist exactness, API 34 check ordering, and fail-closed `shell_v2` enforcement. |
 | Type checking | `tsc --noEmit` | Strict ES2022/NodeNext checks (`noUnusedLocals`, `noUnusedParameters`, `noImplicitReturns`, `noFallthroughCasesInSwitch`). |
 | Lint | `eslint src` | Type-aware `typescript-eslint` rules including `no-explicit-any`, `no-floating-promises`, `await-thenable`, and `no-misused-promises`. |
 | Build | `npm run build` | Cleans `dist/` (`scripts/clean-dist.mjs`) and compiles TypeScript with declarations. |
 | Unit suites | `test:context`, `test:visual`, `test:protocol:unit` | Device-independent `node:test` suites run via `tsx` covering operational contracts, execution semantics, visual/motion integrity, redaction, FIFO queuing, and `DexDeployer` SHA-256 / strict single-line / clean-room isolation checks. |
 | Privacy scan | `npm run check:privacy` (`scripts/check-privacy.mjs`) | Zero-dependency scan for credential patterns, private connection strings, internal IDE paths, and non-placeholder local home paths (run in CI prior to `npm run check`). |
-| Protocol smoke | `npm run test-mcp -- --protocol-only` | Launches compiled `dist/mcp/index.js` over stdio and checks MCP handshake + exact 7-tool catalogue without device calls. |
+| Protocol smoke | `npm run test-mcp -- --protocol-only` | Launches compiled `dist/mcp/index.js` over stdio and checks MCP handshake + exact 8-tool catalogue without device calls. |
 
 `npm run check` runs `check:arch`, `verify:dex`, `test:dex`, `tsc --noEmit`, `eslint src`, `build`, `test:context`, `test:visual`, and `test:protocol:unit`. `npm run test:all` runs `check:arch`, `test:context`, `test:visual`, and `test:protocol`. GitHub Actions (`.github/workflows/ci.yml`) runs `npm ci`, `npm audit --omit=dev --audit-level=high`, `npm run check:privacy`, `npm run check`, and `npm run test-mcp -- --protocol-only` on Node.js `22.x` and `24.x`.
 
@@ -155,12 +155,12 @@ Live-device behavior, timing/fidelity, security, package installation, and clien
   7. Restart the MCP server (`node dist/mcp/index.js`). Legacy `/data/local/tmp/devgen-lite-clip.dex` stays untouched at its separate path; any clean-room `/data/local/tmp/devgen-lite-clip-cleanroom-*.dex` file is inert once `legacyEmbedded` is active and should only be removed under separate explicit authorization.
   8. Complete git revert / branch alignment asynchronously after service restoration.
 - **Post-recovery verification:**
-  1. Confirm stdio MCP handshake succeeds and advertises the exact 7-tool catalogue.
+  1. Confirm stdio MCP handshake succeeds and advertises the exact 8-tool catalogue.
   2. Confirm `node scripts/verify-dex.mjs` reports `activeTarget=legacyEmbedded (allowlistEmpty=true)`.
   3. Under separate device authorization, verify `/data/local/tmp/devgen-lite-clip.dex` SHA-256 matches `helpers.DevGenClip.legacyEmbedded.sha256` in `android-helpers/dex-manifest.json`.
 - **Rollback failure criteria (treat rollback as unsuccessful and halt):**
   - Archive or `SHA256SUMS` mismatch, corruption, or missing file (including any required `src/touch/*.ts` wrapper).
   - `node scripts/verify-dex.mjs` fails or reports anything other than `activeTarget=legacyEmbedded (allowlistEmpty=true)`.
-  - MCP server fails to start or fails to expose the exact 7-tool catalogue.
+  - MCP server fails to start or fails to expose the exact 8-tool catalogue.
   - Any recovery step pulls packages from npm/GitHub or rebuilds from unverified source.
   - When checked under separate device authorization, the legacy device DEX hash does not match `helpers.DevGenClip.legacyEmbedded.sha256` in `android-helpers/dex-manifest.json`.

@@ -98,25 +98,25 @@ const failures = [
   ['missing description', files => fs.writeFileSync(files.server,
     replaceOnce(server, "description: 'Take an Android screenshot PNG", "removedDescription: 'Take an Android screenshot PNG")), /literal property: description/],
   ['empty description', files => fs.writeFileSync(files.server,
-    server.replace(/description: 'Tap, swipe, scroll\/fling[^\n]+/, "description: '',")), /must not be empty/],
+    server.replace(/description: 'Tap, press-and-hold, swipe, scroll[^\n]+/, "description: '',")), /must not be empty/],
   ['missing input schema', files => fs.writeFileSync(files.server,
     server.replace('inputSchema: {', 'removedSchema: {')), /literal property: inputSchema/],
   ['invalid schema type', files => fs.writeFileSync(files.server,
     server.replace("type: 'object'", "type: 'string'")), /inputSchema must be an object schema/],
   ['duplicate registration name', files => fs.writeFileSync(files.server,
-    replaceOnce(server, "name: 'devgen_lite_dispatch_gesture',", "name: 'devgen_lite_capture_screen',")), /Expected exactly 7/],
+    replaceOnce(server, "name: 'devgen_lite_dispatch_gesture',", "name: 'devgen_lite_capture_screen',")), /Expected exactly 8/],
   ['extra duplicate registration', files => fs.writeFileSync(files.server,
-    server.replace('tools: [', "tools: [{ name: 'devgen_lite_dispatch_gesture', description: 'Duplicate', inputSchema: { type: 'object' } },")), /Expected exactly 7/],
-  ['8th tool registration', files => fs.writeFileSync(files.server,
-    server.replace('tools: [', "tools: [{ name: 'devgen_lite_extra', description: 'Extra', inputSchema: { type: 'object' } },")), /Expected exactly 7/],
+    server.replace('tools: [', "tools: [{ name: 'devgen_lite_dispatch_gesture', description: 'Duplicate', inputSchema: { type: 'object' } },")), /Expected exactly 8/],
+  ['9th tool registration', files => fs.writeFileSync(files.server,
+    server.replace('tools: [', "tools: [{ name: 'devgen_lite_extra', description: 'Extra', inputSchema: { type: 'object' } },")), /Expected exactly 8/],
   ['missing tools array', files => fs.writeFileSync(files.server,
     server.replace('tools: [', 'removedTools: [')), /literal property: tools/],
-  ['6 registrations', files => {
+  ['7 registrations', files => {
     const start = server.indexOf("            name: 'devgen_lite_dispatch_gesture',");
-    const end = server.indexOf("            name: 'devgen_lite_inspect_screen',", start);
+    const end = server.indexOf("            name: 'devgen_lite_input_keyboard',", start);
     assert.ok(start >= 0 && end > start);
     fs.writeFileSync(files.server, server.slice(0, start) + server.slice(end));
-  }, /Expected exactly 7/],
+  }, /Expected exactly 8/],
   ['missing motion guidance in capture description', files => fs.writeFileSync(files.server,
     server.replace('use devgen_lite_capture_motion_reel instead', 'use motion capture instead')), /devgen_lite_capture_screen.*missing mandatory guidance/],
   ['missing inspection guidance in capture description', files => fs.writeFileSync(files.server,
@@ -168,7 +168,7 @@ const failures = [
     const realSkill = fs.readFileSync(new URL('../.agents/skills/devgen-app-learning/SKILL.md', import.meta.url), 'utf8');
     fs.writeFileSync(path.join(skillDir, 'SKILL.md'),
       realSkill.replace(/- `devgen_lite_get_app_telemetry`:[^\n]+\n/, ''));
-  }, /SKILL.md Tool Routing Cheat Sheet must document all 7 registered tools/],
+  }, /SKILL.md Tool Routing Cheat Sheet must document all 8 registered tools/],
 ];
 
 for (const directory of ['report', 'audit', 'gui', 'dashboard', 'export']) {
@@ -195,28 +195,47 @@ test('comments, unrelated strings, prompts and formatting do not become registra
   assert.equal(result.status, 0, result.output);
 });
 
-test('dispatch_gesture inputSchema declares all supported action enums and touch parameters', () => {
-  const dispatchBlock = server.slice(server.indexOf("name: 'devgen_lite_dispatch_gesture'"), server.indexOf("name: 'devgen_lite_inspect_screen'"));
-  const properties = [...dispatchBlock.matchAll(/^\s{16}(\w+):\s*\{/gm)].map(m => m[1]);
-  const expectedParams = [
-    'action', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'endX', 'endY', 'toX', 'toY', 'targetLabel', 'text',
-    'desc', 'resourceId', 'targetTag', 'tag', 'testTag', 'className', 'durationMs',
+test('dispatch_gesture and input_keyboard inputSchemas declare partitioned actions and clean parameters', () => {
+  const dispatchBlock = server.slice(server.indexOf("name: 'devgen_lite_dispatch_gesture'"), server.indexOf("name: 'devgen_lite_input_keyboard'"));
+  const dispatchProps = [...dispatchBlock.matchAll(/^\s{16}(\w+):\s*\{/gm)].map(m => m[1]);
+  const expectedDispatchParams = [
+    'action', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'targetLabel',
+    'desc', 'resourceId', 'targetTag', 'className', 'durationMs',
     'direction', 'velocity', 'curved', 'arcFactor', 'centerX', 'centerY', 'distance',
-    'angleDegrees', 'startX', 'startY', 'distanceFactor', 'refreshRateHz', 'keyCode',
-    'autoFocus', 'dismissKeyboard', 'submit', 'pressEnter', 'clearFirst', 'clearCount',
-    'verifyDelivery', 'settle', 'settleTimeoutMs', 'inspectFeedback', 'radius', 'targetPackage', 'serial'
+    'angleDegrees', 'startX', 'startY', 'distanceFactor', 'refreshRateHz',
+    'settle', 'settleTimeoutMs', 'inspectFeedback', 'radius', 'targetPackage', 'serial',
   ];
-  for (const param of expectedParams) {
-    assert.ok(properties.includes(param), `Missing schema parameter in devgen_lite_dispatch_gesture: ${param}`);
+  for (const param of expectedDispatchParams) {
+    assert.ok(dispatchProps.includes(param), `Missing schema parameter in devgen_lite_dispatch_gesture: ${param}`);
+  }
+  for (const removed of ['text', 'keyCode', 'autoFocus', 'dismissKeyboard', 'submit', 'pressEnter', 'clearFirst', 'clearCount', 'verifyDelivery', 'endX', 'endY', 'toX', 'toY', 'tag', 'testTag']) {
+    assert.ok(!dispatchProps.includes(removed), `Removed/keyboard parameter must not appear on devgen_lite_dispatch_gesture: ${removed}`);
   }
   const enumMatch = dispatchBlock.match(/enum:\s*\[([\s\S]*?)\]/);
   assert.ok(enumMatch, 'Expected action enum in devgen_lite_dispatch_gesture schema');
   const enums = [...enumMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
-  for (const act of ['tap', 'press_and_hold', 'swipe', 'scroll', 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right', 'fling', 'pinch', 'text', 'key', 'dismiss_keyboard']) {
+  for (const act of ['tap', 'press_and_hold', 'swipe', 'scroll', 'scroll_up', 'scroll_down', 'scroll_left', 'scroll_right', 'fling', 'pinch']) {
     assert.ok(enums.includes(act), `Missing action enum in devgen_lite_dispatch_gesture: ${act}`);
   }
   assert.match(dispatchBlock, /finger swipe movement \(not viewport scroll direction\)/i);
   assert.match(dispatchBlock, /scroll_down drags finger downward/i);
   assert.match(dispatchBlock, /scroll_up drags finger upward/i);
   assert.match(dispatchBlock, /Cardinal finger-movement direction for swipe\/fling\/scroll/i);
+
+  const kbdBlock = server.slice(server.indexOf("name: 'devgen_lite_input_keyboard'"), server.indexOf("name: 'devgen_lite_inspect_screen'"));
+  const kbdProps = [...kbdBlock.matchAll(/^\s{16}(\w+):\s*\{/gm)].map(m => m[1]);
+  const expectedKbdParams = [
+    'action', 'text', 'keyCode', 'autoFocus', 'clearFirst', 'clearCount', 'submit',
+    'dismissKeyboard', 'verifyDelivery', 'targetLabel', 'desc', 'resourceId', 'targetTag',
+    'className', 'settle', 'settleTimeoutMs', 'targetPackage', 'serial',
+  ];
+  for (const param of expectedKbdParams) {
+    assert.ok(kbdProps.includes(param), `Missing schema parameter in devgen_lite_input_keyboard: ${param}`);
+  }
+  for (const excluded of ['x', 'y', 'x1', 'y1', 'x2', 'y2', 'direction', 'durationMs', 'inspectFeedback', 'radius', 'tag', 'testTag', 'pressEnter']) {
+    assert.ok(!kbdProps.includes(excluded), `Pointer/alias parameter must not appear on devgen_lite_input_keyboard: ${excluded}`);
+  }
+  const kbdEnumMatch = kbdBlock.match(/enum:\s*\[([\s\S]*?)\]/);
+  assert.ok(kbdEnumMatch, 'Expected action enum in devgen_lite_input_keyboard schema');
+  assert.deepEqual([...kbdEnumMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]), ['text', 'key', 'dismiss_keyboard']);
 });
