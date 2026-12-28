@@ -1558,7 +1558,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
   assert.equal(sc.activeWindowStartMs, 200);
   assert.equal(sc.activeWindowEndMs, 320);
   const text = res.content.find((item) => item.type === 'text')?.text ?? '';
-  assert.match(text, new RegExp(`reused clipId=${step1ClipId}`));
+  assert.match(text, new RegExp(`reused clipId="${step1ClipId}"`));
 });
 
 test('handleMotionTool invalidates settled freshness only for mutating calls and propagates AbortSignal', async () => {
@@ -1884,8 +1884,10 @@ test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPe
   const text1 = step1.content.map((item) => item.text ?? '').join('\n');
   assert.match(text1, /engine=mediacodec/);
   assert.match(text1, /raw YUV 16x16, 2 frame\(s\), coordSpace=physical/);
-  assert.match(text1, /physicalSize=2880x1800/);
-  assert.match(text1, /recordingSize=1920x1200/);
+  assert.match(text1, /physical 2880x1800/);
+  assert.match(text1, /recording 1920x1200/);
+  assert.equal(text1.split('2880x1800').length - 1, 1, 'physical size must not be duplicated in text output');
+  assert.equal(text1.split('1920x1200').length - 1, 1, 'recording size must not be duplicated in text output');
   assert.match(text1, /telemetryUnionBounds=300x300@\(1200,1350\)/);
   assert.match(text1, /schema=\["tMs","pkDelta","blk1","blk2","blk4","blk10","x","y","w","h"\]/);
   assert.match(text1, /telemetry=\[\[0,0,0,0,0,0,0,0,0,0\],\[166,-5,4,2,1,0,1200,1350,300,300\]\]/);

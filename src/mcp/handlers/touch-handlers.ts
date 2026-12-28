@@ -7,6 +7,44 @@ import { FrictionLogger } from '../friction-logger.js';
 import type { Point } from '../../types/gesture.js';
 import type { ScreenContext } from '../../types/device.js';
 
+const INPUT_OBSERVATION_FALLBACKS: Record<string, { status: string; note: string }> = {
+  VERIFIED_EXACT: {
+    status: 'EXACT_MATCH',
+    note: 'observed field text equals the requested text; this does not independently establish input delivery',
+  },
+  VERIFIED_NORMALIZED: {
+    status: 'NORMALIZED_MATCH',
+    note: 'full-field NFC/trimmed/case-folded equality only; exact fidelity and input delivery are unconfirmed',
+  },
+  FAST_PATH_NOT_VERIFIED: {
+    status: 'FAST_PATH_DISPATCHED',
+    note: 'delivery verification dump bypassed',
+  },
+  MISMATCHED: {
+    status: 'UNVERIFIABLE',
+    note: 'field content did not match',
+  },
+};
+
+function normalizeInputObservation(
+  details: string,
+  pasteVerification: string | undefined,
+  verifyDelivery: boolean
+): { status: string; note: string } {
+  if (!verifyDelivery) {
+    return { status: 'FAST_PATH_DISPATCHED', note: 'delivery verification dump bypassed' };
+  }
+  const match = /Input (?:observation|delivery): ([A-Z_]+)(?:\s*—\s*([^\]]+))?/.exec(details);
+  const rawStatus = match?.[1];
+  const rawNote = match?.[2]?.trim();
+  if (rawStatus) {
+    const status = INPUT_OBSERVATION_FALLBACKS[rawStatus]?.status ?? rawStatus;
+    return { status, note: rawNote ?? '' };
+  }
+  return (pasteVerification && INPUT_OBSERVATION_FALLBACKS[pasteVerification])
+    || { status: 'UNVERIFIABLE', note: 'no focused input field was observed' };
+}
+
 export async function handleTouchTool(
   ctx: ServerContext,
   name: string,
@@ -80,17 +118,32 @@ export async function handleTouchTool(
               // dropped before the contact instead of being reused as a later baseline.
               ctx.invalidateSettledFreshness(serial);
               const result = await ctx.bridge.dismissKeyboard(serial);
-              const details = `Keyboard dismissal: ${result.status}. ` + ({
+              const statusDetail = {
                 already_hidden: 'Keyboard was observed hidden before dispatch; no Back key was sent.',
                 dismissed: 'Keyboard was observed open before Back and hidden afterward; full viewport accessibility is not established.',
                 still_open: 'Keyboard remains open after Back; dismissal was not observed.',
                 unknown: 'Keyboard dismissal could not be determined; do not assume the keyboard is hidden.',
-              }[result.status]) + ` Back key dispatch confirmed: ${result.backKeyDispatched}.`;
+              }[result.status];
+              const dispatchLabel = result.status === 'already_hidden'
+                ? 'SKIPPED'
+                : result.backKeyDispatched
+                  ? 'DISPATCHED'
+                  : 'NOT_CONFIRMED';
+              const observationLabel = result.status === 'unknown' ? 'UNAVAILABLE' : 'READ (keyboard state)';
+              const actionEvidence = `> 🛡️ Action Dispatch: ${dispatchLabel} | Post-action Observation: ${observationLabel} | Intended User Outcome: NOT_VERIFIED`;
+              const details = `Keyboard dismissal: ${result.status}. ${statusDetail} Back key dispatch confirmed: ${result.backKeyDispatched}.`;
+              const cardLines = [
+                `⌨️ **Input Dismiss Keyboard:** \`${result.status}\``,
+                `- Status: ${statusDetail}`,
+                `- Back key dispatch confirmed: \`${result.backKeyDispatched}\``,
+              ];
               const payload = {
                 action: 'dismiss_keyboard',
                 status: result.status,
                 backKeyDispatched: result.backKeyDispatched,
+                actionEvidence,
                 details,
+                summary: cardLines.join('\n'),
               };
               return jsonCard(payload);
             }
@@ -102,11 +155,17 @@ export async function handleTouchTool(
               }
               await ctx.bridge.executeShell(serial, `input keyevent ${keyCode}`, undefined, false, signal);
               ctx.invalidateSettledFreshness(serial);
+              const cardLines = [
+                `⌨️ **Input Key:** \`keyevent ${keyCode}\``,
+                `- Keycode: \`${keyCode}\` dispatched`,
+              ];
               const payload = {
                 action: 'key',
                 keyCode,
                 dispatched: true,
+                actionEvidence: formatActionEvidence(true, 'NOT_REQUESTED'),
                 details: `Keyevent ${keyCode} dispatched.`,
+                summary: cardLines.join('\n'),
               };
               return jsonCard(payload);
             }
@@ -154,7 +213,7 @@ export async function handleTouchTool(
             }
 
             const targetStateNotice = targetStateWarnings.length > 0
-              ? `⚠️ Resolved target flagged ${targetStateWarnings.map((w) => `[${w}]`).join('')} (tap still dispatched).`
+              ? `- Target state: flagged ${targetStateWarnings.map((w) => `[${w}]`).join('')} (tap still dispatched)`
               : undefined;
 
             const durationMs = args.durationMs !== undefined ? Math.max(0, parseNumeric(args.durationMs, 'durationMs')) : undefined;
@@ -198,12 +257,11 @@ export async function handleTouchTool(
                 ? 'Regional pixel difference exceeded the 1% detection threshold'
                 : 'Regional pixel difference did not exceed the 1% detection threshold';
               const cardLines = [
-                `🎯 Tactile Event: Tap (Regional Pixel Observation)`,
-                `• Target Coordinate: (${feedback.coordinate.x}, ${feedback.coordinate.y})` + (resolvedLabel ? ` [${resolvedLabel}]` : ''),
-                `• Contact Dwell: ${clampedDwellMs}ms | Latency: ${feedback.latencyMs}ms`,
-                `• Visual Status: ${statusDesc}`,
-                `• Optical Delta: ${feedback.diffPercent}% regional pixel difference`,
-                '• Evidence Limits: Sequential regional samples do not establish a ripple, pressed state, responsiveness or intended action outcome. Other visual changes can affect the difference; a below-threshold result does not establish failure.',
+                `🎯 **Tap (Regional Pixel Observation):**${resolvedLabel ? ` "${resolvedLabel}"` : ''} @ (${feedback.coordinate.x}, ${feedback.coordinate.y}) · ${feedback.latencyMs}ms`,
+                `- Contact dwell: ${clampedDwellMs}ms`,
+                `- Visual status: ${statusDesc}`,
+                `- Optical Delta: ${feedback.diffPercent}% regional pixel difference`,
+                '- Evidence limits: Sequential regional samples do not establish a ripple, pressed state, responsiveness or intended action outcome. Other visual changes can affect the difference; a below-threshold result does not establish failure.',
               ];
               const payload = {
                 action: 'tap',
@@ -216,7 +274,7 @@ export async function handleTouchTool(
                 latencyMs: feedback.latencyMs,
                 actionDispatch: 'DISPATCHED',
                 postObservation,
-                actionEvidence: formatActionEvidence(true, postObservation).trim(),
+                actionEvidence: formatActionEvidence(true, postObservation),
                 visualStatus: statusDesc,
                 summary: cardLines.join('\n'),
                 ...(targetStateWarnings.length > 0 ? { targetStateWarnings, targetStateNotice } : {}),
@@ -257,6 +315,7 @@ export async function handleTouchTool(
               contactSucceeded: result.success,
             });
 
+            const tapHeader = `👆 **Tap:**${resolvedLabel ? ` "${resolvedLabel}"` : ''} @ (${target.x}, ${target.y}) · ${result.durationMs}ms`;
             const payload = {
               action: 'tap',
               success: result.success,
@@ -265,7 +324,8 @@ export async function handleTouchTool(
               durationMs: result.durationMs,
               actionDispatch: result.success ? 'DISPATCHED' : 'NOT_CONFIRMED',
               postObservation: evidence.postObservation,
-              actionEvidence: formatActionEvidence(result.success, evidence.postObservation).trim(),
+              actionEvidence: formatActionEvidence(result.success, evidence.postObservation),
+              summary: tapHeader,
               ...(targetStateWarnings.length > 0 ? { targetStateWarnings, targetStateNotice } : {}),
               baselineNote: baselineNote || undefined,
               ...settlePayloadFields(evidence),
@@ -292,10 +352,9 @@ export async function handleTouchTool(
               Math.min(durationMs || LONG_PRESS_BOUNDS_MS.default, LONG_PRESS_BOUNDS_MS.max)
             );
             const cardLines = [
-              `⏱️ Tactile Event: Long Press (Press & Hold)`,
-              `• Target Coordinate: (${target.x}, ${target.y})`,
-              `• Hold Duration: ${holdMs}ms | Total Latency: ${result.durationMs}ms`,
-              `• Physics: Natural fingertip micro-drift within Android touch-slop boundary`,
+              `⏱️ **Press & Hold:** @ (${target.x}, ${target.y}) · ${result.durationMs}ms`,
+              `- Hold duration: ${holdMs}ms`,
+              '- Physics: Natural fingertip micro-drift within Android touch-slop boundary',
             ];
             const payload = {
               action: 'press_and_hold',
@@ -303,6 +362,7 @@ export async function handleTouchTool(
               target,
               holdDurationMs: holdMs,
               durationMs: result.durationMs,
+              actionEvidence: formatActionEvidence(result.success, 'NOT_REQUESTED'),
               healthAlert: healthAlert || undefined,
               summary: cardLines.join('\n'),
             };
@@ -337,8 +397,8 @@ export async function handleTouchTool(
               );
               const targetObj = result.target as { from: Point; to: Point } | undefined;
               const trajectoryLine = targetObj
-                ? `• Trajectory: (${targetObj.from.x}, ${targetObj.from.y}) ➔ (${targetObj.to.x}, ${targetObj.to.y})`
-                : `• Trajectory: Anchored flick ${direction}`;
+                ? `- Trajectory: (${targetObj.from.x}, ${targetObj.from.y}) → (${targetObj.to.x}, ${targetObj.to.y})`
+                : `- Trajectory: Anchored flick ${direction}`;
 
               const ignoredFlickParams: string[] = [];
               if (args.durationMs !== undefined) ignoredFlickParams.push('durationMs');
@@ -346,7 +406,7 @@ export async function handleTouchTool(
               if (args.curved !== undefined) ignoredFlickParams.push('curved');
               if (args.arcFactor !== undefined) ignoredFlickParams.push('arcFactor');
               const ignoredNote = ignoredFlickParams.length > 0
-                ? `ℹ️ Cardinal flick/scroll ignores ${ignoredFlickParams.join(', ')}; pass explicit x1/y1/x2/y2 for timed/curved drags.`
+                ? `- Ignored params: cardinal flick/scroll ignores ${ignoredFlickParams.join(', ')}; pass explicit x1/y1/x2/y2 for timed/curved drags.`
                 : undefined;
 
               const shouldSettle = args.settle !== false;
@@ -358,7 +418,7 @@ export async function handleTouchTool(
                 settleTimeoutMs,
                 signal,
                 healthCheckWhenSkipped: false,
-                reportPostObservation: false,
+                reportPostObservation: true,
                 announceAnomalyOnlyOnContactSuccess: false,
               });
 
@@ -371,10 +431,10 @@ export async function handleTouchTool(
               const revealsContent = shouldSettle ? revealsContentMap[direction] : undefined;
               const cardLines = [
                 revealsContent !== undefined
-                  ? `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()} — finger ${direction}, reveals content ${revealsContent === 'below' || revealsContent === 'above' ? revealsContent : `to the ${revealsContent}`})`
-                  : `⚡ Tactile Event: Rapid Inertial Flick (${direction.toUpperCase()} — finger ${direction}; settle skipped)`,
+                  ? `⚡ **Flick:** \`${direction.toUpperCase()}\` — finger ${direction}, reveals content ${revealsContent === 'below' || revealsContent === 'above' ? revealsContent : `to the ${revealsContent}`} · ${result.durationMs}ms`
+                  : `⚡ **Flick:** \`${direction.toUpperCase()}\` — finger ${direction}; settle skipped · ${result.durationMs}ms`,
                 trajectoryLine,
-                `• Physics: Refresh-calibrated flick decay (Latency: ${result.durationMs}ms)`,
+                '- Physics: Refresh-calibrated flick decay',
               ];
 
               const payload = {
@@ -385,7 +445,9 @@ export async function handleTouchTool(
                 durationMs: result.durationMs,
                 success: result.success,
                 actionDispatch: result.success ? 'DISPATCHED' : 'NOT_CONFIRMED',
-                ...(ignoredNote ? { actionEvidence: ignoredNote } : {}),
+                postObservation: evidence.postObservation,
+                actionEvidence: formatActionEvidence(result.success, evidence.postObservation),
+                ...(ignoredNote ? { ignoredNote } : {}),
                 ...settlePayloadFields(evidence),
                 driftAlert: evidence.driftAlert || undefined,
                 anomalyWarning: evidence.anomalyWarning || undefined,
@@ -433,15 +495,14 @@ export async function handleTouchTool(
               settleTimeoutMs,
               signal,
               healthCheckWhenSkipped: false,
-              reportPostObservation: false,
+              reportPostObservation: true,
               announceAnomalyOnlyOnContactSuccess: false,
             });
 
             const cardLines = [
-              `👆 Tactile Event: ${motionType}`,
-              `• Trajectory: (${from.x}, ${from.y}) ➔ (${to.x}, ${to.y})`,
-              `• Distance: ${distancePx}px | Total Latency: ${result.durationMs}ms`,
-              `• Dynamics: ${dynamics}`,
+              `👆 **${motionType}:** (${from.x}, ${from.y}) → (${to.x}, ${to.y}) · ${result.durationMs}ms`,
+              `- Distance: ${distancePx}px`,
+              `- Dynamics: ${dynamics}`,
             ];
 
             const payload = {
@@ -453,6 +514,8 @@ export async function handleTouchTool(
               durationMs: result.durationMs,
               success: result.success,
               actionDispatch: result.success ? 'DISPATCHED' : 'NOT_CONFIRMED',
+              postObservation: evidence.postObservation,
+              actionEvidence: formatActionEvidence(result.success, evidence.postObservation),
               ...settlePayloadFields(evidence),
               driftAlert: evidence.driftAlert || undefined,
               anomalyWarning: evidence.anomalyWarning || undefined,
@@ -495,13 +558,13 @@ export async function handleTouchTool(
             const healthAlert = await ctx.checkInteractionHealth(serial, targetPackage);
             const gestureLabel = direction === 'out' ? 'Pinch-Out (Zoom In)' : 'Pinch-In (Zoom Out)';
             const cardLines = [
-              `🤏 Tactile Event: ${gestureLabel}`,
-              `• Finger 1: (${result.finger1.from.x}, ${result.finger1.from.y}) ➔ (${result.finger1.to.x}, ${result.finger1.to.y})`,
-              `• Finger 2: (${result.finger2.from.x}, ${result.finger2.from.y}) ➔ (${result.finger2.to.x}, ${result.finger2.to.y})`,
-              `• Dispatch Mode: ${result.dispatchMode} (Total Latency: ${result.durationMs}ms)`,
+              `🤏 **${gestureLabel}:** \`${direction}\` · ${result.durationMs}ms`,
+              `- Finger 1: (${result.finger1.from.x}, ${result.finger1.from.y}) → (${result.finger1.to.x}, ${result.finger1.to.y})`,
+              `- Finger 2: (${result.finger2.from.x}, ${result.finger2.from.y}) → (${result.finger2.to.x}, ${result.finger2.to.y})`,
+              `- Dispatch Mode: ${result.dispatchMode}`,
               result.dispatchMode === 'dual_pointer_helper'
-                ? '• Evidence Limits: Dual-pointer helper reported completion; app reception and intended zoom outcome are unverified.'
-                : '• Evidence Limits: Parallel swipe fallback was used; synchronized dual-pointer reception and intended zoom outcome are unverified.',
+                ? '- Evidence limits: Dual-pointer helper reported completion; app reception and intended zoom outcome are unverified.'
+                : '- Evidence limits: Parallel swipe fallback was used; synchronized dual-pointer reception and intended zoom outcome are unverified.',
             ];
 
             const payload = {
@@ -512,6 +575,7 @@ export async function handleTouchTool(
               finger1: result.finger1,
               finger2: result.finger2,
               success: result.success,
+              actionEvidence: formatActionEvidence(result.success, 'NOT_REQUESTED'),
               healthAlert: healthAlert || undefined,
               summary: cardLines.join('\n'),
             };
@@ -564,6 +628,12 @@ export async function handleTouchTool(
                   serial: typeof args.serial === 'string' ? args.serial : undefined,
                   argsSummary: FrictionLogger.sanitizeArgs(args),
                 });
+                const errLines = [
+                  `❌ **Input Text Failed:** \`${err.code}\``,
+                  `- Error: ${safeError}`,
+                  `- Payload: ${Array.from(text).length} char${Array.from(text).length === 1 ? '' : 's'}`,
+                  ...(err.clipboardCleanup ? [`- Clipboard cleanup: \`${err.clipboardCleanup}\``] : []),
+                ];
                 const errPayload = {
                   action: 'input_text',
                   success: false,
@@ -575,7 +645,7 @@ export async function handleTouchTool(
                   ...(err.pasteVerification ? { pasteVerification: err.pasteVerification } : {}),
                   ...(err.clipboardCleanup ? { clipboardCleanup: err.clipboardCleanup } : {}),
                   ...(err.clipboardCleanupDetail ? { clipboardCleanupDetail: err.clipboardCleanupDetail } : {}),
-                  summary: `❌ Text Injection Failed (${err.code}): ${safeError}`,
+                  summary: errLines.join('\n'),
                 };
                 return { ...jsonCard(errPayload), isError: true };
               }
@@ -585,7 +655,7 @@ export async function handleTouchTool(
             let autoSubmitNote = '';
             if (isAutoSubmit) {
               await ctx.bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
-              autoSubmitNote = '\n• Auto-Submit: Dispatched ENTER (keyevent 66)';
+              autoSubmitNote = '- Auto-Submit: Dispatched ENTER (keyevent 66)';
               if (dismissOverriddenBySubmit) {
                 autoSubmitNote += ' (dismissKeyboard: true ignored while submit is true)';
               }
@@ -611,18 +681,24 @@ export async function handleTouchTool(
                 ? result.target
                 : undefined;
             const dispatchMethod = targetMeta?.method ?? 'unknown';
-            const statusMatch = /Input (?:observation|delivery): ([A-Z_]+)/.exec(result.details);
-            const verificationStatus =
-              result.pasteVerification ??
-              (statusMatch ? statusMatch[1] : (verifyDelivery ? 'UNKNOWN' : 'FAST_PATH_NOT_VERIFIED'));
+            const rawDetails = typeof result.details === 'string' ? result.details : '';
+            const observation = normalizeInputObservation(rawDetails, result.pasteVerification, verifyDelivery);
             const clearPerformed = args.clearFirst === true;
             const codePointCount = Array.from(text).length;
             const charLabel = `${codePointCount} char${codePointCount === 1 ? '' : 's'}`;
-            const clearNote = clearPerformed ? ', clearFirst: true' : '';
+            const cleanupMatch = /\[Clipboard cleanup:\s*([^\]]+)\]/.exec(rawDetails);
+            const clipboardCleanupStatus = result.clipboardCleanup ?? cleanupMatch?.[1]?.trim();
+            const dismissMatch = /\[Keyboard dismissal:\s*([^;\]]+)(?:;\s*Back key dispatch confirmed:\s*([^\]]+))?\]/.exec(rawDetails);
 
             const cardLines = [
-              `⌨️ Input Event: Text Injection`,
-              `• Payload: ${charLabel} (dispatch: ${dispatchMethod}, verification: ${verifyDelivery ? verificationStatus : 'skipped'}${clearNote})${autoSubmitNote}`,
+              `⌨️ **Input Text:** \`${dispatchMethod}\` · ${charLabel} · ${result.durationMs}ms`,
+              `- Observation: \`${observation.status}\`${observation.note ? ` — ${observation.note}` : ''}`,
+              ...(clearPerformed ? ['- Clear first: `true`'] : []),
+              ...(autoSubmitNote ? [autoSubmitNote] : []),
+              ...(clipboardCleanupStatus ? [`- Clipboard cleanup: \`${clipboardCleanupStatus}\``] : []),
+              ...(dismissMatch
+                ? [`- Keyboard dismissal: \`${dismissMatch[1].trim()}\`${dismissMatch[2] ? ` (Back key dispatch confirmed: \`${dismissMatch[2].trim()}\`)` : ''}`]
+                : []),
             ];
 
             const payload = {
@@ -632,14 +708,14 @@ export async function handleTouchTool(
               characterCount: codePointCount,
               dispatchMethod,
               verificationPerformed: verifyDelivery,
-              verificationStatus,
+              verificationStatus: observation.status,
               ...(result.pasteVerification ? { pasteVerification: result.pasteVerification } : {}),
               isAutoSubmit,
               dismissKeyboard,
               durationMs: result.durationMs,
               actionDispatch: result.success ? 'DISPATCHED' : 'NOT_CONFIRMED',
               postObservation: evidence.postObservation,
-              actionEvidence: formatActionEvidence(result.success, evidence.postObservation).trim(),
+              actionEvidence: formatActionEvidence(result.success, evidence.postObservation),
               details: result.details,
               ...(result.clipboardCleanup ? { clipboardCleanup: result.clipboardCleanup } : {}),
               ...(result.clipboardCleanupDetail ? { clipboardCleanupDetail: result.clipboardCleanupDetail } : {}),

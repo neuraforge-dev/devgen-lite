@@ -702,7 +702,7 @@ test('handleTouchTool devgen_lite_dispatch_gesture pipelines next-state elements
   const res = await handleTouchTool(ctx, 'devgen_lite_dispatch_gesture', { action: 'tap', x: 100, y: 100 });
   assert.ok(res);
   const text = res.content.find((item) => item.type === 'text')?.text || '';
-  assert.match(text, /📱 Next Screen Elements/);
+  assert.match(text, /📱 \*\*Next Screen Elements/);
   assert.match(text, /Next Button/);
   const payload = res.structuredContent as { settleEvidence?: string };
   assert.equal(payload.settleEvidence, 'CONSECUTIVE_DUMPS_AGREED',
@@ -761,10 +761,10 @@ test('a settled contact response is self-sufficient as the terminal read and dis
   assert.match(payload.settleNote ?? '', /Layout Mutated/);
 
   // The delivered window states its own size, so the "outside the delivered window" carve-out stays checkable.
-  assert.match(text, /📱 Next Screen Elements \(1 clickables, 1 inputs\)/);
-  assert.match(text, /- \[Input\] "Text Field" \(540, 470\)/,
+  assert.match(text, /📱 \*\*Next Screen Elements \(1 clickables, 1 inputs\):\*\*/);
+  assert.match(text, /- \[Input\] "Text Field" @ \(540, 470\)/,
     'The form input must arrive with coordinates so text entry precedes control discovery');
-  assert.match(text, /1\. "Create 1 Subject" \(540, 1540\)/,
+  assert.match(text, /- "Create 1 Subject" @ \(540, 1540\)/,
     'The activated control must arrive in the same response that follows the text entry');
 
   // A disabled control stays in the visible text list while being absent from the clickable list.
@@ -1810,7 +1810,10 @@ test('touch-handlers wires initialDumpSource, AbortSignal, pinch cache invalidat
   } as unknown as ServerContext;
   const txtRes = await handleTouchTool(inputCtx, 'devgen_lite_input_keyboard', { action: 'text', text: 'hello', settle: false });
   const txtOut = txtRes?.content.find((c) => c.type === 'text')?.text ?? '';
-  assert.equal(txtOut.split(inputDetail).length - 1, 1, 'details must appear exactly once in content text');
+  assert.equal(txtOut.split('5 chars').length - 1, 1, 'char count must appear exactly once in content text');
+  assert.doesNotMatch(txtOut, /• Details:/, 'legacy bracketed Details line must not appear in content text');
+  assert.doesNotMatch(txtOut, /VERIFIED_EXACT|VERIFIED_NORMALIZED|FAST_PATH_NOT_VERIFIED/, 'conflicting observation labels must not appear in content text');
+  assert.match(txtOut, /- Observation: `EXACT_MATCH`/);
   assert.equal((txtRes?.structuredContent as { details?: string }).details, inputDetail);
 });
 
