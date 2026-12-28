@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 28824);
-  assert.equal(slice.cleanRoom.sha256, '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607');
+  assert.equal(slice.cleanRoom.byteSize, 30888);
+  assert.equal(slice.cleanRoom.sha256, 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1483,6 +1483,16 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.match(javaCodeOnly, /buildFocusProbeCrop/);
   assert.match(javaCodeOnly, /focusPoint/);
   assert.match(javaCodeOnly, /DIFF_CHANNEL_THRESHOLD/);
+  assert.match(javaCodeOnly, /SUBTLE_DIFF_THRESHOLD\s*=\s*12/);
+  assert.match(javaCodeOnly, /SUBTLE_MIN_CLUSTER_NEIGHBORS\s*=\s*3/);
+  assert.match(javaCodeOnly, /SUBTLE_MIN_CLUSTER_PIXELS\s*=\s*14/);
+  assert.match(javaCodeOnly, /SUBTLE_BLOCK_SIZE\s*=\s*8/);
+  assert.match(javaCodeOnly, /SUBTLE_BLOCK_MEAN_THRESHOLD\s*=\s*7/);
+  assert.match(javaCodeOnly, /SUBTLE_MIN_ACTIVE_BLOCKS\s*=\s*6/);
+  assert.match(javaCodeOnly, /subtleActive/);
+  assert.match(javaCodeOnly, /keepStart\s*=\s*Math\.max\(0,\s*firstActiveIdx\s*-\s*1\)/);
+  assert.match(javaCodeOnly, /keepEnd\s*=\s*Math\.min\(count\s*-\s*1,\s*lastIdxWithActiveDiff\s*\+\s*1\)/);
+  assert.match(javaCodeOnly, /for\s*\(int\s+i\s*=\s*keepStart;\s*i\s*<=\s*keepEnd;\s*i\+\+\)/);
   assert.match(javaCodeOnly, /AUTO_CROP_PAD_RATIO/);
   assert.match(javaCodeOnly, /GRID_GAP_PX/);
   assert.match(javaCodeOnly, /solveGridLayout/);

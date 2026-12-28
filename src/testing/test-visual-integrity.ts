@@ -1184,7 +1184,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1289,7 +1289,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1360,7 +1360,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, autoTrim, autoCrop,
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1483,7 +1483,7 @@ test('SliceHelper deletes failed/truncated MP4 after DevGenSlice error, adds FLA
     resolveActiveSerial: async () => 'slice-hardening-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1597,7 +1597,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1679,7 +1679,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1726,7 +1726,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1790,7 +1790,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
@@ -1915,7 +1915,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd.includes('echo EXISTS || echo MISSING')) {
         return clipExists ? 'EXISTS' : 'MISSING';
@@ -2193,7 +2193,7 @@ test('SliceHelper defaults autoCrop=true when crop omitted, respects autoCrop=fa
     resolveActiveSerial: async () => 'dynamic-grid-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '6b1d31b5dc9e1dc72de6f6887e3e0a17b6fb827c4fa532ccd7a1c0ff19f46607  /data/local/tmp/devgen-lite-slice-cleanroom-6b1d31b5dc9e.dex';
+        return 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c  /data/local/tmp/devgen-lite-slice-cleanroom-f89f55c4790a.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
