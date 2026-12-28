@@ -227,61 +227,76 @@ export async function handleMotionTool(
         ? `${sheetList.length} sheets`
         : `${sheet.gridCols}x${sheet.gridRows} grid`;
       const gapSummary = sheet.effectiveIntervalMs !== undefined ? `, ~${sheet.effectiveIntervalMs}ms avg requested gap` : '';
-      const windowSummary = sheet.activeWindowStartMs !== undefined && sheet.activeWindowEndMs !== undefined
-        ? ` | window ${sheet.activeWindowStartMs}..${sheet.activeWindowEndMs}ms`
-        : '';
       const fpsSummary = typeof sheet.fps === 'number' ? `, ${Number(sheet.fps.toFixed(2))}fps` : '';
-      const physicalSummary = sheet.physicalSize ? ` | physical ${sheet.physicalSize.width}x${sheet.physicalSize.height}` : '';
-      const cropSummary = sheet.effectiveCrop
-        ? ` | crop ${sheet.effectiveCrop.width}x${sheet.effectiveCrop.height}@(${sheet.effectiveCrop.x},${sheet.effectiveCrop.y})`
-        : '';
-      const clipSummary = sheet.clipId
-        ? ` | ${sheet.reusedClip ? 'reused ' : ''}clipId=${sheet.clipId}`
-        : '';
-      const engineSummary = sheet.decodeEngine ? ` | engine=${sheet.decodeEngine}` : '';
+      const headerTags = [
+        '`high_fps`',
+        ...(sheet.clipId ? [`${sheet.reusedClip ? 'reused ' : ''}clipId="${sheet.clipId}"`] : []),
+        ...(sheet.decodeEngine ? [`engine=${sheet.decodeEngine}`] : []),
+      ];
+      const dimensionParts = [
+        ...(sheet.physicalSize ? [`physical ${sheet.physicalSize.width}x${sheet.physicalSize.height}`] : []),
+        `recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}`,
+        ...(sheet.effectiveCrop
+          ? [`crop ${sheet.effectiveCrop.width}x${sheet.effectiveCrop.height}@(${sheet.effectiveCrop.x},${sheet.effectiveCrop.y})`]
+          : []),
+        ...(sheet.activeWindowStartMs !== undefined && sheet.activeWindowEndMs !== undefined
+          ? [`window ${sheet.activeWindowStartMs}..${sheet.activeWindowEndMs}ms`]
+          : []),
+      ];
       const dedupInputNotice = sheet.dedupedInputCount && sheet.dedupedInputCount > 0
         ? `Deduplicated ${sheet.dedupedInputCount} duplicate input timestamp(s) from timestampsMs.`
         : undefined;
       const telemetryRows = !sheet.reusedClip && sheet.telemetry && sheet.telemetry.length > 0
         ? sheet.telemetry
         : undefined;
-      const telemetrySummary = telemetryRows
+      const telemetryLines = telemetryRows
         ? [
-            `Telemetry (raw YUV 16x16, ${telemetryRows.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'}): physicalSize=${sheet.physicalSize ? `${sheet.physicalSize.width}x${sheet.physicalSize.height}` : 'unknown'} | recordingSize=${sheet.recordingSize.width}x${sheet.recordingSize.height} | telemetryUnionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'} | schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
-            `telemetry=${JSON.stringify(telemetryRows)}`,
+            `📊 **Telemetry** (raw YUV 16x16, ${telemetryRows.length} frame(s), coordSpace=${sheet.telemetryGrid?.coordSpace ?? 'recording'})`,
+            `- telemetryUnionBounds=${sheet.telemetryUnionBounds ? `${sheet.telemetryUnionBounds.width}x${sheet.telemetryUnionBounds.height}@(${sheet.telemetryUnionBounds.x},${sheet.telemetryUnionBounds.y})` : 'none'}`,
+            `- schema=${JSON.stringify(sheet.telemetrySchema ?? [])}`,
+            `- telemetry=${JSON.stringify(telemetryRows)}`,
             sheet.telemetryUnionBounds
-              ? `Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`
-              : `Next (Step 2): telemetryUnionBounds is none (sub-threshold); inspect the Step 1 overview image directly, or re-call with clipId="${sheet.clipId}" and explicit crop/timestampsMs[] only if subtle motion is visible.`,
-          ].join('\n')
+              ? `- Next (Step 2): re-call with clipId="${sheet.clipId}", unclipped physical crop from telemetryUnionBounds, and timestampsMs[] picked from active tMs rows (skip intervalMs; no extra post-settle capture needed if settled tMs is included).`
+              : `- Next (Step 2): telemetryUnionBounds is none (sub-threshold); inspect the Step 1 overview image directly, or re-call with clipId="${sheet.clipId}" and explicit crop/timestampsMs[] only if subtle motion is visible.`,
+          ]
         : undefined;
 
-      const lines: string[] = [
-        `🎞️ **Motion Contact Sheet (high_fps):** ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.videoDurationMs}ms video${fpsSummary}, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B, ${sheet.totalDurationMs}ms total${engineSummary}${physicalSummary} | recording ${sheet.recordingSize.width}x${sheet.recordingSize.height}${windowSummary}${cropSummary}${clipSummary})`,
-        ...(zeroDurationNotice ? [`ℹ️ ${zeroDurationNotice}`] : []),
-        ...(dedupInputNotice ? [`ℹ️ ${dedupInputNotice}`] : []),
-        ...(syncFallbackNotice ? [`ℹ️ ${syncFallbackNotice}`] : []),
-        ...(duplicateTileNotice ? [`ℹ️ ${duplicateTileNotice}`] : []),
-        ...(telemetrySummary ? [`📊 ${telemetrySummary}`] : []),
-        ...(sheet.triggerResult ? [formatTriggerActionSummary(sheet.triggerResult)] : []),
-        ...sheet.frames.map((f) => {
-          const sheetTag = sheetList.length > 1 && f.sheetIndex !== undefined ? `s${f.sheetIndex}:` : '';
-          const ptsTag = f.actualPtsMs !== undefined && f.actualPtsMs !== null && f.actualPtsMs !== f.requestedMs
-            ? ` (pts=${f.actualPtsMs}ms)`
-            : '';
-          const exactDupTag = f.exactDuplicateOf !== undefined && f.exactDuplicateOf !== null
-            ? ` [exactDupOf=#${f.exactDuplicateOf}]`
-            : '';
-          return `  • #${f.index} [${sheetTag}r${f.row},c${f.col}] @ ${f.requestedMs}ms${ptsTag}${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}${exactDupTag}`;
-        }),
+      const noticeLines = [
+        ...(zeroDurationNotice ? [`> ℹ️ ${zeroDurationNotice}`] : []),
+        ...(dedupInputNotice ? [`> ℹ️ ${dedupInputNotice}`] : []),
+        ...(syncFallbackNotice ? [`> ℹ️ ${syncFallbackNotice}`] : []),
+        ...(duplicateTileNotice ? [`> ℹ️ ${duplicateTileNotice}`] : []),
+        ...(hasBlankTile ? [`> ℹ️ ${BLANK_FRAME_NOTICE}`] : []),
       ];
-      if (hasBlankTile) {
-        lines.push(BLANK_FRAME_NOTICE);
-      }
+
+      const frameLines = sheet.frames.map((f) => {
+        const sheetTag = sheetList.length > 1 && f.sheetIndex !== undefined ? `s${f.sheetIndex}:` : '';
+        const ptsTag = f.actualPtsMs !== undefined && f.actualPtsMs !== null && f.actualPtsMs !== f.requestedMs
+          ? ` (pts=${f.actualPtsMs}ms)`
+          : '';
+        const exactDupTag = f.exactDuplicateOf !== undefined && f.exactDuplicateOf !== null
+          ? ` [exactDupOf=#${f.exactDuplicateOf}]`
+          : '';
+        return `- #${f.index} [${sheetTag}r${f.row},c${f.col}] @ ${f.requestedMs}ms${ptsTag}${f.isBlank ? ' | BLANK' : ''}${f.usedSyncFallback ? ' [sync-fallback]' : ''}${f.isDuplicateOfPrevious ? ' [dup]' : ''}${exactDupTag}`;
+      });
+
+      const sections: string[] = [
+        `🎞️ **Motion Reel:** ${headerTags.join(' · ')}`,
+        [
+          `- Output: ${sheetSummary} (${sheet.frameCount} tile(s)${gapSummary}, ${sheet.sheetWidth}x${sheet.sheetHeight} px, ${sheet.byteLength}B)`,
+          `- Video: ${sheet.videoDurationMs}ms video${fpsSummary} (${sheet.totalDurationMs}ms total)`,
+          `- Dimensions: ${dimensionParts.join(', ')}`,
+          ...(sheet.triggerResult ? [`- ${formatTriggerActionSummary(sheet.triggerResult)}`] : []),
+        ].join('\n'),
+        ...(telemetryLines ? [telemetryLines.join('\n')] : []),
+        ...(noticeLines.length > 0 ? [noticeLines.join('\n')] : []),
+        `**Frames (${sheet.frames.length}):**\n${frameLines.join('\n')}`,
+      ];
 
       const content: Array<{ type: 'text' | 'image'; text?: string; data?: string; mimeType?: string }> = [
         {
           type: 'text',
-          text: lines.join('\n'),
+          text: sections.join('\n\n'),
         },
         ...sheetList.map((s) => ({
           type: 'image' as const,

@@ -29,7 +29,7 @@ export function describePostObservation(outcome: ContactObservation, targetPacka
 }
 
 export function formatActionEvidence(success: boolean, postObservation: string): string {
-  return `\nAction Dispatch: ${success ? 'DISPATCHED' : 'NOT_CONFIRMED'} | Post-action Observation: ${postObservation} | Intended User Outcome: NOT_VERIFIED\n`;
+  return `> 🛡️ Action Dispatch: ${success ? 'DISPATCHED' : 'NOT_CONFIRMED'} | Post-action Observation: ${postObservation} | Intended User Outcome: NOT_VERIFIED`;
 }
 
 /**
@@ -38,7 +38,7 @@ export function formatActionEvidence(success: boolean, postObservation: string):
  */
 export function describeBaselineProvenance(context?: ScreenContext): string {
   if (!context || context.readProvenance !== 'REUSED_SETTLED_READ') return '';
-  return '\n• Baseline Evidence: REUSED_SETTLED_READ — a settled hierarchy read from this session was reused instead of a fresh device dump, and element resolution used that tree.';
+  return '- Baseline Evidence: REUSED_SETTLED_READ — a settled hierarchy read from this session was reused instead of a fresh device dump, and element resolution used that tree.';
 }
 
 export type ToolResult = {
@@ -100,16 +100,16 @@ export function parseNumeric(val: unknown, paramName: string): number {
 export function describeContactSettle(context: ScreenContext): string {
   if (context.settleLatencyMs === undefined) return '';
   const activeWindow = context.consistent && context.foregroundActivity
-    ? `\n• 📍 Active Window: ${context.foregroundPackage}/${context.foregroundActivity}`
+    ? `\n- Active app: \`${context.foregroundPackage}/${context.foregroundActivity}\``
     : '';
 
   if (context.settled === false) {
-    return `\n• ⚡ State Mutation: ⏳ Screen still settling (${context.settleLatencyMs}ms elapsed${describesSettleEvidence(context)}).${activeWindow}`;
+    return `- Settle: Screen still settling (${context.settleLatencyMs}ms elapsed${describesSettleEvidence(context)})${activeWindow}`;
   }
   if (context.transitionOccurred === true) {
-    return `\n• ⚡ State Mutation: ✅ Layout Mutated (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
+    return `- Settle: Layout Mutated (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
   }
-  return `\n• ⚡ State Mutation: ℹ️ No Layout Change Detected (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
+  return `- Settle: No Layout Change Detected (Settled in ${context.settleLatencyMs}ms${describesSettleEvidence(context)})${activeWindow}`;
 }
 
 /**
@@ -148,17 +148,25 @@ export function formatDriftAlert(
 }
 
 export function formatRadarAlert(anomaly: AnomalyAlert): string {
-  return `\n\n[DEVICE OBSERVATION: ${anomaly.type}] ${anomaly.summary}\n` +
-    `Details: ${anomaly.details}\n` +
-    'Correlation boundary: the OS crash buffer outlives app restarts, so this is the newest incident naming the package; its own log timestamp, not the latest contact, states when it occurred. Correlation with the contact just dispatched: NOT_MEASURED.';
+  return `[DEVICE OBSERVATION: ${anomaly.type}] ${anomaly.summary}\n` +
+    `- Details: ${anomaly.details}\n` +
+    '- Correlation boundary: the OS crash buffer outlives app restarts, so this is the newest incident naming the package; its own log timestamp, not the latest contact, states when it occurred. Correlation with the contact just dispatched: NOT_MEASURED.';
 }
 
-/** Formats touch action result payload as a clean human and agent-readable card. */
+/** Formats touch/keyboard action payload as a clean, scannable card matching inspect_screen. */
 export function formatTouchEvidence(payload: Record<string, unknown>): string {
-  const parts: string[] = [];
+  const sections: string[] = [];
+  const detailBullets: string[] = [];
 
   if (typeof payload.summary === 'string' && payload.summary.trim()) {
-    parts.push(payload.summary.trim());
+    const summaryLines = payload.summary
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (summaryLines.length > 0) {
+      sections.push(summaryLines[0]);
+      detailBullets.push(...summaryLines.slice(1));
+    }
   } else {
     const action = String(payload.action ?? 'touch');
     const success = payload.success !== false ? '✅' : '❌';
@@ -166,43 +174,45 @@ export function formatTouchEvidence(payload: Record<string, unknown>): string {
     const coordStr = payload.target && typeof payload.target === 'object'
       ? ` @ (${(payload.target as { x?: number; y?: number }).x ?? '?'}, ${(payload.target as { x?: number; y?: number }).y ?? '?'})`
       : '';
-    const duration = payload.durationMs !== undefined ? ` [${payload.durationMs}ms]` : '';
-    parts.push(`👆 **Tactile Action:** ${success} \`${action}\`${targetStr}${coordStr}${duration}`);
-  }
-
-  if (typeof payload.details === 'string' && payload.details.trim()) {
-    parts.push(`• Details: ${payload.details.trim()}`);
+    const duration = payload.durationMs !== undefined ? ` · ${payload.durationMs}ms` : '';
+    sections.push(`👆 **Tactile Action:** ${success} \`${action}\`${targetStr}${coordStr}${duration}`);
   }
 
   if (typeof payload.actionEvidence === 'string' && payload.actionEvidence.trim()) {
-    parts.push(payload.actionEvidence.trim());
+    sections.push(payload.actionEvidence.trim());
   }
 
   if (typeof payload.baselineNote === 'string' && payload.baselineNote.trim()) {
-    parts.push(payload.baselineNote.trim());
+    detailBullets.push(payload.baselineNote.trim());
   }
   if (typeof payload.targetStateNotice === 'string' && payload.targetStateNotice.trim()) {
-    parts.push(payload.targetStateNotice.trim());
+    detailBullets.push(payload.targetStateNotice.trim());
+  }
+  if (typeof payload.ignoredNote === 'string' && payload.ignoredNote.trim()) {
+    detailBullets.push(payload.ignoredNote.trim());
   }
   if (typeof payload.settleNote === 'string' && payload.settleNote.trim()) {
-    parts.push(payload.settleNote.trim());
+    detailBullets.push(payload.settleNote.trim());
+  }
+  if (detailBullets.length > 0) {
+    sections.push(detailBullets.join('\n'));
   }
 
   if (typeof payload.driftAlert === 'string' && payload.driftAlert.trim()) {
-    parts.push(payload.driftAlert.trim());
+    sections.push(payload.driftAlert.trim());
   }
   if (typeof payload.healthAlert === 'string' && payload.healthAlert.trim()) {
-    parts.push(payload.healthAlert.trim());
+    sections.push(payload.healthAlert.trim());
   }
   if (typeof payload.anomalyWarning === 'string' && payload.anomalyWarning.trim()) {
-    parts.push(payload.anomalyWarning.trim());
+    sections.push(payload.anomalyWarning.trim());
   }
 
   if (typeof payload.nextElementsSummary === 'string' && payload.nextElementsSummary.trim()) {
-    parts.push(payload.nextElementsSummary.trim());
+    sections.push(payload.nextElementsSummary.trim());
   }
 
-  return parts.join('\n\n');
+  return sections.join('\n\n');
 }
 
 /** Wraps structured payload as the text content and structuredContent an MCP tool result returns. */
@@ -291,17 +301,17 @@ export async function collectContactEvidence(
     if (outcome.postContext?.xml && outcome.postContext.consistent && outcome.postContext.settled !== false) {
       const activePkg = outcome.postContext.foregroundPackage || targetPackage;
       const compact = UiNodeFinder.getCompactInspection(outcome.postContext.xml, activePkg);
-      const topClickables = compact.clickables.slice(0, 20).map((c, i) => {
-        const id = c.resourceIdSuffix ? ` #${c.resourceIdSuffix}` : '';
-        return `  ${i + 1}. "${c.label}" (${c.center.x}, ${c.center.y})${id}`;
+      const topClickables = compact.clickables.slice(0, 20).map((c) => {
+        const id = c.resourceIdSuffix ? ` [${c.resourceIdSuffix}]` : '';
+        return `- "${c.label}" @ (${c.center.x}, ${c.center.y})${id}`;
       });
       const topInputs = compact.inputs.slice(0, 6).map((inp) => {
-        const id = inp.resourceIdSuffix ? ` #${inp.resourceIdSuffix}` : '';
-        return `  - [Input] "${inp.label}" (${inp.center.x}, ${inp.center.y})${id}`;
+        const id = inp.resourceIdSuffix ? ` [${inp.resourceIdSuffix}]` : '';
+        return `- [Input] "${inp.label}" @ (${inp.center.x}, ${inp.center.y})${id}`;
       });
       const items = [...topClickables, ...topInputs];
       if (items.length > 0) {
-        nextStateSummary = `\n\n📱 Next Screen Elements (${compact.totalClickables} clickables, ${compact.totalInputs} inputs):\n` + items.join('\n');
+        nextStateSummary = `📱 **Next Screen Elements (${compact.totalClickables} clickables, ${compact.totalInputs} inputs):**\n` + items.join('\n');
       }
     }
 
