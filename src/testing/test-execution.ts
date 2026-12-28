@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { handleTouchTool } from '../mcp/handlers/touch-handlers.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
@@ -2719,4 +2722,184 @@ test('AdbBridge.getFocusedApp and getDisplayRefreshRateInfo propagate AbortSigna
     (err: unknown) => err instanceof Error && err.name === 'AbortError'
   );
   bridge.executeShell = origExecute;
+});
+
+function createNodeBackedBridge(t: import('node:test').TestContext, scriptBody: string): AdbBridge {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-adb-stderr-'));
+  const scriptPath = path.join(dir, 'fake-adb.cjs');
+  fs.writeFileSync(scriptPath, scriptBody, 'utf8');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  class NodeBackedAdbBridge extends AdbBridge {
+    constructor() {
+      super({ adbPath: process.execPath, defaultTimeoutMs: 5000 });
+    }
+    protected override async execWithOutput(
+      args: string[],
+      timeoutMs?: number,
+      sensitive = false,
+      signal?: AbortSignal
+    ): Promise<{ stdout: string; stderr: string }> {
+      return super.execWithOutput([scriptPath, ...args], timeoutMs, sensitive, signal);
+    }
+  }
+  return new NodeBackedAdbBridge();
+}
+
+test('Finding 1: real AdbBridge.executeShellChecked catches exit-0 stderr on actuation, omits sensitive stderr, and keeps stdout clean', async (t) => {
+  const bridge = createNodeBackedBridge(t, `
+    const mode = process.env.DEVGEN_TEST_ADB_MODE || '';
+    if (mode === 'stderr_err') {
+      process.stderr.write('Error: synthetic stderr command failure\\n');
+      process.exit(0);
+    }
+    if (mode === 'stderr_sensitive') {
+      process.stderr.write('Error: SECRET_PAYLOAD_VALUE failed\\n');
+      process.exit(0);
+    }
+    if (mode === 'stderr_benign') {
+      process.stderr.write('* daemon not running; starting now at tcp:5037\\n* daemon started successfully\\nwarning: harmless notice\\n');
+      process.stdout.write('ok-pure-stdout\\n');
+      process.exit(0);
+    }
+    if (mode === 'stderr_stdout_mixed') {
+      process.stderr.write('Exception: SecurityException: denied\\n');
+      process.stdout.write('partial\\n');
+      process.exit(0);
+    }
+  `);
+
+  const origMode = process.env.DEVGEN_TEST_ADB_MODE;
+  t.after(() => {
+    if (origMode === undefined) delete process.env.DEVGEN_TEST_ADB_MODE;
+    else process.env.DEVGEN_TEST_ADB_MODE = origMode;
+  });
+
+  // 1. Benign stderr (daemon banners + non-error warning) must NOT throw and must NOT pollute stdout
+  process.env.DEVGEN_TEST_ADB_MODE = 'stderr_benign';
+  assert.equal(await bridge.executeShell('s1', 'echo ok'), 'ok-pure-stdout');
+  assert.equal(await bridge.executeShellChecked('s1', 'input tap 10 20', 'Touch gesture'), 'ok-pure-stdout');
+
+  // 2. Exit-0 stderr failure throws in TouchEngine.tap(), keyevent (touch-handlers / dismissKeyboard), and inputText()
+  process.env.DEVGEN_TEST_ADB_MODE = 'stderr_err';
+  const engine = new TouchEngine(bridge, { serial: 's1' });
+  engine.getResolution = async () => ({ width: 1080, height: 2400 });
+  engine.getDisplayRefreshRate = async () => 60;
+  await assert.rejects(
+    () => engine.tap(10, 20, undefined, 's1'),
+    /Touch gesture failed: Error: synthetic stderr command failure/
+  );
+  await assert.rejects(
+    () => bridge.executeShellChecked('s1', 'input keyevent 66', 'Keyevent 66'),
+    /Keyevent 66 failed: Error: synthetic stderr command failure/
+  );
+
+  // 3. Sensitive exit-0 stderr omits raw stderr payload completely
+  process.env.DEVGEN_TEST_ADB_MODE = 'stderr_sensitive';
+  await assert.rejects(
+    () => engine.inputText('SECRET_PAYLOAD_VALUE', { serial: 's1', verifyDelivery: false }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, 'Text input failed [sensitive payload omitted]');
+      assert.equal(err.message.includes('SECRET_PAYLOAD_VALUE'), false);
+      return true;
+    }
+  );
+
+  // 4. executeShell() still returns stdout only for read callers while executeShellChecked() catches exit-0 stderr Exception
+  process.env.DEVGEN_TEST_ADB_MODE = 'stderr_stdout_mixed';
+  assert.equal(await bridge.executeShell('s1', 'getprop foo'), 'partial');
+  await assert.rejects(
+    () => bridge.executeShellChecked('s1', 'input keyevent 4', 'Keyevent 4'),
+    /Keyevent 4 failed: Exception: SecurityException: denied/
+  );
+
+  // 5. Curved swipe inspects exit-0 stderr too
+  process.env.DEVGEN_TEST_ADB_MODE = 'stderr_stdout_mixed';
+  await assert.rejects(
+    () => engine.swipeCurve(100, 200, 300, 400, { durationMs: 200, serial: 's1' }),
+    /Curved swipe motionevent failed:[\s\S]*SecurityException/
+  );
+
+  // 6. AbortSignal remains honored before any shell spawn/check
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => bridge.executeShellChecked('s1', 'input tap 10 20', 'Touch gesture', undefined, false, ac.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+});
+
+test('Finding 2: TouchEngine.pinch fallback tracks explicit PIDs, propagates failures without retry, and rejects exit-0 markers', async (t) => {
+  const origPinch = PinchHelper.pinch;
+  PinchHelper.pinch = async () => false;
+  t.after(() => { PinchHelper.pinch = origPinch; });
+
+  const captured: string[] = [];
+  let mode: 'ok' | 'stdout_err' | 'stderr_err' | 'first_fail' | 'second_fail' | 'both_fail' = 'ok';
+
+  const bridge = createNodeBackedBridge(t, `
+    const m = process.env.DEVGEN_PINCH_MODE || 'ok';
+    if (m === 'stdout_err') { process.stdout.write('Error: Invalid argument\\n'); process.exit(0); }
+    if (m === 'stderr_err') { process.stderr.write('Error: Invalid argument\\n'); process.exit(0); }
+    if (m === 'first_fail') { process.stderr.write('first failed\\n'); process.exit(7); }
+    if (m === 'second_fail') { process.stderr.write('second failed\\n'); process.exit(9); }
+    if (m === 'both_fail') { process.stderr.write('both failed\\n'); process.exit(255); }
+    process.exit(0);
+  `);
+  const origExecWithOutput = bridge['execWithOutput'].bind(bridge);
+  bridge['execWithOutput'] = async (args: string[], timeoutMs?: number, sensitive?: boolean, signal?: AbortSignal) => {
+    if (!signal?.aborted) {
+      captured.push(args[args.length - 1] ?? '');
+    }
+    process.env.DEVGEN_PINCH_MODE = mode;
+    return origExecWithOutput(args, timeoutMs, sensitive, signal);
+  };
+  const origEnv = process.env.DEVGEN_PINCH_MODE;
+  t.after(() => {
+    if (origEnv === undefined) delete process.env.DEVGEN_PINCH_MODE;
+    else process.env.DEVGEN_PINCH_MODE = origEnv;
+  });
+
+  const makeEngine = () => {
+    const eng = new TouchEngine(bridge, { serial: 'pinch-dev' });
+    eng.getResolution = async () => ({ width: 1080, height: 2400 });
+    return eng;
+  };
+
+  // 1. Both succeed -> resolves with explicit PID wait command
+  captured.length = 0;
+  mode = 'ok';
+  const okRes = await makeEngine().pinch('out', { durationMs: 300 }, 'pinch-dev');
+  assert.equal(okRes.success, true);
+  assert.equal(okRes.dispatchMode, 'parallel_swipe_fallback');
+  assert.equal(captured.length, 1);
+  assert.match(captured[0], /& p1=\$!; /);
+  assert.match(captured[0], /& p2=\$!; /);
+  assert.match(captured[0], /wait \$p1; r1=\$\?; wait \$p2; r2=\$\?;/);
+  assert.match(captured[0], /\[ \$r1 -ne 0 \] && exit \$r1; \[ \$r2 -ne 0 \] && exit \$r2; exit 0$/);
+
+  // 2. First/second/both fail or exit-0 stdout/stderr error markers -> throws with exactly 1 dispatch (no retry)
+  for (const [m, pattern] of [
+    ['stdout_err', /Pinch fallback failed: Error: Invalid argument/],
+    ['stderr_err', /Pinch fallback failed: Error: Invalid argument/],
+    ['first_fail', /ADB command failed.*first failed/],
+    ['second_fail', /ADB command failed.*second failed/],
+    ['both_fail', /ADB command failed.*both failed/],
+  ] as const) {
+    captured.length = 0;
+    mode = m;
+    await assert.rejects(() => makeEngine().pinch('out', { durationMs: 300 }, 'pinch-dev'), pattern);
+    assert.equal(captured.length, 1, `Must never retry fallback on ${m}`);
+  }
+
+  // 3. Pre-aborted AbortSignal throws AbortError without dispatching fallback
+  captured.length = 0;
+  mode = 'ok';
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(
+    () => makeEngine().pinch('out', { durationMs: 300, signal: ac.signal }, 'pinch-dev'),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError'
+  );
+  assert.equal(captured.length, 0, 'Pre-aborted pinch fallback must not execute shell command');
 });

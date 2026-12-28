@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { PNG } from 'pngjs';
 import { handleMotionTool } from '../mcp/handlers/motion-handlers.js';
@@ -2382,6 +2385,37 @@ test('v2.0.3 audit regressions: executeMotionTrigger rejects exit-0 error stdout
     DexDeployer.prototype.ensureDeployed = origDeploy;
     SliceHelper.clearDeploymentCache();
   }
+});
+
+test('Finding 1: executeMotionTrigger rejects exit-0 stderr failure via real AdbBridge', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devgen-motion-stderr-'));
+  const scriptPath = path.join(dir, 'fake-adb.cjs');
+  fs.writeFileSync(
+    scriptPath,
+    "process.stderr.write('Error: synthetic motion stderr failure\\n'); process.exit(0);\n",
+    'utf8'
+  );
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  class NodeBackedAdbBridge extends AdbBridge {
+    constructor() {
+      super({ adbPath: process.execPath, defaultTimeoutMs: 5000 });
+    }
+    protected override async execWithOutput(
+      args: string[],
+      timeoutMs?: number,
+      sensitive = false,
+      signal?: AbortSignal
+    ): Promise<{ stdout: string; stderr: string }> {
+      return super.execWithOutput([scriptPath, ...args], timeoutMs, sensitive, signal);
+    }
+  }
+
+  const bridge = new NodeBackedAdbBridge();
+  await assert.rejects(
+    () => executeMotionTrigger(bridge, 'motion-stderr-dev', { type: 'tap', x: 10, y: 20 }, Date.now() - 300, 'screenrecord_spawn'),
+    /Motion trigger failed: Error: synthetic motion stderr failure/
+  );
 });
 
 

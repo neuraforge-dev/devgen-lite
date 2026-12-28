@@ -31,6 +31,45 @@ export function assertShellOutputSucceeded(output: string, context: string, sens
   }
 }
 
+export interface CheckedShellBridge {
+  executeShell(
+    serial: string,
+    command: string,
+    timeoutMs?: number,
+    sensitive?: boolean,
+    signal?: AbortSignal
+  ): Promise<string>;
+  executeShellChecked?(
+    serial: string,
+    command: string,
+    context: string,
+    timeoutMs?: number,
+    sensitive?: boolean,
+    signal?: AbortSignal
+  ): Promise<string>;
+}
+
+/**
+ * Executes an actuation shell command and validates both stdout and stderr when the bridge provides
+ * `executeShellChecked`; falls back to `executeShell` + `assertShellOutputSucceeded` for minimal mocks.
+ */
+export async function runCheckedShell(
+  bridge: CheckedShellBridge,
+  serial: string,
+  command: string,
+  context: string,
+  timeoutMs?: number,
+  sensitive = false,
+  signal?: AbortSignal
+): Promise<string> {
+  if (typeof bridge.executeShellChecked === 'function') {
+    return bridge.executeShellChecked(serial, command, context, timeoutMs, sensitive, signal);
+  }
+  const out = await bridge.executeShell(serial, command, timeoutMs, sensitive, signal);
+  assertShellOutputSucceeded(out, context, sensitive);
+  return out;
+}
+
 /** Creates a standard AbortError so callers can distinguish cancellation from transport errors. */
 export function createAbortError(message = 'Operation aborted'): Error {
   const err = new Error(message);

@@ -1011,18 +1011,18 @@ for (const scenario of ['helper-success', 'helper-pre-dispatch', 'helper-no-mark
         engine.pinch('out'),
         (err: unknown) => err instanceof PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED'
       );
-      assert.equal(commands.some(command => command.includes('& wait')), false);
+      assert.equal(commands.some(command => command.includes('wait $p1') && command.includes('wait $p2')), false);
       return;
     }
     if (scenario === 'helper-error') {
       await assert.rejects(engine.pinch('out'), /Helper unavailable/);
-      assert.equal(commands.some(command => command.includes('& wait')), false);
+      assert.equal(commands.some(command => command.includes('wait $p1') && command.includes('wait $p2')), false);
       return;
     }
     const result = await engine.pinch('out');
     const mode = scenario === 'helper-success' ? 'dual_pointer_helper' : 'parallel_swipe_fallback';
     assert.equal(result.dispatchMode, mode);
-    assert.equal(commands.some(command => command.includes('& wait')), scenario !== 'helper-success');
+    assert.equal(commands.some(command => command.includes('wait $p1') && command.includes('wait $p2')), scenario !== 'helper-success');
     assert.match(result.details, scenario === 'helper-success' ? /Dual-Pointer MotionEvent/ : /Parallel Swipe Fallback/);
 
     const ctx = {
@@ -3163,14 +3163,14 @@ test('Phase 1: exact success tokens, 64 KiB UTF-8 clipboard limit, and typed non
       engine.pinch('out', {}, serial),
       (err: unknown) => err instanceof PinchHelperError && err.code === 'PINCH_EXECUTION_FAILED'
     );
-    assert.equal(commands.some((cmd) => cmd.includes('& wait')), false);
+    assert.equal(commands.some((cmd) => cmd.includes('wait $p1') && cmd.includes('wait $p2')), false);
 
     // Confirmed pre-dispatch rejection (INVALID_ARGS / SERVICE_UNAVAILABLE) triggers safe parallel_swipe_fallback
     commands.length = 0;
     helperOut = 'DEVGEN_PINCH_ERR:SERVICE_UNAVAILABLE\n';
     const pinchRes = await engine.pinch('out', {}, serial);
     assert.equal(pinchRes.dispatchMode, 'parallel_swipe_fallback');
-    assert.equal(commands.some((cmd) => cmd.includes('& wait')), true);
+    assert.equal(commands.some((cmd) => cmd.includes('wait $p1') && cmd.includes('wait $p2')), true);
   }
 
   // 2. Strict 64 KiB UTF-8 payload cap: exact boundary allowed, +1 byte and multi-byte Unicode rejected pre-deploy
