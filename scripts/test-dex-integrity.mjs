@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 30888);
-  assert.equal(slice.cleanRoom.sha256, 'f89f55c4790aafd9f99812f46808b00152f2a07d799cef710f9eb02f4b821a0c');
+  assert.equal(slice.cleanRoom.byteSize, 31004);
+  assert.equal(slice.cleanRoom.sha256, 'a6d898bd4dcd891a79575a508d22f6debdf5aba081763adc3f2d2eacd2e60557');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1487,9 +1487,17 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.match(javaCodeOnly, /SUBTLE_MIN_CLUSTER_NEIGHBORS\s*=\s*3/);
   assert.match(javaCodeOnly, /SUBTLE_MIN_CLUSTER_PIXELS\s*=\s*14/);
   assert.match(javaCodeOnly, /SUBTLE_BLOCK_SIZE\s*=\s*8/);
-  assert.match(javaCodeOnly, /SUBTLE_BLOCK_MEAN_THRESHOLD\s*=\s*7/);
+  assert.match(javaCodeOnly, /SUBTLE_BLOCK_MEAN_THRESHOLD\s*=\s*4/);
   assert.match(javaCodeOnly, /SUBTLE_MIN_ACTIVE_BLOCKS\s*=\s*6/);
   assert.match(javaCodeOnly, /subtleActive/);
+  assert.match(javaCodeOnly, /sumDr\s*\+=\s*Color\.red\(p1\)\s*-\s*Color\.red\(p0\)/);
+  assert.match(javaCodeOnly, /sumDg\s*\+=\s*Color\.green\(p1\)\s*-\s*Color\.green\(p0\)/);
+  assert.match(javaCodeOnly, /sumDb\s*\+=\s*Color\.blue\(p1\)\s*-\s*Color\.blue\(p0\)/);
+  assert.match(javaCodeOnly, /blockMeanMax\s*=\s*Math\.max\(Math\.abs\(sumDr\),\s*Math\.max\(Math\.abs\(sumDg\),\s*Math\.abs\(sumDb\)\)\)/);
+  assert.match(javaCodeOnly, /lastStrongActiveIdx/);
+  assert.match(javaCodeOnly, /consecutiveSubtle/);
+  assert.match(javaCodeOnly, /contiguousWithStrong/);
+  assert.doesNotMatch(javaCodeOnly, /else\s+if\s*\(\s*!strongActive\s*&&\s*diff\.subtleActive/);
   assert.match(javaCodeOnly, /keepStart\s*=\s*Math\.max\(0,\s*firstActiveIdx\s*-\s*1\)/);
   assert.match(javaCodeOnly, /keepEnd\s*=\s*Math\.min\(count\s*-\s*1,\s*lastIdxWithActiveDiff\s*\+\s*1\)/);
   assert.match(javaCodeOnly, /for\s*\(int\s+i\s*=\s*keepStart;\s*i\s*<=\s*keepEnd;\s*i\+\+\)/);
@@ -1507,4 +1515,92 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and stati
   assert.match(javaCodeOnly, /hasExplicitWindow/);
   assert.match(javaCodeOnly, /clampLong/);
   assert.doesNotMatch(javaCodeOnly, /printStackTrace|java\.net\.|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|VMRuntime|setHiddenApiExemptions/);
+});
+
+test('DevGenSlice Option 1 motion-trim and signed block-mean behavioral invariants', () => {
+  const SUBTLE_BLOCK_MEAN_THRESHOLD = 4;
+
+  const isBlockActiveSigned = (deltasR, deltasG, deltasB) => {
+    const n = deltasR.length;
+    let sumDr = 0;
+    let sumDg = 0;
+    let sumDb = 0;
+    for (let i = 0; i < n; i++) {
+      sumDr += deltasR[i];
+      sumDg += deltasG[i];
+      sumDb += deltasB[i];
+    }
+    return Math.max(Math.abs(sumDr), Math.abs(sumDg), Math.abs(sumDb)) >= SUBTLE_BLOCK_MEAN_THRESHOLD * n;
+  };
+
+  // 1. Zero-mean +/-10 H.264 quantization noise cancels under signed block mean
+  const alternating = Array.from({ length: 64 }, (_, i) => (i % 2 === 0 ? 10 : -10));
+  const zeros = new Array(64).fill(0);
+  assert.equal(isBlockActiveSigned(alternating, zeros, zeros), false);
+
+  // 2. Uniform 5-level subtle ripple wash still triggers signed block mean
+  const uniformWash = new Array(64).fill(-5);
+  assert.equal(isBlockActiveSigned(zeros, zeros, uniformWash), true);
+
+  // 3. Temporal persistence model matching DevGenSlice.java (strong/subtle tail & edge check)
+  const runSequence = (frames) => {
+    let firstActiveIdx = -1;
+    let lastActiveIdx = -1;
+    let lastStrongActiveIdx = -1;
+    let prevSubtleOnlyIdx = -1;
+    let consecutiveSubtle = 0;
+    let touchesFocusEdge = false;
+    for (let i = 1; i < frames.length; i++) {
+      const f = frames[i];
+      if (f.strong) {
+        consecutiveSubtle = 0;
+        prevSubtleOnlyIdx = -1;
+        if (firstActiveIdx < 0) firstActiveIdx = i;
+        lastStrongActiveIdx = i;
+        lastActiveIdx = i;
+      } else if (f.subtle) {
+        consecutiveSubtle = prevSubtleOnlyIdx === i - 1 ? consecutiveSubtle + 1 : 1;
+        prevSubtleOnlyIdx = i;
+        const contiguousWithStrong = lastStrongActiveIdx >= 0 && lastActiveIdx === i - 1;
+        if (contiguousWithStrong || consecutiveSubtle >= 2) {
+          if (firstActiveIdx < 0) firstActiveIdx = Math.max(0, i - 1);
+          lastActiveIdx = i;
+        }
+      } else {
+        consecutiveSubtle = 0;
+        prevSubtleOnlyIdx = -1;
+      }
+      if (f.strong && f.strongEdge) touchesFocusEdge = true;
+      if (f.subtle && f.subtleEdge) touchesFocusEdge = true;
+    }
+    return { firstActiveIdx, lastActiveIdx, touchesFocusEdge };
+  };
+
+  // Isolated trailing shimmer after settled gap is rejected
+  const withIsolatedTail = [
+    { strong: false, subtle: false },
+    { strong: true, subtle: true },
+    { strong: false, subtle: true },
+    { strong: false, subtle: false },
+    { strong: false, subtle: false },
+    { strong: false, subtle: true }, // isolated late shimmer
+  ];
+  assert.deepEqual(runSequence(withIsolatedTail), { firstActiveIdx: 1, lastActiveIdx: 2, touchesFocusEdge: false });
+
+  // Contiguous subtle fade-out is preserved
+  const withContiguousFade = [
+    { strong: false, subtle: false },
+    { strong: true, subtle: true },
+    { strong: false, subtle: true },
+    { strong: false, subtle: true },
+    { strong: false, subtle: false },
+  ];
+  assert.deepEqual(runSequence(withContiguousFade), { firstActiveIdx: 1, lastActiveIdx: 3, touchesFocusEdge: false });
+
+  // Subtle focus-edge hit triggers even while strongActive is true in interior
+  const withMaskedSubtleEdge = [
+    { strong: false, subtle: false },
+    { strong: true, strongEdge: false, subtle: true, subtleEdge: true },
+  ];
+  assert.deepEqual(runSequence(withMaskedSubtleEdge), { firstActiveIdx: 1, lastActiveIdx: 1, touchesFocusEdge: true });
 });

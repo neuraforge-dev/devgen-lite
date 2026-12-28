@@ -85,7 +85,7 @@ public final class DevGenSlice {
     private static final int SUBTLE_MIN_CLUSTER_PIXELS = 14;
     private static final int SUBTLE_MIN_CLUSTER_NEIGHBORS = 3;
     private static final int SUBTLE_BLOCK_SIZE = 8;
-    private static final int SUBTLE_BLOCK_MEAN_THRESHOLD = 7;
+    private static final int SUBTLE_BLOCK_MEAN_THRESHOLD = 4;
     private static final int SUBTLE_MIN_ACTIVE_BLOCKS = 6;
     private static final int AUTO_CROP_MIN_PAD_PX = 64;
     private static final double AUTO_CROP_PAD_RATIO = 0.20;
@@ -1062,27 +1062,29 @@ public final class DevGenSlice {
             }
         }
 
-        // Local 8x8 block mean delta cancels zero-mean H.264 noise while catching uniform 8-12% alpha washes.
+        // Signed per-channel 8x8 block mean delta cancels zero-mean H.264 noise while catching uniform 8-12% alpha washes.
         int activeBlocks = 0;
         for (int by = 0; by < height; by += SUBTLE_BLOCK_SIZE) {
             int yEnd = Math.min(height, by + SUBTLE_BLOCK_SIZE);
             for (int bx = 0; bx < width; bx += SUBTLE_BLOCK_SIZE) {
                 int xEnd = Math.min(width, bx + SUBTLE_BLOCK_SIZE);
-                int sumMaxDelta = 0;
+                int sumDr = 0;
+                int sumDg = 0;
+                int sumDb = 0;
                 int blockPixels = 0;
                 for (int y = by; y < yEnd; y++) {
                     int rowOffset = y * width;
                     for (int x = bx; x < xEnd; x++) {
                         int p0 = prevPixels[rowOffset + x];
                         int p1 = currPixels[rowOffset + x];
-                        int dr = Math.abs(Color.red(p1) - Color.red(p0));
-                        int dg = Math.abs(Color.green(p1) - Color.green(p0));
-                        int db = Math.abs(Color.blue(p1) - Color.blue(p0));
-                        sumMaxDelta += Math.max(dr, Math.max(dg, db));
+                        sumDr += Color.red(p1) - Color.red(p0);
+                        sumDg += Color.green(p1) - Color.green(p0);
+                        sumDb += Color.blue(p1) - Color.blue(p0);
                         blockPixels++;
                     }
                 }
-                if (blockPixels > 0 && sumMaxDelta >= SUBTLE_BLOCK_MEAN_THRESHOLD * blockPixels) {
+                int blockMeanMax = Math.max(Math.abs(sumDr), Math.max(Math.abs(sumDg), Math.abs(sumDb)));
+                if (blockPixels > 0 && blockMeanMax >= SUBTLE_BLOCK_MEAN_THRESHOLD * blockPixels) {
                     activeBlocks++;
                     if (bx < subtleMinX) subtleMinX = bx;
                     if (by < subtleMinY) subtleMinY = by;
@@ -1174,6 +1176,9 @@ public final class DevGenSlice {
         boolean hasPrevPixels = false;
         int firstActiveIdx = -1;
         int lastIdxWithActiveDiff = -1;
+        int lastStrongActiveIdx = -1;
+        int prevSubtleOnlyIdx = -1;
+        int consecutiveSubtle = 0;
         int unionMinX = Integer.MAX_VALUE;
         int unionMinY = Integer.MAX_VALUE;
         int unionMaxX = -1;
@@ -1267,26 +1272,48 @@ public final class DevGenSlice {
                 } else {
                     DiffResult diff = computeClusterDiff(prevPixels, currPixels, thumbW, thumbH, rawDiff, subtleRawDiff);
                     boolean strongActive = diff.filteredCount >= MIN_CLUSTER_PIXELS;
-                    boolean isActive = strongActive || diff.subtleActive;
-                    candidateEnergy[i] = strongActive
-                            ? diff.filteredCount
-                            : (diff.subtleActive ? Math.max(1, diff.subtleFilteredCount) : 0);
-                    if (isActive) {
+                    boolean subtleAccepted = false;
+                    if (strongActive) {
+                        consecutiveSubtle = 0;
+                        prevSubtleOnlyIdx = -1;
                         if (firstActiveIdx < 0) {
                             firstActiveIdx = i;
                         }
+                        lastStrongActiveIdx = i;
                         lastIdxWithActiveDiff = i;
-                        if (wantAutoCrop && strongActive && diff.maxX >= diff.minX && diff.maxY >= diff.minY) {
-                            if (diff.minX < unionMinX) unionMinX = diff.minX;
-                            if (diff.minY < unionMinY) unionMinY = diff.minY;
-                            if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
-                            if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
-                        } else if (wantAutoCrop && diff.subtleActive && diff.subtleMaxX >= diff.subtleMinX && diff.subtleMaxY >= diff.subtleMinY) {
-                            if (diff.subtleMinX < subtleUnionMinX) subtleUnionMinX = diff.subtleMinX;
-                            if (diff.subtleMinY < subtleUnionMinY) subtleUnionMinY = diff.subtleMinY;
-                            if (diff.subtleMaxX > subtleUnionMaxX) subtleUnionMaxX = diff.subtleMaxX;
-                            if (diff.subtleMaxY > subtleUnionMaxY) subtleUnionMaxY = diff.subtleMaxY;
+                    } else if (diff.subtleActive) {
+                        if (prevSubtleOnlyIdx == i - 1) {
+                            consecutiveSubtle++;
+                        } else {
+                            consecutiveSubtle = 1;
                         }
+                        prevSubtleOnlyIdx = i;
+                        boolean contiguousWithStrong = (lastStrongActiveIdx >= 0 && lastIdxWithActiveDiff == i - 1);
+                        if (contiguousWithStrong || consecutiveSubtle >= 2) {
+                            subtleAccepted = true;
+                            if (firstActiveIdx < 0) {
+                                firstActiveIdx = Math.max(0, i - 1);
+                            }
+                            lastIdxWithActiveDiff = i;
+                        }
+                    } else {
+                        consecutiveSubtle = 0;
+                        prevSubtleOnlyIdx = -1;
+                    }
+                    candidateEnergy[i] = strongActive
+                            ? diff.filteredCount
+                            : (subtleAccepted ? Math.max(1, diff.subtleFilteredCount) : 0);
+                    if (wantAutoCrop && strongActive && diff.maxX >= diff.minX && diff.maxY >= diff.minY) {
+                        if (diff.minX < unionMinX) unionMinX = diff.minX;
+                        if (diff.minY < unionMinY) unionMinY = diff.minY;
+                        if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
+                        if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
+                    }
+                    if (wantAutoCrop && (strongActive || subtleAccepted) && diff.subtleActive && diff.subtleMaxX >= diff.subtleMinX && diff.subtleMaxY >= diff.subtleMinY) {
+                        if (diff.subtleMinX < subtleUnionMinX) subtleUnionMinX = diff.subtleMinX;
+                        if (diff.subtleMinY < subtleUnionMinY) subtleUnionMinY = diff.subtleMinY;
+                        if (diff.subtleMaxX > subtleUnionMaxX) subtleUnionMaxX = diff.subtleMaxX;
+                        if (diff.subtleMaxY > subtleUnionMaxY) subtleUnionMaxY = diff.subtleMaxY;
                     }
                 }
 
@@ -1408,6 +1435,9 @@ public final class DevGenSlice {
 
         int firstActiveIdx = -1;
         int lastActiveIdx = -1;
+        int lastStrongActiveIdx = -1;
+        int prevSubtleOnlyIdx = -1;
+        int consecutiveSubtle = 0;
         int unionMinX = Integer.MAX_VALUE;
         int unionMinY = Integer.MAX_VALUE;
         int unionMaxX = -1;
@@ -1450,30 +1480,54 @@ public final class DevGenSlice {
                 if (i > 0) {
                     DiffResult diff = computeClusterDiff(prevPixels, currPixels, thumbW, thumbH, rawDiff, subtleRawDiff);
                     boolean strongActive = diff.filteredCount >= MIN_CLUSTER_PIXELS;
-                    if (strongActive || diff.subtleActive) {
+                    boolean subtleAccepted = false;
+                    if (strongActive) {
+                        consecutiveSubtle = 0;
+                        prevSubtleOnlyIdx = -1;
                         if (firstActiveIdx < 0) {
                             firstActiveIdx = i;
                         }
+                        lastStrongActiveIdx = i;
                         lastActiveIdx = i;
-                        if (wantAutoCrop && strongActive && diff.maxX >= diff.minX && diff.maxY >= diff.minY) {
-                            if (diff.minX < unionMinX) unionMinX = diff.minX;
-                            if (diff.minY < unionMinY) unionMinY = diff.minY;
-                            if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
-                            if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
-                        } else if (wantAutoCrop && diff.subtleActive && diff.subtleMaxX >= diff.subtleMinX && diff.subtleMaxY >= diff.subtleMinY) {
-                            if (diff.subtleMinX < subtleUnionMinX) subtleUnionMinX = diff.subtleMinX;
-                            if (diff.subtleMinY < subtleUnionMinY) subtleUnionMinY = diff.subtleMinY;
-                            if (diff.subtleMaxX > subtleUnionMaxX) subtleUnionMaxX = diff.subtleMaxX;
-                            if (diff.subtleMaxY > subtleUnionMaxY) subtleUnionMaxY = diff.subtleMaxY;
+                    } else if (diff.subtleActive) {
+                        if (prevSubtleOnlyIdx == i - 1) {
+                            consecutiveSubtle++;
+                        } else {
+                            consecutiveSubtle = 1;
                         }
-                        if (probeIsFocusWindow && probeCrop != null) {
-                            if (strongActive && diff.maxX >= diff.minX && diff.maxY >= diff.minY
-                                    && diffTouchesFocusEdge(diff.minX, diff.minY, diff.maxX, diff.maxY, probeCrop, rawW, rawH, thumbW, thumbH)) {
-                                touchesFocusEdge = true;
-                            } else if (!strongActive && diff.subtleActive && diff.subtleMaxX >= diff.subtleMinX && diff.subtleMaxY >= diff.subtleMinY
-                                    && diffTouchesFocusEdge(diff.subtleMinX, diff.subtleMinY, diff.subtleMaxX, diff.subtleMaxY, probeCrop, rawW, rawH, thumbW, thumbH)) {
-                                touchesFocusEdge = true;
+                        prevSubtleOnlyIdx = i;
+                        boolean contiguousWithStrong = (lastStrongActiveIdx >= 0 && lastActiveIdx == i - 1);
+                        if (contiguousWithStrong || consecutiveSubtle >= 2) {
+                            subtleAccepted = true;
+                            if (firstActiveIdx < 0) {
+                                firstActiveIdx = Math.max(0, i - 1);
                             }
+                            lastActiveIdx = i;
+                        }
+                    } else {
+                        consecutiveSubtle = 0;
+                        prevSubtleOnlyIdx = -1;
+                    }
+                    if (wantAutoCrop && strongActive && diff.maxX >= diff.minX && diff.maxY >= diff.minY) {
+                        if (diff.minX < unionMinX) unionMinX = diff.minX;
+                        if (diff.minY < unionMinY) unionMinY = diff.minY;
+                        if (diff.maxX > unionMaxX) unionMaxX = diff.maxX;
+                        if (diff.maxY > unionMaxY) unionMaxY = diff.maxY;
+                    }
+                    if (wantAutoCrop && (strongActive || subtleAccepted) && diff.subtleActive && diff.subtleMaxX >= diff.subtleMinX && diff.subtleMaxY >= diff.subtleMinY) {
+                        if (diff.subtleMinX < subtleUnionMinX) subtleUnionMinX = diff.subtleMinX;
+                        if (diff.subtleMinY < subtleUnionMinY) subtleUnionMinY = diff.subtleMinY;
+                        if (diff.subtleMaxX > subtleUnionMaxX) subtleUnionMaxX = diff.subtleMaxX;
+                        if (diff.subtleMaxY > subtleUnionMaxY) subtleUnionMaxY = diff.subtleMaxY;
+                    }
+                    if (probeIsFocusWindow && probeCrop != null) {
+                        if (strongActive && diff.maxX >= diff.minX && diff.maxY >= diff.minY
+                                && diffTouchesFocusEdge(diff.minX, diff.minY, diff.maxX, diff.maxY, probeCrop, rawW, rawH, thumbW, thumbH)) {
+                            touchesFocusEdge = true;
+                        }
+                        if (diff.subtleActive && diff.subtleMaxX >= diff.subtleMinX && diff.subtleMaxY >= diff.subtleMinY
+                                && diffTouchesFocusEdge(diff.subtleMinX, diff.subtleMinY, diff.subtleMaxX, diff.subtleMaxY, probeCrop, rawW, rawH, thumbW, thumbH)) {
+                            touchesFocusEdge = true;
                         }
                     }
                 }
