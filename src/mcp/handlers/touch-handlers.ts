@@ -74,6 +74,9 @@ export async function handleTouchTool(
 ): Promise<ToolResult | undefined> {
   switch (name) {
     case 'devgen_lite_dispatch_gesture': {
+            if (args.action !== undefined && typeof args.action !== 'string') {
+              throw new Error('Invalid argument "action" for devgen_lite_dispatch_gesture: must be a string.');
+            }
             const rawAction = typeof args.action === 'string' ? args.action.toLowerCase().trim() : undefined;
             const hasEndCoords = args.x2 !== undefined || args.y2 !== undefined;
 
@@ -121,6 +124,9 @@ export async function handleTouchTool(
           }
 
     case 'devgen_lite_input_keyboard': {
+            if (args.action !== undefined && typeof args.action !== 'string') {
+              throw new Error('Invalid argument "action" for devgen_lite_input_keyboard: must be a string.');
+            }
             const rawAction = typeof args.action === 'string' ? args.action.toLowerCase().trim() : undefined;
             const action = rawAction ?? (args.keyCode !== undefined ? 'key' : 'text');
 
@@ -698,7 +704,8 @@ export async function handleTouchTool(
 
             let autoSubmitNote = '';
             if (isAutoSubmit) {
-              await ctx.bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
+              const submitOut = await ctx.bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
+              assertShellOutputSucceeded(submitOut, 'Auto-submit keyevent 66');
               autoSubmitNote = '- ↩️ Auto-Submit: Dispatched ENTER (keyevent 66)';
               if (dismissOverriddenBySubmit) {
                 autoSubmitNote += ' (dismissKeyboard: true ignored while submit is true)';

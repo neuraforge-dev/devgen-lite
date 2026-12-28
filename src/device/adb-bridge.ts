@@ -70,6 +70,20 @@ export function assertSafeComponentName(component: string): void {
   }
 }
 
+/**
+ * Rejects ADB shell exit-0 stdout that reports a command failure (`Error:`, `Exception:`,
+ * `Usage:`, `command not found`, `Invalid argument`, `Unknown command`).
+ */
+export function assertShellOutputSucceeded(output: string, context: string): void {
+  if (
+    output &&
+    (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(output) ||
+      /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(output))
+  ) {
+    throw new Error(`${context} failed: ${output.trim()}`);
+  }
+}
+
 
 /**
  * Marker segments that identify a soft keyboard (IME) package by whole dotted segment rather
@@ -851,7 +865,10 @@ export class AdbBridge {
    * Query active device resolution with full Orientation-Awareness (matching real touch viewports).
    * Cached for 10 seconds per device to eliminate repetitive round-trip shell invocations.
    */
-  async getResolution(serial: string, forceFresh = false): Promise<DeviceResolution | undefined> {
+  async getResolution(serial: string, forceFresh = false, signal?: AbortSignal): Promise<DeviceResolution | undefined> {
+    if (signal?.aborted) {
+      throw createAbortError('Display resolution probe aborted');
+    }
     const now = Date.now();
     const cached = this.resolutionCache.get(serial);
     if (!forceFresh && cached && now - cached.timestamp < 10_000) {
@@ -863,7 +880,9 @@ export class AdbBridge {
       const displayOut = await this.executeShell(
         serial,
         "dumpsys window displays | grep -E 'cur=[0-9]+x[0-9]+'",
-        4000
+        4000,
+        false,
+        signal
       );
       const curMatch = displayOut.match(/cur=(\d+)x(\d+)/);
       if (curMatch) {
@@ -875,12 +894,13 @@ export class AdbBridge {
           return res;
         }
       }
-    } catch {
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw err;
       // Fall through to wm size probe
     }
 
     // 2. Query wm size (Override or Physical)
-    const sizeOutput = await this.executeShell(serial, 'wm size', 6000);
+    const sizeOutput = await this.executeShell(serial, 'wm size', 6000, false, signal);
 
     let baseWidth = 0;
     let baseHeight = 0;
@@ -902,7 +922,9 @@ export class AdbBridge {
       const rotOutput = await this.executeShell(
         serial,
         "dumpsys window | grep -E 'mCurrentRotation|mDisplayRotation|mRotation'",
-        4000
+        4000,
+        false,
+        signal
       );
       const isRotated90or270 =
         rotOutput.includes('ROTATION_90') ||
@@ -924,7 +946,8 @@ export class AdbBridge {
       }
       this.resolutionCache.set(serial, { resolution: result, timestamp: now });
       return result;
-    } catch {
+    } catch (err) {
+      if (signal?.aborted || isAbortError(err)) throw err;
       const fallback: DeviceResolution = { width: baseWidth, height: baseHeight };
       this.resolutionCache.set(serial, { resolution: fallback, timestamp: now });
       return fallback;
@@ -1843,8 +1866,16 @@ export class AdbBridge {
    * `knownScreenHeight` lets a caller that already measured the resolution (the touch guard) avoid a
    * second `wm size` round trip; it is measured on the fly only when omitted.
    */
-  async getKeyboardState(serial: string, knownScreenHeight?: number, requireVisibilityEvidence = false): Promise<KeyboardState> {
-    const reportedHeight = knownScreenHeight ?? (await this.getResolution(serial))?.height;
+  async getKeyboardState(
+    serial: string,
+    knownScreenHeight?: number,
+    requireVisibilityEvidence = false,
+    signal?: AbortSignal
+  ): Promise<KeyboardState> {
+    if (signal?.aborted) {
+      throw createAbortError('Keyboard state probe aborted');
+    }
+    const reportedHeight = knownScreenHeight ?? (await this.getResolution(serial, false, signal))?.height;
     const screenHeight = typeof reportedHeight === 'number' && Number.isFinite(reportedHeight) && reportedHeight > 0
       ? reportedHeight : null;
 
@@ -1855,7 +1886,9 @@ export class AdbBridge {
       const windowOutput = await this.executeShell(
         serial,
         "dumpsys window | grep -E 'mInputMethodWindowVisibleHeight|mPackageName.*inputmethod|mCurrentFocus'",
-        3000
+        3000,
+        false,
+        signal
       );
       const heightMatch = windowOutput.match(/mInputMethodWindowVisibleHeight\s*=\s*(\d+)/);
 
@@ -1867,7 +1900,7 @@ export class AdbBridge {
       } else {
         // A device that does not report the IME window height still reports whether the IME is shown.
         // The height then stays unmeasured, so no occlusion boundary is invented from it.
-        const imeOutput = await this.executeShell(serial, "dumpsys input_method | grep -E 'mInputShown'", 3000);
+        const imeOutput = await this.executeShell(serial, "dumpsys input_method | grep -E 'mInputShown'", 3000, false, signal);
         if (requireVisibilityEvidence && !/mInputShown\s*=\s*(true|false)\b/i.test(imeOutput)) {
           throw new Error('Keyboard visibility evidence is unavailable.');
         }
@@ -1896,7 +1929,7 @@ export class AdbBridge {
         focusedActivity,
       };
     } catch (error) {
-      if (requireVisibilityEvidence) throw error;
+      if (signal?.aborted || isAbortError(error) || requireVisibilityEvidence) throw error;
       return {
         isKeyboardOpen: false,
         keyboardVisible: undefined,
@@ -1919,19 +1952,23 @@ export class AdbBridge {
     }
     let backKeyDispatched = false;
     try {
-      const state = await this.getKeyboardState(serial, undefined, true);
+      const state = await this.getKeyboardState(serial, undefined, true, signal);
       if (signal?.aborted) {
         throw createAbortError('Keyboard dismissal aborted');
       }
       if (!state.isKeyboardOpen) return { status: 'already_hidden', backKeyDispatched };
       this.invalidateHierarchyCache(serial);
-      await this.executeShell(serial, 'input keyevent 4', 2000, false, signal);
+      const backOut = await this.executeShell(serial, 'input keyevent 4', 2000, false, signal);
+      assertShellOutputSucceeded(backOut, 'Keyevent 4');
       backKeyDispatched = true;
       await sleepAbortable(150, signal);
       if (signal?.aborted) {
         throw createAbortError('Keyboard dismissal aborted');
       }
-      const postState = await this.getKeyboardState(serial, undefined, true);
+      const postState = await this.getKeyboardState(serial, undefined, true, signal);
+      if (signal?.aborted) {
+        throw createAbortError('Keyboard dismissal aborted');
+      }
       return { status: postState.isKeyboardOpen ? 'still_open' : 'dismissed', backKeyDispatched };
     } catch (err) {
       if (signal?.aborted || isAbortError(err)) {

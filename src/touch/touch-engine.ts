@@ -1,4 +1,13 @@
-import { AdbBridge, SHELL_V2_UNAVAILABLE_MESSAGE, createAbortError, dominantPackageOf, isAbortError, sleepAbortable } from '../device/adb-bridge.js';
+import {
+  AdbBridge,
+  SHELL_V2_UNAVAILABLE_MESSAGE,
+  assertShellOutputSucceeded,
+  createAbortError,
+  dominantPackageOf,
+  isAbortError,
+  sleepAbortable,
+} from '../device/adb-bridge.js';
+export { assertShellOutputSucceeded };
 import { DexDeploymentError } from './dex-deployer.js';
 import type { DeviceResolution, RefreshRateInfo } from '../types/device.js';
 import type {
@@ -75,20 +84,6 @@ export class TextInputError extends Error {
 }
 
 /**
- * Rejects ADB shell exit-0 stdout that reports a command failure (`Error:`, `Exception:`,
- * `Usage:`, `command not found`, `Invalid argument`, `Unknown command`).
- */
-export function assertShellOutputSucceeded(output: string, context: string): void {
-  if (
-    output &&
-    (/(?:^|\r?\n)\s*(?:Error|Exception|Usage):/i.test(output) ||
-      /\b(?:Error|Exception):|\b(?:command not found|Invalid argument|Unknown command)\b/i.test(output))
-  ) {
-    throw new Error(`${context} failed: ${output.trim()}`);
-  }
-}
-
-/**
  * Types a multiline payload one line at a time, pressing ENTER between lines so the device receives
  * the line breaks the caller asked for. Each line is escaped for the ADB shell.
  */
@@ -105,14 +100,16 @@ async function typeLinesWithEnter(
     const line = lines[i];
     if (line.length > 0) {
       const escaped = escapeLineForAdb(line);
-      await bridge.executeShell(serial, `input text '${escaped}'`, undefined, true, signal);
+      const textOut = await bridge.executeShell(serial, `input text '${escaped}'`, undefined, true, signal);
+      assertShellOutputSucceeded(textOut, 'Text input');
     }
     // Press ENTER (keyevent 66) between multiline items
     if (i < lines.length - 1) {
       if (signal?.aborted) {
         throw createAbortError('Text input aborted');
       }
-      await bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
+      const enterOut = await bridge.executeShell(serial, 'input keyevent 66', undefined, false, signal);
+      assertShellOutputSucceeded(enterOut, 'Keyevent 66');
     }
   }
 }
@@ -886,7 +883,8 @@ export class TouchEngine {
         activeNonce = nonce;
         shouldClear = Boolean(nonce) && options.clearClipboardAfterPaste !== false;
         try {
-          await this.bridge.executeShell(activeSerial, 'input keyevent 279', undefined, false, options.signal);
+          const pasteOut = await this.bridge.executeShell(activeSerial, 'input keyevent 279', undefined, false, options.signal);
+          assertShellOutputSucceeded(pasteOut, 'Paste keyevent 279');
           injectedViaClipboard = true;
         } catch (pasteErr) {
           if (shouldClear && activeNonce) {
@@ -1233,13 +1231,14 @@ export class TouchEngine {
       const chunk = Math.min(MAX_DELETE_KEYS_PER_COMMAND, deletions - offset);
       const deleteKeys = Array(chunk).fill(KEYCODE_DEL).join(' ');
       this.bridge.invalidateHierarchyCache(activeSerial);
-      await this.bridge.executeShell(
+      const clearOut = await this.bridge.executeShell(
         activeSerial,
         `input keyevent ${KEYCODE_MOVE_END} ${deleteKeys}`,
         undefined,
         false,
         signal
       );
+      assertShellOutputSucceeded(clearOut, 'Clear focused input');
     }
 
     if (clearCount !== undefined) {
