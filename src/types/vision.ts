@@ -181,6 +181,19 @@ export interface MotionReelCrop {
   height: number;
 }
 
+export interface MotionTelemetryGrid {
+  /** Number of horizontal grid cells */
+  cols: number;
+  /** Number of vertical grid cells */
+  rows: number;
+  /** Coordinate space for tuple [x,y,w,h] and telemetryUnionBounds */
+  coordSpace: 'recording' | 'physical';
+  /** Fixed block-delta bucket used to include a block in bounding boxes */
+  boundsMinBlockDelta: number;
+  /** YUV planes included in signed block-mean deltas */
+  planes: 'YUV';
+}
+
 export interface MotionReelOptions {
   /** Target device serial */
   serial?: string;
@@ -192,6 +205,12 @@ export interface MotionReelOptions {
   tileMaxDim?: number;
   /** Optional sampling interval in ms (clamped 16..500); derives uniform frame count (up to 30, zero silent dropping). */
   intervalMs?: number;
+  /** Optional max tiles per PNG sheet (1..30; spills across sheets when exceeded). */
+  maxPerSheet?: number;
+  /** Optional explicit 1..30 target timestamps in ms (mutually exclusive with startMs/endMs/intervalMs/frameCount). */
+  timestampsMs?: number[];
+  /** Internal toggle to emit raw YUV 16x16 telemetry tuples (defaults to true on fresh captures, false on clipId reuse). */
+  emitTelemetry?: boolean;
   /** Optional crop region in physical screen pixels (scaled to recording dimensions). */
   crop?: MotionReelCrop;
   /** Optional cached clip ID from a prior capture to re-slice without re-recording */
@@ -219,12 +238,16 @@ export interface ContactSheetFrameMetadata {
   col: number;
   /** Requested timestamp in ms within the recorded MP4 */
   requestedMs: number;
+  /** Actual decoded frame presentation timestamp in ms (null when unavailable in retriever_fallback). */
+  actualPtsMs?: number | null;
   /** True when sampled pixels in this tile are near-black or uniform */
   isBlank: boolean;
   /** True when OPTION_CLOSEST returned null and DevGenSlice fell back to OPTION_CLOSEST_SYNC */
   usedSyncFallback: boolean;
-  /** True when this tile is pixel-identical (Bitmap.sameAs) to the previous tile */
+  /** True when this tile is pixel-identical to the previous tile */
   isDuplicateOfPrevious: boolean;
+  /** Earliest prior frame index with identical unscaled decoded PTS/YUV hash, or null if unique */
+  exactDuplicateOf?: number | null;
 }
 
 export interface ContactSheetMetadata {
@@ -250,17 +273,21 @@ export interface ContactSheetMetadata {
 
 export interface HighFpsMotionReelResult {
   mode: 'high_fps';
+  /** Decoder engine used by DevGenSlice */
+  decodeEngine?: 'mediacodec' | 'retriever_fallback';
   /** Cached on-device clip ID for subsequent surgical re-slicing */
   clipId?: string;
   /** True when sliced directly from an existing cached clipId without re-recording */
   reusedClip?: boolean;
+  /** Count of duplicate timestamps removed when normalizing caller-supplied timestampsMs */
+  dedupedInputCount?: number;
   /** Orientation-aware physical display resolution in px (coordinate space for caller crop). */
   physicalSize?: { width: number; height: number };
   /** Scaled recording resolution passed to screenrecord */
   recordingSize: { width: number; height: number };
-  /** Video duration reported by MediaMetadataRetriever in ms */
+  /** Video duration reported by decoder in ms */
   videoDurationMs: number;
-  /** Capture frame rate reported by METADATA_KEY_CAPTURE_FRAMERATE, or null when unavailable. */
+  /** Capture/derived frame rate, or null when unavailable. */
   fps?: number | null;
   /** Number of tiles extracted across all contact sheets */
   frameCount: number;
@@ -293,6 +320,14 @@ export interface HighFpsMotionReelResult {
   byteLength: number;
   /** Total host wall-clock duration of the high_fps capture pipeline in ms */
   totalDurationMs: number;
+  /** Schema describing each row inside telemetry */
+  telemetrySchema?: string[];
+  /** Grid configuration and coordinate space for raw YUV telemetry */
+  telemetryGrid?: MotionTelemetryGrid;
+  /** Union bounding box across all changed blocks (scaled to physicalSize when available), or null */
+  telemetryUnionBounds?: MotionReelCrop | null;
+  /** Raw per-frame YUV 16x16 delta tuples emitted during single-pass Step 1 MediaCodec scan */
+  telemetry?: number[][];
   /** Base64-encoded first contact sheet PNG (backward-compatible) */
   base64: string;
   /** All emitted contact sheets (multi-sheet spill when single-sheet crispness/pixel ceiling is exceeded) */

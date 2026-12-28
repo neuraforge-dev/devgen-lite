@@ -90,7 +90,7 @@ const TOOL_ALLOWED_PROPERTIES: Record<string, ReadonlySet<string>> = {
     'maxWaitMs', 'timeoutMs', 'serial',
   ]),
   devgen_lite_capture_motion_reel: new Set([
-    'durationMs', 'frameCount', 'intervalMs', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
+    'durationMs', 'frameCount', 'intervalMs', 'maxPerSheet', 'timestampsMs', 'tileMaxDim', 'crop', 'clipId', 'startMs', 'endMs', 'triggerAction', 'triggerDelayMs', 'serial',
   ]),
   devgen_lite_extract_motion_physics: new Set([
     'targetText', 'targetDesc', 'targetResourceId', 'x', 'y', 'action', 'swipeDirection', 'sampleWindowMs', 'serial',
@@ -330,7 +330,7 @@ export class DevGenLiteMcpServer implements ServerContext {
           },
           {
             name: 'devgen_lite_capture_motion_reel',
-            description: 'Capture a deterministic temporal motion reel as a 60fps MP4 PNG contact sheet (zero heuristic trimming/cropping/frame-dropping; video-absolute ms badges; spills to multiple sheets when limits are exceeded). 2-step AI workflow: (1) Step 1 Overview — call with defaults (durationMs: 1200, frameCount: 12, optional triggerAction) to receive clipId, video-absolute timestamps, fps, and physicalSize; (2) Step 2 Precision Re-Slice — visually inspect Step 1, then re-call with clipId, exact startMs, endMs, physical-pixel crop, and intervalMs: 16 for zero-drop 60fps inspection. Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
+            description: 'Capture a deterministic temporal motion reel as a 60fps MP4 PNG contact sheet (zero heuristic trimming/cropping/frame-dropping; video-absolute ms badges; spills to multiple sheets when limits are exceeded). 2-step AI workflow: (1) Step 1 Raw Telemetry + Overview — call with defaults (durationMs: 1200, frameCount: 12, optional triggerAction) to run single-pass MediaCodec decoding and receive clipId, decodeEngine, physicalSize, videoDurationMs, fps, and per-frame raw YUV 16x16 telemetry tuples (tMs, pkDelta, blk1/2/4/10, physical x/y/w/h) plus telemetryUnionBounds; (2) Step 2 Adaptive Slicing — compute exact phase timestamps and physical crop from telemetry + overview, then re-call with clipId, crop, and either timestampsMs (1-30 exact ms targets, mutually exclusive with startMs/endMs/intervalMs/frameCount) or startMs/endMs/intervalMs (telemetry omitted on clipId reuse). Tiles are not verified transition phases or settled state; treat isBlank: true factually.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -346,6 +346,15 @@ export class DevGenLiteMcpServer implements ServerContext {
                 intervalMs: {
                   type: 'number',
                   description: 'Uniform gap in ms (16-500); derives up to 30 frames across startMs..endMs with zero silent dropping.',
+                },
+                maxPerSheet: {
+                  type: 'number',
+                  description: 'Optional max tiles per PNG sheet (1-30; spills across sheets when exceeded).',
+                },
+                timestampsMs: {
+                  type: 'array',
+                  items: { type: 'number' },
+                  description: 'Explicit 1-30 target timestamps in ms (sorted/deduped; mutually exclusive with startMs, endMs, intervalMs, frameCount).',
                 },
                 tileMaxDim: {
                   type: 'number',

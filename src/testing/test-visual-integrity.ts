@@ -9,7 +9,14 @@ import { MotionPhysicsEngine } from '../vision/motion-physics-engine.js';
 import { ScreenCaptureService } from '../vision/screen-capture.js';
 import { AdbBridge } from '../device/adb-bridge.js';
 import { MotionTracker } from '../vision/motion-tracker.js';
-import { SliceHelper, computeRecordingSize, scaleCropToRecordingSize, resolveSliceDisplaySize } from '../vision/slice-helper.js';
+import {
+  SliceHelper,
+  computeRecordingSize,
+  normalizeTimestampsMs,
+  scaleCropToRecordingSize,
+  scaleTelemetryToPhysicalSize,
+  resolveSliceDisplaySize,
+} from '../vision/slice-helper.js';
 import { handleVisionTool } from '../mcp/handlers/vision-handlers.js';
 
 async function compactInspectionFixture(xmlOverride?: string): Promise<string> {
@@ -1184,7 +1191,7 @@ test('capture_motion_reel mode=high_fps deploys DEX, records, slices, returns 1 
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1800x2880';
@@ -1289,7 +1296,7 @@ test('capture_motion_reel mode=high_fps clamps parameters, rejects invalid mode/
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd === 'wm size') {
         return 'Physical size: 1080x2400';
@@ -1360,7 +1367,7 @@ test('capture_motion_reel mode=high_fps supports intervalMs, fps/physicalSize me
     resolveActiveSerial: async () => 'hifps-multisheet-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1482,7 +1489,7 @@ test('SliceHelper deletes failed/truncated MP4 after DevGenSlice error, adds FLA
     resolveActiveSerial: async () => 'slice-hardening-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -1597,7 +1604,7 @@ test('capture_motion_reel mode=high_fps fires triggerAction during active screen
     resolveActiveSerial: async () => 'hifps-trigger-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input ')) {
@@ -1679,7 +1686,7 @@ test('capture_motion_reel mode=high_fps emits factual notice when videoDurationM
     resolveActiveSerial: async () => 'hifps-zero-dur-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) {
@@ -1726,7 +1733,7 @@ test('capture_motion_reel mode=high_fps stops scoped remote screenrecord PID bef
     resolveActiveSerial: async () => 'hifps-trigger-err-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.startsWith('input keyevent ')) {
@@ -1790,7 +1797,7 @@ test('capture_motion_reel mode=high_fps surfaces syncFallbackCount, duplicateFra
     resolveActiveSerial: async () => 'hifps-honesty-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd === 'wm size') return 'Physical size: 1800x2880';
       if (cmd.includes('devgen.DevGenSlice')) return slicePayload;
@@ -1928,7 +1935,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
     executeShell: async (_serial: string, cmd: string) => {
       commands.push(cmd);
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd.includes('echo EXISTS || echo MISSING')) {
         return clipExists ? 'EXISTS' : 'MISSING';
@@ -2022,7 +2029,7 @@ test('capture_motion_reel mode=high_fps validates clipId/startMs/endMs and reuse
   const sliceCmd = commands.find((c) => c.includes('devgen.DevGenSlice'));
   assert.ok(sliceCmd);
   assert.match(sliceCmd, /\/data\/local\/tmp\/devgen_clip_deadbeef1234\.mp4/);
-  assert.match(sliceCmd, /intervalMs=16 startMs=200 endMs=320$/);
+  assert.match(sliceCmd, /intervalMs=16 startMs=200 endMs=320 telemetry=false$/);
   assert.doesNotMatch(sliceCmd, /autoTrim|autoCrop|focusPoint/);
   const cleanupCmd = commands.find((c) => c.startsWith('rm -f /data/local/tmp/devgen_reel_'));
   assert.ok(cleanupCmd);
@@ -2208,7 +2215,7 @@ test('SliceHelper defaults to deterministic 1200ms/12-frame full-screen capture,
     resolveActiveSerial: async () => 'dynamic-grid-fixture',
     executeShell: async (_serial: string, cmd: string) => {
       if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
-        return '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8  /data/local/tmp/devgen-lite-slice-cleanroom-3c120ee5dddc.dex';
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
       }
       if (cmd.includes('dumpsys window displays')) {
         return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
@@ -2257,8 +2264,190 @@ test('DevGenSlice deterministic slicer contracts: zero heuristics, multi-sheet s
   assert.match(javaSrc, /METADATA_KEY_CAPTURE_FRAMERATE/);
   assert.match(javaSrc, /solveBestGrid\(/);
   assert.match(javaSrc, /findMaxSingleSheetCapacity\(/);
-  assert.match(javaSrc, /drawTimestampBadge\(canvas, dstLeft, dstTop, tileWidth, tileHeight, requestedMs, badgeTypeface\);/);
+  assert.match(javaSrc, /drawTimestampBadge\(canvas, dstLeft, dstTop, tileWidth, tileHeight, badgeMs, badgeTypeface\);/);
   assert.doesNotMatch(javaSrc, /selectMotionEnergyIndices|analyzeMotion|refineCandidatesAndCrop|computeClusterDiff|diffTouchesFocusEdge|unionCropSpecs|focusPoint|autoTrim|autoCrop|dropSettledDuplicates|droppedDuplicateCount|SHORT_ANIM_WINDOW_MS|ADAPTIVE_SHORT_MAX_FRAMES/);
+});
+
+test('normalizeTimestampsMs validates, sorts, dedups, and enforces 1..30 bounds', () => {
+  assert.deepEqual(normalizeTimestampsMs([208, 64, 64, 192, 0]), {
+    timestampsMs: [0, 64, 192, 208],
+    dedupedInputCount: 1,
+  });
+  assert.deepEqual(normalizeTimestampsMs([120]), {
+    timestampsMs: [120],
+    dedupedInputCount: 0,
+  });
+  assert.equal(normalizeTimestampsMs(Array.from({ length: 30 }, (_, i) => i * 16)).timestampsMs.length, 30);
+  assert.throws(() => normalizeTimestampsMs([]), /between 1 and 30/);
+  assert.throws(() => normalizeTimestampsMs(Array.from({ length: 31 }, (_, i) => i * 16)), /between 1 and 30/);
+  assert.throws(() => normalizeTimestampsMs([-1]), /non-negative finite integer/);
+  assert.throws(() => normalizeTimestampsMs([12.5]), /non-negative finite integer/);
+  assert.throws(() => normalizeTimestampsMs(['12']), /non-negative finite integer/);
+  assert.throws(() => normalizeTimestampsMs(120), /must be an array/);
+});
+
+test('scaleTelemetryToPhysicalSize scales bounds and union box from recording to physical px', () => {
+  const scaled = scaleTelemetryToPhysicalSize(
+    [
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [153, -4, 4, 2, 1, 0, 120, 300, 600, 150],
+    ],
+    { x: 120, y: 300, width: 600, height: 150 },
+    { cols: 16, rows: 16, coordSpace: 'recording', boundsMinBlockDelta: 2, planes: 'YUV' },
+    { width: 1920, height: 1200 },
+    { width: 2880, height: 1800 }
+  );
+  assert.equal(scaled.telemetryGrid?.coordSpace, 'physical');
+  assert.deepEqual(scaled.telemetry?.[0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  assert.deepEqual(scaled.telemetry?.[1], [153, -4, 4, 2, 1, 0, 180, 450, 900, 225]);
+  assert.deepEqual(scaled.telemetryUnionBounds, { x: 180, y: 450, width: 900, height: 225 });
+});
+
+test('capture_motion_reel enforces timestampsMs mutual exclusion, forwards maxPerSheet, scales telemetry, and omits telemetry on reuse', async () => {
+  SliceHelper.clearDeploymentCache();
+  const sheetPng = coloredFrameBuffer(300, 200, 30, 90, 150);
+  const commands: string[] = [];
+  let payload: Record<string, unknown> = {};
+
+  const bridge = {
+    resolveActiveSerial: async () => 'adaptive-ts-fixture',
+    executeShell: async (_serial: string, cmd: string) => {
+      commands.push(cmd);
+      if (cmd.includes('sha256sum ') && !cmd.includes('command -v')) {
+        return 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2  /data/local/tmp/devgen-lite-slice-cleanroom-bc36281dad41.dex';
+      }
+      if (cmd.includes('echo EXISTS || echo MISSING')) return 'EXISTS';
+      if (cmd.includes('dumpsys window displays')) {
+        return '    cur=2880x1800 app=2880x1800 rng=1800x1800-2880x2880';
+      }
+      if (cmd.includes('devgen.DevGenSlice')) return JSON.stringify(payload);
+      return '';
+    },
+    startShell: () => ({ promise: Promise.resolve(''), terminate: () => {} }),
+    readBinaryStream: async () => sheetPng,
+  } as unknown as AdbBridge;
+  const ctx = { bridge, motionTracker: new MotionTracker(bridge) } as unknown as ServerContext;
+
+  // Mutual exclusion checks
+  for (const combo of [
+    { timestampsMs: [0, 100], startMs: 0 },
+    { timestampsMs: [0, 100], endMs: 200 },
+    { timestampsMs: [0, 100], intervalMs: 16 },
+    { timestampsMs: [0, 100], frameCount: 4 },
+  ]) {
+    await assert.rejects(
+      () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', combo),
+      /cannot be combined/
+    );
+  }
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { maxPerSheet: 0 }),
+    /between 1 and 30/
+  );
+  await assert.rejects(
+    () => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', { maxPerSheet: 31 }),
+    /between 1 and 30/
+  );
+
+  // Step 1: emits scaled physical telemetry
+  payload = {
+    status: 'ok',
+    decodeEngine: 'mediacodec',
+    videoDurationMs: 1200,
+    fps: 60.0,
+    frameCount: 2,
+    gridCols: 2,
+    gridRows: 1,
+    sheetWidth: 602,
+    sheetHeight: 200,
+    tileWidth: 300,
+    tileHeight: 200,
+    syncFallbackCount: 0,
+    duplicateFrameCount: 0,
+    telemetrySchema: ['tMs', 'pkDelta', 'blk1', 'blk2', 'blk4', 'blk10', 'x', 'y', 'w', 'h'],
+    telemetryGrid: { cols: 16, rows: 16, coordSpace: 'recording', boundsMinBlockDelta: 2, planes: 'YUV' },
+    telemetryUnionBounds: { x: 800, y: 900, width: 200, height: 200 },
+    telemetry: [
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      [166, -5, 4, 2, 1, 0, 800, 900, 200, 200],
+    ],
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, actualPtsMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false, exactDuplicateOf: null },
+      { index: 1, row: 0, col: 1, requestedMs: 1200, actualPtsMs: 1198, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false, exactDuplicateOf: null },
+    ],
+  };
+  const step1 = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {});
+  assert.ok(step1);
+  const sc1 = step1.structuredContent as Record<string, unknown>;
+  assert.equal(sc1.decodeEngine, 'mediacodec');
+  assert.deepEqual((sc1.telemetryGrid as { coordSpace: string }).coordSpace, 'physical');
+  assert.deepEqual(sc1.telemetryUnionBounds, { x: 1200, y: 1350, width: 300, height: 300 });
+  assert.deepEqual((sc1.telemetry as number[][])[1].slice(6), [1200, 1350, 300, 300]);
+  const text1 = step1.content.map((item) => item.text ?? '').join('\n');
+  assert.match(text1, /engine=mediacodec/);
+  assert.match(text1, /raw YUV 16x16, 2 frame\(s\), coordSpace=physical/);
+  assert.match(text1, /\(pts=1198ms\)/);
+
+  // Step 2: adaptive timestampsMs[] + maxPerSheet on reused clipId omits telemetry
+  commands.length = 0;
+  payload = {
+    status: 'ok',
+    decodeEngine: 'mediacodec',
+    videoDurationMs: 1200,
+    fps: 60.0,
+    frameCount: 3,
+    gridCols: 2,
+    gridRows: 2,
+    sheetWidth: 602,
+    sheetHeight: 402,
+    tileWidth: 300,
+    tileHeight: 200,
+    syncFallbackCount: 0,
+    duplicateFrameCount: 0,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 64, actualPtsMs: 66, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false, exactDuplicateOf: null },
+      { index: 1, row: 0, col: 1, requestedMs: 192, actualPtsMs: 190, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false, exactDuplicateOf: null },
+      { index: 2, row: 1, col: 0, requestedMs: 256, actualPtsMs: 256, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false, exactDuplicateOf: 0 },
+    ],
+  };
+  const step2 = await handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {
+    clipId: 'cafebabe0001',
+    timestampsMs: [256, 64, 64, 192],
+    maxPerSheet: 2,
+  });
+  assert.ok(step2);
+  const sliceCmd2 = commands.find((c) => c.includes('devgen.DevGenSlice')) ?? '';
+  assert.match(sliceCmd2, / 3 720 none timestampsMs=64,192,256 maxPerSheet=2 telemetry=false$/);
+  const sc2 = step2.structuredContent as Record<string, unknown>;
+  assert.equal(sc2.telemetry, undefined);
+  assert.equal(sc2.telemetryUnionBounds, undefined);
+  assert.equal(sc2.reusedClip, true);
+  const text2 = step2.content.map((item) => item.text ?? '').join('\n');
+  assert.match(text2, /\[exactDupOf=#0\]/);
+
+  // Reject malformed telemetry tuple length and invalid decodeEngine
+  payload = {
+    status: 'ok', decodeEngine: 'bogus_engine', videoDurationMs: 1000, frameCount: 2,
+    gridCols: 2, gridRows: 1, sheetWidth: 600, sheetHeight: 200, tileWidth: 300, tileHeight: 200,
+    syncFallbackCount: 0, duplicateFrameCount: 0,
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  };
+  await assert.rejects(() => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {}), /invalid field "decodeEngine"/);
+
+  payload = {
+    status: 'ok', decodeEngine: 'mediacodec', videoDurationMs: 1000, frameCount: 2,
+    gridCols: 2, gridRows: 1, sheetWidth: 600, sheetHeight: 200, tileWidth: 300, tileHeight: 200,
+    syncFallbackCount: 0, duplicateFrameCount: 0,
+    telemetry: [[0, 0, 0]],
+    frames: [
+      { index: 0, row: 0, col: 0, requestedMs: 0, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+      { index: 1, row: 0, col: 1, requestedMs: 1000, isBlank: false, usedSyncFallback: false, isDuplicateOfPrevious: false },
+    ],
+  };
+  await assert.rejects(() => handleMotionTool(ctx, 'devgen_lite_capture_motion_reel', {}), /10-element finite numeric tuple/);
 });
 
 

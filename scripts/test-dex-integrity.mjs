@@ -1445,8 +1445,8 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and deter
   assert.equal(slice.base64Constant, 'CLEAN_ROOM_SLICE_DEX_BASE64');
   assert.equal(slice.activeTarget, 'cleanRoom');
   assert.equal(slice.cleanRoom.dexVersion, '038');
-  assert.equal(slice.cleanRoom.byteSize, 18876);
-  assert.equal(slice.cleanRoom.sha256, '3c120ee5dddcf6baa937b1049256a77ba4b76ea6af95c00692fbeb1abf6c0bc8');
+  assert.equal(slice.cleanRoom.byteSize, 37868);
+  assert.equal(slice.cleanRoom.sha256, 'bc36281dad41b244f64d8638c14be2d6c4c53d87c9f8975f962cde5b32be7ee2');
 
   const verifyResults = verifyEmbeddedDexManifest();
   const sliceResult = verifyResults.find((r) => r.name === 'DevGenSlice' && r.target === 'cleanRoom');
@@ -1472,6 +1472,20 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and deter
   assert.match(javaCodeOnly, /DEFAULT_FRAME_COUNT\s*=\s*12/);
   assert.match(javaCodeOnly, /MAX_FRAME_COUNT\s*=\s*30/);
   assert.match(javaCodeOnly, /MediaDataSource/);
+  assert.match(javaCodeOnly, /MediaExtractor/);
+  assert.match(javaCodeOnly, /MediaCodec/);
+  assert.match(javaCodeOnly, /COLOR_FormatYUV420Flexible/);
+  assert.match(javaCodeOnly, /getOutputImage/);
+  assert.match(javaCodeOnly, /getCropRect/);
+  assert.match(javaCodeOnly, /SEEK_TO_PREVIOUS_SYNC/);
+  assert.match(javaCodeOnly, /decodeWithMediaCodec/);
+  assert.match(javaCodeOnly, /decodeWithRetriever/);
+  assert.match(javaCodeOnly, /retriever_fallback/);
+  assert.match(javaCodeOnly, /telemetrySchema/);
+  assert.match(javaCodeOnly, /telemetryUnionBounds/);
+  assert.match(javaCodeOnly, /exactDuplicateOf/);
+  assert.match(javaCodeOnly, /actualPtsMs/);
+  assert.match(javaCodeOnly, /parseTimestampsMs/);
   assert.match(javaCodeOnly, /MediaMetadataRetriever/);
   assert.match(javaCodeOnly, /METADATA_KEY_CAPTURE_FRAMERATE/);
   assert.match(javaCodeOnly, /OPTION_CLOSEST_SYNC/);
@@ -1485,11 +1499,13 @@ test('DevGenSlice manifest registration, clean-room DEX 038 integrity, and deter
   assert.match(javaCodeOnly, /solveBestGrid/);
   assert.match(javaCodeOnly, /solveGridLayout/);
   assert.match(javaCodeOnly, /findMaxSingleSheetCapacity/);
-  assert.match(javaCodeOnly, /drawTimestampBadge\(canvas,\s*dstLeft,\s*dstTop,\s*tileWidth,\s*tileHeight,\s*requestedMs,\s*badgeTypeface\)/);
+  assert.match(javaCodeOnly, /drawTimestampBadge\(canvas,\s*dstLeft,\s*dstTop,\s*tileWidth,\s*tileHeight,\s*badgeMs,\s*badgeTypeface\)/);
   assert.match(javaCodeOnly, /explicitStartMs/);
   assert.match(javaCodeOnly, /explicitEndMs/);
+  assert.match(javaCodeOnly, /explicitTimestampsMs/);
   assert.match(javaCodeOnly, /clampLong/);
+  assert.match(javaCodeOnly, /endMs must be greater than startMs/);
   // Ensure all heuristic auto-trim/auto-crop/focusPoint/silent-drop code is gone
-  assert.doesNotMatch(javaCodeOnly, /autoTrim|autoCrop|dropSettledDuplicates|droppedDuplicateCount|focusPoint|analyzeMotion|refineCandidatesAndCrop|computeClusterDiff|selectMotionEnergyIndices|buildFocusProbeCrop|diffTouchesFocusEdge|unionCropSpecs|SHORT_ANIM_WINDOW_MS|SUBTLE_DIFF_THRESHOLD/);
+  assert.doesNotMatch(javaCodeOnly, /autoTrim|autoCrop|dropSettledDuplicates|droppedDuplicateCount|focusPoint|analyzeMotion|refineCandidatesAndCrop|computeClusterDiff|selectMotionEnergyIndices|buildFocusProbeCrop|diffTouchesFocusEdge|unionCropSpecs|SHORT_ANIM_WINDOW_MS|SUBTLE_DIFF_THRESHOLD|isActive/);
   assert.doesNotMatch(javaCodeOnly, /printStackTrace|java\.net\.|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|VMRuntime|setHiddenApiExemptions/);
 });
