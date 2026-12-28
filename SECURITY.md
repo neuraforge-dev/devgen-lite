@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes target the latest `1.1.x` release and the latest commit on the `main` branch.
+Security fixes target the latest `2.0.x` release and the latest commit on the `main` branch.
 
 | Branch / Version | Supported |
 | --- | --- |
 | `main` (latest commit) | Yes |
-| `1.1.x` (latest release) | Yes |
+| `2.0.x` (latest release) | Yes |
 | Older commits / superseded releases | No |
 
 ## Reporting a Vulnerability

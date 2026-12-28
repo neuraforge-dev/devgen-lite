@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-28
+
+### Breaking Changes & Removed
+- Removed `devgen_lite_extract_motion_physics` and `src/vision/motion-physics-engine.ts`; streamlined `devgen_lite_capture_motion_reel` schema prose and aligned architecture checks, docs, and tests to the 7-tool catalogue (`-1,048` net lines across 15 files) (#98).
+
+### Changed
+- Removed 4 post-refactor dead leftovers (`endX`/`endY` → `x2`/`y2` in `friction-logger.ts`, unused `MotionTracker.downscalePng`, unused decoded PNG capture fields, and orphaned `CLONING_EVIDENCE_BOUNDARIES`) (#100).
+- Bumped `package.json` and `package-lock.json` to `2.0.0` (derived dynamically into `MCP_SERVER_VERSION`), updated the version-pinned handshake assertion in `src/testing/test-mcp-safety.ts`, and updated `SECURITY.md` supported version line from `1.1.x` to `2.0.x`.
+
+### Fixed
+- `devgen_lite_get_app_telemetry` / `TelemetryService`: invalidated settled freshness after `measureLaunchSpeed: true` (including on benchmark failure) and threw `AbortError` instead of returning `null` on a pre-aborted `AbortSignal` (#99).
+- `ScreenCaptureService.captureRegion()`: scoped `lastCapturedFrames` per device serial (`Map`) and returned `parsedPng` directly from internal capture to eliminate cross-device crop races; wired `pruneCapturedFrames()` into `DevGenLiteMcpServer.pruneDeviceCaches()` (#101).
+- Updated stale PR #96 references in `README.md` (capability row and Example #4), `ARCHITECTURE.md`, and `src/testing/test-execution.ts` to point `text`, `key`, and `dismiss_keyboard` to `devgen_lite_input_keyboard` (#101).
+- `devgen_lite_input_text`: invalidated settled freshness before `clearFocusedInput()` when `clearFirst: true` so the post-clear settle baseline never reuses a pre-clear hierarchy (#101).
+- `FrictionLogger.sanitizeError()`: excluded safe enum keys (`action`, `direction`, `velocity`) from substring redaction so values like `direction: "in"` do not corrupt words like `"Invalid"`, while keeping `text` and `extraSensitiveValues` strictly redacted (#101).
+- Disconnect cache pruning: added optional per-serial `SliceHelper.clearDeploymentCache(serial?)` and `SubconsciousAnomalyRadar.clearIncidentCache(serial?)` / `pruneIncidentCache(activeSerials)` and wired them into `AdbBridge.listDevices()` and `clearDeviceCaches()` (#101).
+- `SliceHelper` `clipId` scaling & metadata: gated `wantsNativeResolution` with `!reusedClip` to fix Step 2 small-crop scaling (`≤ 640px`) on `> 1920px` displays; bound per-serial `cachedClipBySerial` metadata (`physicalSize`, post-fallback `recordingSize`); failed cleanly on orientation change or missing metadata; pruned clip metadata on disconnect via `SliceHelper.pruneClipMetadata()` (#103).
+- Cancellation forwarding: forwarded existing `AbortSignal`s to `DexDeployer.ensureDeployed`, `captureRegion`, `captureFrame`, `detectLayoutShift`, and `tapWithFeedback` (#103).
+- Validation & diagnostics: rejected unknown keys in `parseTriggerAction()` matching `additionalProperties: false`; included `package` in `resolveDiagnosticTargetPackage()` and `settleTimeoutMs` in `computeSlowToolThreshold()` (#103).
+
+### Security & CI
+- Enforced AST security policy verification (`verifySliceHelperConsistency()`) and 9 negative mutation tests for `DevGenSlice` in `scripts/verify-dex.mjs` and `scripts/test-dex-integrity.mjs` without weakening `MAX_CLEAN_ROOM_HELPER_DEX_BYTES` (`32_768` B) for smaller helpers (#102).
+
+### Validation Notes
+- Live on-device smoke testing was **not** performed for this release batch; validation relies on device-independent automated checks, DEX reproducibility verification, and stdio protocol handshake testing.
+
 ## [1.1.5] - 2026-12-28
 
 ### Added
