@@ -1,5 +1,6 @@
 {
   "name": "devgen-lite",
+  "mcpName": "io.github.neuraforge-dev/devgen-lite",
   "version": "2.1.1",
   "description": "DevGen Lite: Local MCP bridge for Android hierarchy observations, screen capture, gesture dispatch, motion profiling and device telemetry.",
   "type": "module",
