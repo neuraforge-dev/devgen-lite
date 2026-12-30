@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.neuraforge-dev/devgen-lite",
+  "title": "DevGen Lite",
+  "description": "Local Android UI inspection, gestures, screen and motion capture, and app telemetry via ADB.",
+  "repository": {
+    "url": "https://github.com/neuraforge-dev/devgen-lite",
+    "source": "github"
+  },
+  "version": "2.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "devgen-lite",
+      "version": "2.1.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
